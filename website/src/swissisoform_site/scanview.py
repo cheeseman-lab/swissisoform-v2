@@ -364,8 +364,13 @@ def build_response(result: Any, *, index: Any, vcf_sha256: str | None) -> dict[s
 
 
 def load_portable_index(path: str | Path) -> Any:
-    """The browser's index: :mod:`variantquery.portable` bytes read from ``path``."""
-    return from_portable(Path(path).read_bytes())
+    """The browser's index: the :mod:`variantquery.portable` file at ``path``.
+
+    Streamed from the file, never read whole, so the load's peak stays near the
+    size of the index rather than adding the decompressed file on top.
+    """
+    with Path(path).open("rb") as handle:
+        return from_portable(handle)
 
 
 def scan_file(path: str | Path, index: Any, *, max_seconds: float = 0) -> dict[str, Any]:

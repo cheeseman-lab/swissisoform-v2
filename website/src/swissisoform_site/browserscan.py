@@ -8,7 +8,7 @@ as immutable:
 * the scan package, a zip of exactly :data:`SCANNER_MODULES`, built here from the
   modules this process imports (so it is whatever the image ships, never a copy
   that can drift); its version is a hash of its bytes;
-* the ORF index, as ``variantquery.portable`` gzipped JSON (``data.py``);
+* the ORF index, as the packed binary ``variantquery.portable`` file (``data.py``);
 * the Pyodide runtime, at a pinned version, staged into the image by
   ``prepare_deploy.sh`` (:func:`stage_pyodide`). Self-hosted rather than loaded
   from a CDN because it reads the whole VCF: "the file never leaves the machine"
