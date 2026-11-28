@@ -2,7 +2,7 @@
  *
  * A module Web Worker, so the page stays responsive while it runs — module, not
  * classic, because Pyodide 314 refuses to boot in a classic worker. It boots
- * Pyodide (pinned, from jsDelivr — browserscan.PYODIDE_URL), unpacks
+ * Pyodide (pinned, served by this site — browserscan.PYODIDE_FILES), unpacks
  * the scan package the server built from its own modules
  * (browserscan.scanner_archive), loads the version-keyed ORF index, writes the dropped File into Pyodide's in-memory filesystem and calls
  * swissisoform_site.scanview.scan_file_json — the code the server route runs, so
@@ -15,13 +15,17 @@
  *                {type: "failed", infra, stale, message}
  *                    stale = a download of ours is gone (404): the site was
  *                            redeployed under this page, so reload it;
- *                    infra = the scanner could not run here (offer the server);
- *                    neither = the scan itself failed. vcf_drop.js discards this
+ *                    infra = the Pyodide runtime would not load or start in
+ *                            this browser (offer the server);
+ *                    neither = the scan itself failed, or our scan package,
+ *                            index or setup did — a bug to report, not a
+ *                            reason to upload. vcf_drop.js discards this
  *                            worker on any failure, since the interpreter may be
  *                            dead (e.g. out of memory).
  *
  * The VCF bytes exist only in this worker's memory and are unlinked after the
- * scan; nothing here sends anything anywhere — it only fetches the downloads.
+ * scan; nothing here sends anything anywhere — it only fetches the downloads,
+ * all from this site.
  */
 "use strict";
 
@@ -32,17 +36,36 @@ function status(message) {
   self.postMessage({ type: "status", message: message });
 }
 
-/* ``stale``: our own URLs are content-keyed, so a 404 means this page predates a
-   deploy. Pyodide's CDN is not ours; its failures stay infrastructure. */
-function fetchBytes(url, ours) {
+/* Every URL here is version-keyed, so a 404 means this page predates a deploy. */
+function fetchBytes(url) {
   return fetch(url).then(function (response) {
     if (!response.ok) {
       var err = new Error("HTTP " + response.status + " for " + url);
-      err.stale = Boolean(ours) && response.status === 404;
+      err.stale = response.status === 404;
       throw err;
     }
     return response.arrayBuffer();
   });
+}
+
+/* Load and start Pyodide. Only a failure here is ``infra``: this browser cannot
+   run the runtime, so the server is offered. A 404 on its entry point is a
+   pinned version that has moved on — stale, like our other downloads; a dynamic
+   import does not expose the status, so it is asked for separately. */
+async function loadRuntime(base) {
+  try {
+    var pyodideModule = await import(base + "pyodide.mjs");
+    return await pyodideModule.loadPyodide({ indexURL: base });
+  } catch (thrown) {
+    // Strict mode: a thrown primitive cannot carry the flags.
+    var err = thrown instanceof Error ? thrown : new Error(String(thrown));
+    var probe = await fetch(base + "pyodide.mjs", { method: "HEAD" }).catch(function () {
+      return null;
+    });
+    err.stale = Boolean(probe) && probe.status === 404;
+    err.infra = !err.stale;
+    throw err;
+  }
 }
 
 /* A Python exception's message is its whole traceback; the page shows a line. */
@@ -55,9 +78,9 @@ function boot(cfg) {
   if (!booting) {
     booting = (async function () {
       status("Loading the scanner — first time only, a few seconds…");
-      var pyodideModule = await import(cfg.pyodide + "pyodide.mjs");
-      var py = await pyodideModule.loadPyodide({ indexURL: cfg.pyodide });
-      py.unpackArchive(await fetchBytes(cfg.scanner, true), "zip", { extractDir: "/scanner" });
+      // Absolute: the import and Pyodide's own fetches must resolve to this site.
+      var py = await loadRuntime(new URL(cfg.pyodide, self.location.href).href);
+      py.unpackArchive(await fetchBytes(cfg.scanner), "zip", { extractDir: "/scanner" });
       // The classifier warns per REF mismatch; on a wrong-assembly file that is one
       // console line per variant, so warnings stay off here.
       py.runPython(
@@ -79,7 +102,7 @@ function boot(cfg) {
 async function ensureIndex(py, url) {
   if (loadedIndex === url) return;
   status("Loading the catalogue…");
-  py.FS.writeFile("/index.bin.gz", new Uint8Array(await fetchBytes(url, true)));
+  py.FS.writeFile("/index.bin.gz", new Uint8Array(await fetchBytes(url)));
   py.runPython("INDEX = load_portable_index('/index.bin.gz')");
   py.FS.unlink("/index.bin.gz");
   loadedIndex = url;
@@ -111,26 +134,28 @@ self.onmessage = async function (event) {
   } catch (err) {
     self.postMessage({
       type: "failed",
-      infra: !err.stale,
-      stale: Boolean(err.stale),
+      infra: Boolean(err && err.infra),
+      stale: Boolean(err && err.stale),
       message: lastLine(err),
     });
     return;
   }
 
-  // Before the copy: a file past the size cap would otherwise fill the tab's
-  // memory before the scan could refuse it.
-  var refusal = py.runPython("size_refusal(" + Number(cfg.file.size) + ")");
-  if (refusal) {
-    self.postMessage({ type: "done", json: refusal });
-    return;
-  }
-
   var path = "/upload.vcf";
   try {
+    // Values reach Python as globals, never spliced into its source.
+    py.globals.set("SCAN_SIZE", cfg.file.size);
+    py.globals.set("SCAN_PATH", path);
+    // Before the copy: a file past the size cap would otherwise fill the tab's
+    // memory before the scan could refuse it.
+    var refusal = py.runPython("size_refusal(SCAN_SIZE)");
+    if (refusal) {
+      self.postMessage({ type: "done", json: refusal });
+      return;
+    }
     status("Scanning " + cfg.file.name + " in your browser…");
     await stage(py, cfg.file, path);
-    var json = py.runPython("scan_file_json('" + path + "', INDEX)");
+    var json = py.runPython("scan_file_json(SCAN_PATH, INDEX)");
     self.postMessage({ type: "done", json: json });
   } catch (err) {
     self.postMessage({ type: "failed", infra: false, stale: false, message: lastLine(err) });

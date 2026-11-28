@@ -88,6 +88,14 @@ fi
 
 echo "[prepare_deploy] staging ORF index from $INDEX_SRC"
 cp -L "$INDEX_SRC/orf_index.parquet"     data/orf_index.parquet
+
+# The browser scan's Pyodide runtime, served by the site rather than a CDN: it
+# reads the user's VCF, so the privacy claim must not rest on a third party.
+# Pinned files only, each verified against browserscan.PYODIDE_FILES; files
+# already present with the right hash are kept. ../src first, so the repo's full
+# swissisoform (which has setup/) shadows the partial staged copy in src/.
+echo "[prepare_deploy] staging the pinned Pyodide runtime"
+PYTHONPATH="$PWD/../src:$PWD/src" python -m swissisoform_site.browserscan "$PWD/data"
 # llm/ + structures/ are optional — the site degrades to placeholders without
 # them (e.g. a --skip-llm build, or before GPU folding). Stage an empty llm/ so
 # the app's data dir shape is consistent.

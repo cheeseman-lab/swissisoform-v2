@@ -6,7 +6,7 @@
  * filename never leaves the browser either: it is taken from the File.
  *
  * Only when the browser cannot run the scanner at all (no Web Workers or
- * WebAssembly, or Pyodide failed to load) is the server offered — as a button the
+ * WebAssembly, or the Pyodide runtime would not load or start) is the server offered — as a button the
  * user presses, never silently, because it means uploading the file. A file the
  * scanner refuses (too large, a runaway line, unreadable) is reported, not retried
  * on the server: the server would refuse it the same way. Nor is a page left open
@@ -111,6 +111,12 @@
       // No ORF index in this deployment: neither path can scan, so say so here
       // rather than uploading the file only for the server to refuse it.
       setState("is-error", "Variant scanning is unavailable: this deployment has no ORF index.");
+      return;
+    }
+    if (!cfg.pyodide) {
+      // The deployment did not ship the scan runtime: a deploy fault, so say so
+      // rather than steer the file to the server.
+      setState("is-error", "Variant scanning is unavailable: this deployment has no scan runtime.");
       return;
     }
     if (typeof Worker === "undefined" || typeof WebAssembly === "undefined") {

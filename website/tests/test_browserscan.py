@@ -8,6 +8,7 @@ Biopython or pyarrow, the browser would fail; this fails first.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import shutil
@@ -18,7 +19,14 @@ from pathlib import Path
 
 import pytest
 
-from swissisoform_site.browserscan import PYODIDE_URL, SCANNER_MODULES, scanner_archive
+from swissisoform_site.browserscan import (
+    PYODIDE_FILES,
+    PYODIDE_VERSION,
+    SCANNER_MODULES,
+    pyodide_dir,
+    scanner_archive,
+    stage_pyodide,
+)
 
 WEBSITE_ROOT = Path(__file__).resolve().parents[1]
 RUN_DIR = WEBSITE_ROOT.parent / "data" / "output" / "cheeseman_test"
@@ -103,6 +111,11 @@ def client(tmp_path, monkeypatch):
     for name in STAGED_FILES:
         shutil.copy(RUN_DIR / name, staged / name)
     (staged / "llm").mkdir()
+    # Stand-in bytes: the route serves what is staged and does not re-hash it.
+    runtime = pyodide_dir(staged)
+    runtime.mkdir(parents=True)
+    for name in PYODIDE_FILES:
+        (runtime / name).write_bytes(name.encode())
     monkeypatch.setenv("SWISSISOFORM_DATA_DIR", str(staged))
     monkeypatch.setenv("SWISSISOFORM_THROTTLE_DIR", str(tmp_path / "throttle"))
 
@@ -147,7 +160,7 @@ def test_the_drop_zone_names_all_three_downloads(client) -> None:
     from swissisoform_site.data import orf_index_fingerprint
 
     page = client.get("/").data.decode()
-    assert f'data-pyodide="{PYODIDE_URL}"' in page
+    assert f'data-pyodide="/api/variants/pyodide/{PYODIDE_VERSION}/"' in page
     assert f'data-scanner="/api/variants/scanner/{scanner_archive()[0]}.zip"' in page
     from swissisoform.variantquery.portable import PORTABLE_FORMAT
 
@@ -155,3 +168,59 @@ def test_the_drop_zone_names_all_three_downloads(client) -> None:
     assert f'data-index="{expected}"' in page
     assert 'data-worker="/static/js/scan_worker.js"' in page
     assert "the file is not uploaded" in page
+
+
+@needs_run
+def test_the_runtime_is_served_from_this_site_by_pinned_version(client) -> None:
+    base = f"/api/variants/pyodide/{PYODIDE_VERSION}/"
+    entry = client.get(base + "pyodide.mjs")
+    assert entry.status_code == 200
+    assert entry.data == b"pyodide.mjs"
+    # A module import is refused unless the type is JavaScript.
+    assert entry.headers["Content-Type"].startswith("text/javascript")
+    assert "immutable" in entry.headers["Cache-Control"]
+    wasm = client.get(base + "pyodide.asm.wasm")
+    assert wasm.headers["Content-Type"] == "application/wasm"
+    # Only the pinned files, under the pinned version.
+    assert client.get(base + "app.py").status_code == 404
+    assert client.get(base + "..%2Fapp.py").status_code == 404
+    assert client.get("/api/variants/pyodide/0.0.1/pyodide.mjs").status_code == 404
+
+
+@needs_run
+def test_without_a_staged_runtime_the_drop_zone_gets_no_runtime_url(client, tmp_path) -> None:
+    shutil.rmtree(tmp_path / "data" / "pyodide")
+    assert 'data-pyodide=""' in client.get("/").data.decode()
+
+
+def _release(tmp_path: Path, corrupt: str | None = None) -> tuple[str, dict[str, str]]:
+    """A local stand-in for the release (``file://`` URL) and its pinned hashes."""
+    source = tmp_path / "release"
+    source.mkdir()
+    pinned = {}
+    for name in PYODIDE_FILES:
+        body = name.encode()
+        (source / name).write_bytes(b"tampered" if name == corrupt else body)
+        pinned[name] = hashlib.sha256(body).hexdigest()
+    return source.as_uri() + "/", pinned
+
+
+def test_staging_keeps_only_files_matching_the_pinned_hashes(tmp_path, monkeypatch) -> None:
+    from swissisoform_site import browserscan
+
+    url, pinned = _release(tmp_path)
+    monkeypatch.setattr(browserscan, "PYODIDE_FILES", pinned)
+    root = stage_pyodide(tmp_path / "data", source=url)
+    assert sorted(p.name for p in root.iterdir()) == sorted(pinned)
+
+
+def test_staging_refuses_a_file_that_differs_from_the_pin(tmp_path, monkeypatch) -> None:
+    from swissisoform_site import browserscan
+
+    url, pinned = _release(tmp_path, corrupt="pyodide.mjs")
+    monkeypatch.setattr(browserscan, "PYODIDE_FILES", pinned)
+    with pytest.raises(RuntimeError, match="pyodide.mjs"):
+        stage_pyodide(tmp_path / "data", source=url)
+    root = pyodide_dir(tmp_path / "data")
+    assert not (root / "pyodide.mjs").exists()
+    assert not (root / "pyodide.mjs.part").exists()
