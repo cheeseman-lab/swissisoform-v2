@@ -160,3 +160,9 @@ def test_the_deploy_script_writes_no_fixed_path_under_tmp() -> None:
     assert not offenders, (
         "prepare_deploy.sh writes a fixed /tmp path on a shared node: " + "; ".join(offenders)
     )
+
+
+def test_the_deploy_stages_the_pyodide_runtime() -> None:
+    """The browser scan loads Pyodide from the site itself, never a CDN (PR #54)."""
+    script = PREPARE_DEPLOY.read_text()
+    assert "python -m swissisoform_site.browserscan" in script

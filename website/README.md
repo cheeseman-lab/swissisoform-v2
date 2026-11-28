@@ -110,26 +110,28 @@ Dropping a VCF on the landing page scans it **in the browser** (issue #33, step
 2): `static/js/scan_worker.js` runs Pyodide in a module Web Worker (Pyodide 314
 refuses classic workers) and calls the same Python the server would — `variantquery` + `variantclass` +
 `scanview`, all stdlib-only — so the file never leaves the user's machine. It
-fetches two content-keyed downloads, cached as immutable (a 404 on either means
-the page predates a deploy, and the drop zone says to reload):
+fetches three version-keyed downloads, all from this site and cached as immutable
+(a 404 on any of them means the page predates a deploy, and the drop zone says to
+reload):
 
 | URL | What | Built from |
 |---|---|---|
 | `/api/variants/scanner/<hash>.zip` | the scan package | `browserscan.SCANNER_MODULES`, zipped from the modules this process imports |
 | `/api/variants/index/<fingerprint>.json.gz` | the ORF index (~2.8 MB for `full_catalog`) | `variantquery.portable`, from the loaded `orf_index.parquet`; keyed by a hash of that file (`data.orf_index_fingerprint`), so any rebuild gets a new URL |
+| `/api/variants/pyodide/<version>/<file>` | the Pyodide runtime (~13 MB) | `data/pyodide/<version>/`, staged by `prepare_deploy.sh` from the pinned release and checked against `browserscan.PYODIDE_FILES` |
 
-Both are built once per gunicorn worker on first request; there is no extra
-deploy artifact for them.
-
-Pyodide itself is loaded from jsDelivr at the pinned version
-(`browserscan.PYODIDE_URL`). The result is the same response body the server route returns,
+The first two are built once per gunicorn worker on first request. Pyodide is
+self-hosted rather than loaded from a CDN because it reads the whole VCF: the
+claim that the file never leaves the machine must not depend on a third party
+serving that code. The result is the same response body the server route returns,
 and the browser keeps it in `sessionStorage` (one scan per tab). Measured with the
 real worker under Pyodide 314.0.7: ~5 s first-time start-up, then about 2.3×
 CPython's scan time.
 
 `POST /api/variants/scan` stays as a **fallback**, offered as a button only when
-the browser cannot run the scanner (no Web Workers/WebAssembly, or Pyodide failed
-to load) — never automatically, since it uploads the file. It stages the upload to
+the browser cannot run the scanner (no Web Workers/WebAssembly, or the Pyodide
+runtime would not load or start; a failure in our own scan package or index is
+reported as an error instead) — never automatically, since it uploads the file. It stages the upload to
 a private temp file for the length of the request, deletes it before responding,
 and returns the result with `Cache-Control: no-store`. Nothing about a scan is kept
 on the server either way: no token, no TTL, no store to sweep.

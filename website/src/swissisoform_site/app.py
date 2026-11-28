@@ -49,7 +49,14 @@ from swissisoform.variantquery.vcf import VcfLimitExceeded
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from swissisoform_site import throttle
-from swissisoform_site.browserscan import PYODIDE_URL, scanner_archive
+from swissisoform_site.browserscan import (
+    PYODIDE_CONTENT_TYPES,
+    PYODIDE_FILES,
+    PYODIDE_VERSION,
+    pyodide_dir,
+    pyodide_staged,
+    scanner_archive,
+)
 from swissisoform_site.data import (
     CARD_BADGES,
     CARD_GROUPS,
@@ -301,10 +308,17 @@ def create_app() -> Flask:
         # A hash of the file, not the loaded index: the home page must not load the
         # whole index just to name its URL.
         fingerprint = orf_index_fingerprint()
-        # What vcf_drop.js hands the scan worker. Empty index URL when no index is
-        # staged: the drop zone then says scanning is unavailable.
+        # What vcf_drop.js hands the scan worker. An empty index or Pyodide URL
+        # means this deployment lacks it: the drop zone then says scanning is
+        # unavailable rather than offering the upload. Pyodide's URL is its
+        # directory: the worker imports pyodide.mjs from it, and Pyodide fetches
+        # its other files relative to it.
+        pyodide = ""
+        if pyodide_staged(data_dir()):
+            entry = url_for("variants_pyodide", version=PYODIDE_VERSION, name="pyodide.mjs")
+            pyodide = entry.rsplit("/", 1)[0] + "/"
         browser_scan = {
-            "pyodide": PYODIDE_URL,
+            "pyodide": pyodide,
             "scanner": url_for("variants_scanner", version=scanner_archive()[0]),
             "index": url_for("variants_index", fingerprint=fingerprint) if fingerprint else "",
         }
@@ -693,6 +707,22 @@ def create_app() -> Flask:
             abort(404)
         response = make_response(data)
         response.headers["Content-Type"] = "application/zip"
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
+
+    @app.get("/api/variants/pyodide/<version>/<name>")
+    def variants_pyodide(version: str, name: str) -> Any:
+        """The pinned Pyodide runtime for the browser scan, served from the image.
+
+        Only the files in ``browserscan.PYODIDE_FILES``, under the pinned version;
+        anything else is a 404, which ``scan_worker.js`` reads as "this page
+        predates a deploy" for a version that has moved on.
+        """
+        if version != PYODIDE_VERSION or name not in PYODIDE_FILES:
+            abort(404)
+        response = send_from_directory(
+            pyodide_dir(data_dir()), name, mimetype=PYODIDE_CONTENT_TYPES[Path(name).suffix]
+        )
         response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         return response
 

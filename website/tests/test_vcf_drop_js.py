@@ -33,7 +33,7 @@ function element(extra) {
 }
 
 /* A page with the drop zone, and a Worker stub that records every instance. */
-function page() {
+function page(dataset) {
   const workers = [];
   class Worker {
     constructor(url, opts) {
@@ -45,7 +45,8 @@ function page() {
     reply(data) { this.onmessage({ data }); }
   }
   const zone = element({
-    dataset: { index: "/i.json.gz", scanner: "/s.zip", pyodide: "/p/", worker: "/w.js" },
+    dataset: Object.assign(
+      { index: "/i.json.gz", scanner: "/s.zip", pyodide: "/p/", worker: "/w.js" }, dataset),
   });
   const input = element({ files: [] });
   const status = element();
@@ -109,6 +110,22 @@ checks.a_scanner_that_cannot_run_offers_the_server = () => {
   assert.strictEqual(p.server.hidden, false);
 };
 
+checks.a_failed_package_or_index_is_an_error_not_an_upload_offer = () => {
+  const p = page();
+  p.drop("a.vcf");
+  p.workers[0].reply({ type: "failed", infra: false, stale: false, message: "ImportError: x" });
+  assert.strictEqual(p.server.hidden, true);
+  assert.ok(p.status.textContent.includes("ImportError"));
+};
+
+checks.no_scan_runtime_says_so_and_offers_no_upload = () => {
+  const p = page({ pyodide: "" });
+  p.drop("a.vcf");
+  assert.strictEqual(p.workers.length, 0);
+  assert.strictEqual(p.server.hidden, true);
+  assert.ok(p.status.textContent.includes("no scan runtime"));
+};
+
 checks[process.argv[2]]();
 """
 
@@ -131,3 +148,11 @@ def test_a_page_from_before_a_deploy_is_told_to_reload() -> None:
 
 def test_a_scanner_that_cannot_run_still_offers_the_server() -> None:
     _check("a_scanner_that_cannot_run_offers_the_server")
+
+
+def test_a_broken_scan_package_is_reported_not_sent_to_the_server() -> None:
+    _check("a_failed_package_or_index_is_an_error_not_an_upload_offer")
+
+
+def test_a_deployment_without_the_runtime_offers_no_upload() -> None:
+    _check("no_scan_runtime_says_so_and_offers_no_upload")
