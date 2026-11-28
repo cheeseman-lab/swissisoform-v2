@@ -404,3 +404,40 @@ def test_integer_columns_not_stored_as_integers_coerce_like_the_row_path() -> No
     slow = OrfIndex.from_records(rows)
     assert list(fast.records) == list(slow.records)
     assert [(r.canonical_len, r.isoform_len) for r in fast.records] == [(3, 7), (None, None)]
+
+
+def test_the_arrow_path_yields_columns_that_pass_the_check() -> None:
+    import pytest
+
+    pa = pytest.importorskip("pyarrow")
+    from swissisoform.variantquery.load import columns_from_table
+
+    rows = [
+        _row(),
+        _row(tis_id="chr1:101:+:ATG:T2", orf_exons=[], unique_intervals=[[1, 2], [3, 4]]),
+        _row(tis_id="chr1:101:+:ATG:T3", orf_exons=None),
+    ]
+    columns = columns_from_table(pa.Table.from_pylist(rows))
+    columns.check()
+    assert list(OrfIndex(columns).records) == list(OrfIndex.from_records(rows).records)
+
+
+def test_load_index_refuses_columns_that_fail_the_check(tmp_path, monkeypatch) -> None:
+    import pytest
+
+    pa = pytest.importorskip("pyarrow")
+    import pyarrow.parquet as pq
+
+    from swissisoform.variantquery import load
+    from swissisoform.variantquery.index import OrfColumns
+
+    path = tmp_path / "orf_index.parquet"
+    pq.write_table(pa.Table.from_pylist([_row()]), path)
+    assert load.load_index(path).columns.n == 1
+
+    def broken(self: OrfColumns) -> None:
+        raise ValueError("inconsistent ORF columns: test")
+
+    monkeypatch.setattr(OrfColumns, "check", broken)
+    with pytest.raises(ValueError, match="inconsistent"):
+        load.load_index(path)

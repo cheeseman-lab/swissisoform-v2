@@ -79,6 +79,9 @@ def load_index(path: str | Path) -> OrfIndex:
         # A shape the fast path does not handle (a null inside an interval list):
         # the row-by-row path coerces, or refuses, it exactly as before.
         return OrfIndex.from_records(table.to_pylist(), version=version)
+    # The offsets come from Arrow arithmetic; an off-by-one there would give wrong
+    # intervals rather than an error, so the load checks them as portable's does.
+    packed.check()
     return OrfIndex(packed, version=version)
 
 

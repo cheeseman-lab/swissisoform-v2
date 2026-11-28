@@ -78,6 +78,8 @@ def to_portable(index: OrfIndex) -> bytes:
     for field in CDS_FIELDS:
         blobs.append((f"cds_ids.{field}", _le_bytes(columns.cds_ids[field])))
     blobs.append(("cds_bounds", _le_bytes(columns.cds_bounds)))
+    # cds_bounds are character offsets written over UTF-8 bytes: they agree only
+    # because the pool is ASCII. check() refuses a pool where they would not.
     blobs.append(("cds_pool", columns.cds_pool.encode("utf-8")))
 
     table: dict[str, list[int]] = {}
