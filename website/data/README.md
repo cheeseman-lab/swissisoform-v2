@@ -11,6 +11,7 @@ data/
 ├── transcript_skeletons.parquet  # required — exon skeletons for the transcript diagram
 ├── orf_index.parquet             # required for /api/variants/scan — see below
 ├── tag_registry.json             # optional — tag category/kind for the landing chips, see below
+├── pyodide/<version>/             # required for the in-browser VCF scan — see below
 ├── structures/*.cif              # optional — 3Dmol viewer disabled if absent
 ├── structures/colors/*.colors.json  # optional — per-residue 3Dmol colouring
 └── llm/<slug>/                   # optional — per-isoform LLM (synthesis.json + criteria.json)
@@ -49,6 +50,14 @@ by hand:
 
 ```bash
 python ../../scripts/export/export_site_tag_registry.py --parquet all_paired.parquet --out tag_registry.json
+```
+
+`pyodide/<version>/` is the pinned Pyodide runtime the browser scan loads from
+this site (`browserscan.PYODIDE_FILES`, ~13 MB). Without it the drop zone says
+scanning is unavailable. `prepare_deploy.sh` stages and hash-checks it; by hand:
+
+```bash
+PYTHONPATH=../../src:../src python -m swissisoform_site.browserscan .
 ```
 
 For Docker / Railway, the directory is baked into the image at build time
