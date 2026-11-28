@@ -56,7 +56,7 @@ if TYPE_CHECKING:
 
 REPO = Path(__file__).resolve().parents[1]
 CLINVAR = REPO / "data" / "reference" / "clinvar" / "variant_summary.parquet"
-GENOME = REPO / "data" / "reference" / "Gencode_v49_GRCh38.primary_assembly.genome.fa"
+GENOME = REPO / "data" / "reference" / "Gencode_v50_GRCh38.primary_assembly.genome.fa"
 INDEX = Path(
     os.environ.get(
         "SWISSISO_ORF_INDEX", REPO / "data" / "output" / "full_catalog" / "orf_index.parquet"

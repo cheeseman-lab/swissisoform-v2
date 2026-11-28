@@ -3,7 +3,7 @@
 ################################################################################
 # download_references.sh
 #
-# Downloads GENCODE v49 reference files from the GENCODE FTP server.
+# Downloads GENCODE v50 reference files from the GENCODE FTP server.
 # Extracts gzipped files and verifies completion.
 #
 # Usage:
@@ -18,7 +18,7 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(dirname "$(dirname "$SCRIPT_DIR")")"
 REFERENCE_DIR="${REPO_ROOT}/data/reference"
-GENCODE_FTP="https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_49"
+GENCODE_FTP="https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_50"
 
 FORCE=false
 
@@ -44,7 +44,7 @@ if [ ! -d "$REFERENCE_DIR" ]; then
 fi
 
 echo "========================================"
-echo "GENCODE v49 Reference Download"
+echo "GENCODE v50 Reference Download"
 echo "========================================"
 echo "Target directory: $REFERENCE_DIR"
 echo "Force re-download: $FORCE"
@@ -102,17 +102,19 @@ download_and_extract() {
 # Download and extract the three reference files
 ################################################################################
 
+# Named for the release so the genome sits beside its GTF and protein FASTA
+# (references.GENOME); the GRCh38 sequence itself is the same in every release.
 download_and_extract \
     "GRCh38.primary_assembly.genome.fa.gz" \
-    "GRCh38.primary_assembly.genome.fa"
+    "Gencode_v50_GRCh38.primary_assembly.genome.fa"
 
 download_and_extract \
-    "gencode.v49.pc_translations.fa.gz" \
-    "gencode.v49.pc_translations.fa"
+    "gencode.v50.pc_translations.fa.gz" \
+    "gencode.v50.pc_translations.fa"
 
 download_and_extract \
-    "gencode.v49.primary_assembly.annotation.gtf.gz" \
-    "gencode.v49.primary_assembly.annotation.gtf"
+    "gencode.v50.primary_assembly.annotation.gtf.gz" \
+    "gencode.v50.primary_assembly.annotation.gtf"
 
 ################################################################################
 # Verify all files exist
@@ -122,9 +124,9 @@ echo "Verification"
 echo "========================================"
 
 REQUIRED_FILES=(
-    "GRCh38.primary_assembly.genome.fa"
-    "gencode.v49.pc_translations.fa"
-    "gencode.v49.primary_assembly.annotation.gtf"
+    "Gencode_v50_GRCh38.primary_assembly.genome.fa"
+    "gencode.v50.pc_translations.fa"
+    "gencode.v50.primary_assembly.annotation.gtf"
 )
 
 all_present=true
@@ -140,36 +142,6 @@ done
 echo ""
 
 ################################################################################
-# Check for Ribo-TISH predict_all files
-################################################################################
-echo "========================================"
-echo "Ribo-TISH predict_all Files Status"
-echo "========================================"
-echo "(These must be copied manually from Ribo-TISH output)"
-echo ""
-
-RIBOTISH_FILES=(
-    "HeLa_TIS_predict_all.txt"
-    "K562_TIS_predict_all.txt"
-    "U2OS_TIS_predict_all.txt"
-    "RPE1_Async_TIS_predict_all.txt"
-    "RPE1_Que_TIS_predict_all.txt"
-    "RPE1_Sen_TIS_predict_all.txt"
-)
-
-ribotish_present=true
-for file in "${RIBOTISH_FILES[@]}"; do
-    if [ -f "${REFERENCE_DIR}/${file}" ]; then
-        size=$(du -h "${REFERENCE_DIR}/${file}" | cut -f1)
-        echo "✓ ${file} (${size})"
-    else
-        echo "✗ ${file} (MISSING)" >&2
-        ribotish_present=false
-    fi
-done
-echo ""
-
-################################################################################
 # Final summary
 ################################################################################
 echo "========================================"
@@ -180,8 +152,4 @@ else
     exit 1
 fi
 
-if [ "$ribotish_present" = false ]; then
-    echo "⚠ Note: Some Ribo-TISH predict_all files are missing."
-    echo "  Copy them manually to data/reference/"
-fi
 echo "========================================"
