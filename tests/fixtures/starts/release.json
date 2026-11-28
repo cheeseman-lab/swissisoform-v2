@@ -1,0 +1,38 @@
+{
+ "run_id": "v50",
+ "gencode": "v50",
+ "fork_commit": "eee4fa95186d0801ce626c5b05a4704f3acc7fe8",
+ "release_commit": "690dec495b117bc9079e814c638b10fdefadb784",
+ "lines": [
+  "HeLa",
+  "K562",
+  "U2OS",
+  "RPE1_Async",
+  "RPE1_Que",
+  "RPE1_Sen",
+  "iPSC",
+  "CM"
+ ],
+ "selection": {
+  "name": "swissisoform",
+  "created": "2026-11-16T17:41:14-0500",
+  "selection_file": {
+   "path": "/lab/barcheese01/ating/ribotish/results/v50/snapshot/starts/selections/swissisoform.yaml",
+   "realpath": "/lab/barcheese01/ating/ribotish/results/v50/snapshot/starts/selections/swissisoform.yaml",
+   "size": 2980,
+   "mtime": "2026-11-16T15:06:33",
+   "md5": "960cd59ea368928815b3860f4571e780"
+  }
+ },
+ "files": {
+  "starts.parquet": "f31260c3737d27c4ac1cc78de45043c4",
+  "references.parquet": "aa23657b2392b2a45f3490defda06df7"
+ },
+ "fixture_of": {
+  "release": "/lab/barcheese01/ating/ribotish/results/v50/release",
+  "genes": [
+   "SH3BP4",
+   "GSTT2"
+  ]
+ }
+}

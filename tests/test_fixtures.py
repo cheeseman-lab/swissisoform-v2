@@ -53,9 +53,11 @@ def test_expression_has_two_cell_lines(
         assert "K562" in site.expression, f"{site.tis_id} missing K562"
 
 
-def test_config_has_six_cell_lines(config) -> None:  # noqa: ANN001
-    """Default PipelineConfig has 6 cell lines."""
-    assert len(config.cell_lines) == 6
+def test_config_defaults_to_every_cell_line(config) -> None:  # noqa: ANN001
+    """Default PipelineConfig carries every line in CELL_LINES."""
+    from swissisoform.config import CELL_LINES
+
+    assert config.cell_lines == list(CELL_LINES)
 
 
 def test_three_genes(synthetic_tis: list[TranslationInitiationSite]) -> None:

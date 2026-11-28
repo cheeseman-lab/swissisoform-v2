@@ -123,11 +123,9 @@ def install_initiator_met(aaseq: str) -> str:
     even when it is biologically excised — so we install it here. ATG starts are a
     no-op. A trailing stop, if present, is preserved.
 
-    Applied in two places: to each isoform protein at assembly time, and — via
-    ``run_sample`` — to natively-detected canonical (``Annotated``) rows, so a
-    detected near-cognate canonical matches the imputed one (from GENCODE
-    ``pc_translations``, always M-start) and ``combine._verify_shared_fields``
-    sees a single sample-invariant ``AASeq`` per site.
+    Applied to each isoform protein at assembly time. ribotish already installs
+    it on canonical (``Annotated``) rows, and imputed canonicals come from GENCODE
+    ``pc_translations``, which always start with M.
     """
     body = aaseq
     stop = ""
@@ -452,8 +450,8 @@ def _build_canonical_expression_by_tid(
 
     Symmetric with :func:`_build_canonical_by_tid` but for per-cell-line
     expression rather than protein sequence. Lets the comparator put
-    canonical-start vs alt-start initiation efficiency side by side. Empty in
-    single-sample mode (no ``samples``) or for Tids with no Annotated row.
+    canonical-start vs alt-start initiation efficiency side by side. Empty
+    without sample columns (external starts) or for Tids with no Annotated row.
 
     Args:
         gene_rows: All TIS rows for a single gene.
@@ -486,6 +484,12 @@ def _min_present_metric(row: pd.Series, samples: list[str], metric: str) -> floa
     return min(vals) if vals else None
 
 
+def _bare_metric(row: pd.Series, metric: str) -> float | None:
+    """A per-row (not per-sample) statistic, or None when absent or NaN."""
+    value = row.get(metric)
+    return None if value is None or pd.isna(value) else float(value)
+
+
 def _expression_from_row(
     row: pd.Series,
     samples: list[str],
@@ -493,9 +497,11 @@ def _expression_from_row(
     """Build ``{cell_line: CellLineExpression}`` from wide sample columns.
 
     Reads ``{sample}_TISCounts`` / ``{sample}_NormTISCounts`` /
-    ``{sample}_FisherQvalue`` out of *row* for each sample the TIS is
-    marked present in (``present_{sample}`` True).  Samples where the
-    TIS wasn't called are skipped — absence is meaningful.
+    ``{sample}_FisherQvalue`` / ``{sample}_InitiationEfficiency`` out of *row*
+    for each sample the TIS is marked present in (``present_{sample}`` True).
+    Samples where the TIS wasn't called are skipped — absence is meaningful.
+    Initiation efficiency is ribotish's (``TISCounts / GeneRNASeqCounts``), taken
+    as given so the two repos cannot define it differently; None where it has none.
     """
     expression: dict[str, CellLineExpression] = {}
     for sample in samples:
@@ -509,20 +515,12 @@ def _expression_from_row(
         # called the TIS; only its normalised count is not evaluable.
         if pd.isna(raw) or pd.isna(pval):
             continue
-        # Initiation efficiency = TIS reads / total gene RNA-seq reads.
-        # Lets us compare how strongly this start site is used across
-        # cell lines normalised by transcript abundance.
-        gene_rna = row.get(f"{sample}_GeneRNASeqCounts")
-        init_eff: float | None
-        if pd.notna(gene_rna) and float(gene_rna) > 0:
-            init_eff = float(raw) / float(gene_rna)
-        else:
-            init_eff = None
+        init_eff = row.get(f"{sample}_InitiationEfficiency")
         expression[sample] = CellLineExpression(
             raw_count=int(raw),
             cpm=None if pd.isna(cpm) else float(cpm),
             p_value=float(pval),
-            initiation_efficiency=init_eff,
+            initiation_efficiency=None if pd.isna(init_eff) else float(init_eff),
         )
     return expression
 
@@ -541,13 +539,12 @@ def _row_to_tis(
     the start codon, strand-aware) is populated from the genome FASTA.
     Otherwise ``kozak_context`` is left as ``None``.
 
-    If *samples* is provided (combined-table mode), per-sample metrics are
-    read from ``{sample}_{metric}`` wide columns into
-    ``TIS.expression``, and the top-level ``tis_pvalue`` /
-    ``ribo_pvalue`` / ``fisher_qvalue`` are left ``None`` (sample-
-    specific — look them up in ``expression``).  Otherwise (legacy per-
-    sample mode), those fields come from ``TISPvalue`` / ``RiboPvalue`` /
-    ``FisherQvalue`` directly and ``expression`` is empty.
+    If *samples* is provided (the wide start frame), per-sample metrics are read
+    from ``{sample}_{metric}`` columns into ``TIS.expression``, and the top-level
+    ``tis_pvalue`` / ``ribo_pvalue`` / ``fisher_qvalue`` are the most significant
+    across the present samples. Otherwise (external starts with no read evidence)
+    those fields come from bare ``TISPvalue`` / ``RiboPvalue`` / ``FisherQvalue``
+    columns when present, and ``expression`` is empty.
     """
     genome_pos = str(row["GenomePos"])
     chrom, coords_str, strand = genome_pos.rsplit(":", maxsplit=2)
@@ -607,31 +604,11 @@ def _row_to_tis(
         ribo_pvalue = _min_present_metric(row, present, "RiboPvalue")
         fisher_qvalue = _min_present_metric(row, present, "FisherQvalue")
     else:
-        # Single-sample mode (e.g. per-cell-line inspect runs): bare
-        # TISCounts/NormTISCounts/FisherQvalue/GeneRNASeqCounts columns.
-        # Build a one-entry expression dict labelled with the row's
-        # ``Sample`` column when present, else "sample".
-        tis_pvalue = float(row["TISPvalue"]) if pd.notna(row["TISPvalue"]) else None
-        ribo_pvalue = float(row["RiboPvalue"]) if pd.notna(row["RiboPvalue"]) else None
-        fisher_qvalue = float(row["FisherQvalue"]) if pd.notna(row["FisherQvalue"]) else None
-
+        # No sample columns: external starts without read evidence.
+        tis_pvalue = _bare_metric(row, "TISPvalue")
+        ribo_pvalue = _bare_metric(row, "RiboPvalue")
+        fisher_qvalue = _bare_metric(row, "FisherQvalue")
         expression = {}
-        raw = row.get("TISCounts")
-        cpm = row.get("NormTISCounts")
-        if pd.notna(raw) and pd.notna(cpm):
-            gene_rna = row.get("GeneRNASeqCounts")
-            if pd.notna(gene_rna) and float(gene_rna) > 0:
-                init_eff = float(raw) / float(gene_rna)
-            else:
-                init_eff = None
-            sample_name = str(row.get("Sample")) if pd.notna(row.get("Sample", None)) else "sample"
-            qv = row.get("FisherQvalue")
-            expression[sample_name] = CellLineExpression(
-                raw_count=int(raw),
-                cpm=float(cpm),
-                p_value=float(qv) if pd.notna(qv) else None,
-                initiation_efficiency=init_eff,
-            )
 
     return TranslationInitiationSite(
         tis_id=tis_id,
@@ -677,15 +654,14 @@ _SHARED_REQUIRED: tuple[str, ...] = (
     "AALen",
     "AASeq",
 )
-_PER_SAMPLE_REQUIRED: tuple[str, ...] = ("TISPvalue", "RiboPvalue", "FisherQvalue")
 
 
 def _detect_samples(df: pd.DataFrame) -> list[str] | None:
-    """Return sample list if *df* is a combined (wide) frame, else None.
+    """Return the sample list if *df* is a wide start frame, else None.
 
-    Combined frames are produced by ``combine_filtered_samples`` and carry
-    ``present_{sample}`` bool columns.  Per-sample frames carry the raw
-    ``TISPvalue`` / ``RiboPvalue`` / ``FisherQvalue`` columns directly.
+    Wide frames (``io/starts.load_starts``, or external starts with evidence)
+    carry ``present_{sample}`` bool columns; external starts without evidence
+    carry none.
     """
     present = [c for c in df.columns if c.startswith("present_")]
     if not present:
@@ -696,9 +672,7 @@ def _detect_samples(df: pd.DataFrame) -> list[str] | None:
 def _validate_columns(df: pd.DataFrame, samples: list[str] | None) -> None:
     """Raise ValueError if any required column is missing from *df*."""
     missing = [c for c in _SHARED_REQUIRED if c not in df.columns]
-    if samples is None:
-        missing += [c for c in _PER_SAMPLE_REQUIRED if c not in df.columns]
-    else:
+    if samples is not None:
         for sample in samples:
             for metric in ("TISCounts", "NormTISCounts", "TISPvalue", "RiboPvalue", "FisherQvalue"):
                 col = f"{sample}_{metric}"
@@ -718,12 +692,12 @@ def assemble_genes(
     genome_fasta: str | Path | None = None,
     exon_skeletons: dict[str, TranscriptCoordinates] | None = None,
 ) -> list[Gene]:
-    """Build Gene objects from an upstream filtered+imputed DataFrame.
+    """Build Gene objects from the wide start frame.
 
-    Expects the single-table output of :func:`swissisoform.pipeline.run_sample`
-    (post-imputation, per cell line).  Every transcript in *df* is
-    guaranteed to have at least one Annotated row (native Ribo-TISH or
-    synthesized by imputation), so canonical selection is unambiguous.
+    Expects :func:`swissisoform.io.starts.load_starts` output (or external
+    starts, ``io/external_tis.py``). Every transcript with an alternative start
+    must have an Annotated row (called by Ribo-TISH or imputed from the GTF), so
+    canonical selection is unambiguous; the connector drops transcripts without one.
 
     Groups rows by gene symbol, picks ``Gene.canonical_protein`` as the
     longest Annotated AASeq, builds a per-Tid canonical map for TIS-level
@@ -735,9 +709,10 @@ def assemble_genes(
     extracted for each TIS.  Without it, ``kozak_context`` is ``None``.
 
     Args:
-        df: Upstream output DataFrame.  Required columns: Symbol, Gid,
-            Tid, TisType, GenomePos, StartCodon, Start, AALen, AASeq,
-            TISPvalue, RiboPvalue, FisherQvalue.
+        df: The start frame. Required columns: Symbol, Gid, Tid, TisType,
+            GenomePos, StartCodon, Start, AALen, AASeq, and for each
+            ``present_{line}`` the line's TISCounts, NormTISCounts, TISPvalue,
+            RiboPvalue and FisherQvalue (InitiationEfficiency optional).
         gene_names: Optional subset of gene symbols to process.
         include_annotated: If ``True``, include Annotated rows as TIS
             sites (with empty diff_region).  Default ``False``.

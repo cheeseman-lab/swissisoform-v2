@@ -9,7 +9,6 @@ import pytest
 from swissisoform.config import (
     ClinicalConfig,
     ConservationConfig,
-    FilterConfig,
     PipelineConfig,
     ScoringConfig,
     StructureConfig,
@@ -269,24 +268,16 @@ class TestValidateModuleOutput:
 
 
 class TestConfig:
-    def test_filter_defaults(self):
-        fc = FilterConfig()
-        assert fc.transcript_support_levels == ["1", "2", "3"]
-        assert fc.min_normalized_counts == 0.1
-        assert fc.tis_enrichment_max_p == 0.01
-        assert fc.frame_test_max_p == 0.01
-        assert fc.combined_test_max_q == 0.05
-        assert fc.tis_distance_buffer == 30
-
     def test_pipeline_defaults(self):
         pc = PipelineConfig()
-        assert pc.cell_lines == ["HeLa", "K562", "U2OS", "RPE1_Async", "RPE1_Que", "RPE1_Sen"]
+        assert pc.cell_lines == [
+            "HeLa", "K562", "U2OS", "RPE1_Async", "RPE1_Que", "RPE1_Sen", "iPSC", "CM"
+        ]
         assert pc.data_dir == Path("data/reference")
         assert pc.genome_fasta is None
         assert pc.gtf_path is None
         assert pc.protein_fasta is None
         assert pc.output_dir == Path("results")
-        assert pc.filtering is not None
         assert pc.conservation is None
         assert pc.structure is None
         assert pc.scoring is None

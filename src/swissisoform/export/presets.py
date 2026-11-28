@@ -13,6 +13,7 @@ from typing import Any
 
 from swissisoform import runner
 from swissisoform.assembly import assemble_genes
+from swissisoform.io.starts import load_starts
 from swissisoform.pipeline import UpstreamReference
 from swissisoform.references import (
     ALL_CELL_LINES,
@@ -20,7 +21,7 @@ from swissisoform.references import (
     GTF,
     PRESETS,
     PROTEIN,
-    build_config,
+    STARTS_DIR,
 )
 
 
@@ -33,13 +34,14 @@ def assemble_for_preset(preset_name: str) -> tuple[dict[str, Any], list]:
     spec = PRESETS[preset_name]
     ref = UpstreamReference.load(gtf_path=GTF, genome_fasta=GENOME, protein_fasta=PROTEIN)
     if "isoforms" in spec:
-        combined = runner.load_combined(ALL_CELL_LINES, ref, build_config())
+        starts = load_starts(STARTS_DIR, lines=ALL_CELL_LINES).frame
         final, gene_names = runner.restrict_to_isoforms(
-            combined, runner.load_isoform_picks(spec["isoforms"])
+            starts, runner.load_isoform_picks(spec["isoforms"])
         )
     else:
-        final = runner.load_single_sample(spec.get("cell_lines", ["HeLa"])[0], ref)
+        starts = load_starts(STARTS_DIR, lines=spec.get("cell_lines", ALL_CELL_LINES)).frame
         gene_names = spec["genes"]
+        final = starts[starts["Symbol"].isin(gene_names)]
     genes = assemble_genes(
         final, gene_names=gene_names, genome_fasta=GENOME, exon_skeletons=ref.exon_skeletons
     )

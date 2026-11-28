@@ -15,7 +15,6 @@ from swissisoform.config import (
     ConservationConfig,
     PipelineConfig,
     ScoringConfig,
-    SourceResolutionConfig,
     StructureConfig,
 )
 
@@ -25,9 +24,13 @@ ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "data" / "reference"
 OUT = ROOT / "data" / "output"
 
-GTF = DATA / "gencode.v49.primary_assembly.annotation.gtf"
-GENOME = DATA / "Gencode_v49_GRCh38.primary_assembly.genome.fa"
-PROTEIN = DATA / "gencode.v49.pc_translations.fa"
+GTF = DATA / "gencode.v50.primary_assembly.annotation.gtf"
+GENOME = DATA / "Gencode_v50_GRCh38.primary_assembly.genome.fa"
+PROTEIN = DATA / "gencode.v50.pc_translations.fa"
+
+# The start list: ribotish's release (io/starts.py). Read in place, never copied, so
+# the release swissisoform reads is the one ribotish recorded in release.json.
+STARTS_DIR = Path("/lab/barcheese01/ating/ribotish/results/v50/release")
 
 # Reference DBs (optional — modules degrade gracefully when absent)
 GNOMAD_DB = DATA / "gnomad" / "gnomad_v4.1_exome.parquet"
@@ -80,28 +83,12 @@ ALL_POST_MODULES = ["tags"]
 # ── Configuration ────────────────────────────────────────────────────────
 
 
-def build_config(
-    min_cell_lines: int = 3,
-    *,
-    source_resolution: bool = True,
-    divergence_threshold: float | None = 0.5,
-    window_upstream: int = 100,
-    window_downstream: int = 100,
-) -> PipelineConfig:
+def build_config(min_cell_lines: int = 3) -> PipelineConfig:
     """Build PipelineConfig populated with local DB paths when available.
 
     Args:
-        min_cell_lines: ScoringConfig.min_cell_lines. Default 3 for
-            production multi-cell-line runs; presets override to 1 for
-            single-sample diagnostics.
-        source_resolution: When ``False`` the source-resolution cascade is
-            disabled (``cfg.source_resolution = None``) — no per-TIS mRNA
-            resolution and no downstream collapse.
-        divergence_threshold: ``SourceResolutionConfig.divergence_dominance_frac``
-            — the fraction of long-read abundance the top transcript must hold at
-            a divergent site (default 0.5). ``None`` = most-abundant-wins.
-        window_upstream: nt 5' of the start codon in the purity window.
-        window_downstream: nt 3' of the start codon in the purity window.
+        min_cell_lines: ScoringConfig.min_cell_lines (D1). Default 3; presets
+            may override it.
     """
     cfg = PipelineConfig()
     cfg.clinical = ClinicalConfig(
@@ -127,16 +114,4 @@ def build_config(
     # precompute, and StructureModule all read cfg.structure.backend, so they
     # never disagree on which backend's cache to write/read.
     cfg.structure = StructureConfig()
-    # Source-transcript resolution: the cascade runs per sample only when that
-    # sample's manifest row supplies an ``isoquant_table`` (HeLa today). Disabled
-    # entirely when ``source_resolution=False`` (CLI --skip-source-resolution).
-    cfg.source_resolution = (
-        SourceResolutionConfig(
-            window_upstream=window_upstream,
-            window_downstream=window_downstream,
-            divergence_dominance_frac=divergence_threshold,
-        )
-        if source_resolution
-        else None
-    )
     return cfg

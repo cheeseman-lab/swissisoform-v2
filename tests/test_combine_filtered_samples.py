@@ -39,14 +39,14 @@ def _sample_df(rows: list[dict]) -> pd.DataFrame:
 
 
 def test_wide_pivot_absent_sample_is_nan():
-    # HeLa ran source resolution (has resolved/source_transcript); K562 did not.
-    # T3 is K562-only; T2 is HeLa-only; T1 is shared.
+    # HeLa carries an extra metric K562 does not; T3 is K562-only; T2 is
+    # HeLa-only; T1 is shared.
     hela = _sample_df(
         [
             {"Symbol": "G", "Tid": "T1", "GenomePos": "chr1:100-200:+", "StartCodon": "ATG",
-             "TisType": "Annotated", "AASeq": "MAAA", "resolved": True, "source_transcript": "T1"},
+             "TisType": "Annotated", "AASeq": "MAAA", "InitiationEfficiency": 0.2},
             {"Symbol": "G", "Tid": "T2", "GenomePos": "chr1:100-260:+", "StartCodon": "CTG",
-             "TisType": "Extended", "AASeq": "MBBB", "resolved": True, "source_transcript": "T2"},
+             "TisType": "Extended", "AASeq": "MBBB", "InitiationEfficiency": 0.1},
         ]
     )
     k562 = _sample_df(
@@ -58,7 +58,10 @@ def test_wide_pivot_absent_sample_is_nan():
         ]
     )
 
-    out = combine_filtered_samples({"HeLa": hela, "K562": k562})
+    out = combine_filtered_samples(
+        {"HeLa": hela, "K562": k562},
+        metrics=("TISCounts", "NormTISCounts", "InitiationEfficiency"),
+    )
 
     # One row per unique init-site (T1, T2, T3).
     assert len(out) == 3
@@ -67,7 +70,7 @@ def test_wide_pivot_absent_sample_is_nan():
     # Wide {sample}_{metric} columns exist.
     assert "HeLa_TISCounts" in out.columns
     assert "K562_TISCounts" in out.columns
-    assert "HeLa_resolved" in out.columns
+    assert "HeLa_InitiationEfficiency" in out.columns
 
     # Presence flags: T2 only in HeLa, T3 only in K562, T1 in both.
     row = out.set_index("Tid")
@@ -75,10 +78,9 @@ def test_wide_pivot_absent_sample_is_nan():
     assert bool(row.loc["T2", "present_HeLa"]) and not bool(row.loc["T2", "present_K562"])
     assert not bool(row.loc["T3", "present_HeLa"]) and bool(row.loc["T3", "present_K562"])
 
-    # A K562-only TIS was never scored by HeLa → HeLa_resolved is NaN there.
-    assert pd.isna(row.loc["T3", "HeLa_resolved"])
-    # HeLa's own resolved verdict survives.
-    assert bool(row.loc["T1", "HeLa_resolved"])
+    # A K562-only TIS has no HeLa value; HeLa's own value survives.
+    assert pd.isna(row.loc["T3", "HeLa_InitiationEfficiency"])
+    assert row.loc["T1", "HeLa_InitiationEfficiency"] == 0.2
 
     # n_samples counts.
     assert int(row.loc["T1", "n_samples"]) == 2

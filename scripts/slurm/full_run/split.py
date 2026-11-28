@@ -2,7 +2,7 @@
 """Split a campaign's protein FASTA into GPU chunks + genes into annotate shards.
 
 Reads the deduped protein FASTA (from ``run.py --all --emit-fasta``) and the
-combined catalog's unique gene ``Symbol`` column, writing:
+start list's unique gene ``Symbol`` column (``io/starts.py``), writing:
 
     <outdir>/chunks/chunk_<i>.fa   — ~chunk_size proteins each (GPU embed/fold arrays)
     <outdir>/shards/shard_<i>.txt  — ~shard_size gene symbols each (annotate array)
@@ -28,7 +28,8 @@ import json
 import shutil
 from pathlib import Path
 
-import pandas as pd
+from swissisoform.io.starts import load_starts
+from swissisoform.references import STARTS_DIR
 
 OUTPUT_ROOT = Path("data/output")
 
@@ -99,7 +100,9 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--campaign", required=True, help="Campaign name, e.g. full_catalog_20260821")
     ap.add_argument("--proteins", type=Path, required=True, help="Deduped proteins.fa")
-    ap.add_argument("--combined", type=Path, required=True, help="all_samples_combined.parquet")
+    ap.add_argument(
+        "--starts-dir", type=Path, default=STARTS_DIR, help="ribotish release directory"
+    )
     ap.add_argument("--outdir", type=Path, required=True)
     ap.add_argument("--chunk-size", type=int, default=1500, help="Proteins per GPU chunk.")
     ap.add_argument("--shard-size", type=int, default=100, help="Genes per annotate shard.")
@@ -122,7 +125,7 @@ def main() -> int:
         )
         n_chunks += 1
 
-    symbols = pd.read_parquet(a.combined, columns=["Symbol"])["Symbol"]
+    symbols = load_starts(a.starts_dir).frame["Symbol"]
     genes = sorted(g for g in symbols.dropna().unique())
     shards_dir = a.outdir / "shards"
     if shards_dir.exists():

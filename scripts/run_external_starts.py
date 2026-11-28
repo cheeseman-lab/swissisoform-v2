@@ -175,7 +175,6 @@ def main(argv: list[str] | None = None) -> int:
         gene_names=sorted(rows["Symbol"].unique()),
         restricted_df=rows,
         cell_lines=samples,
-        single_sample=False,
         min_cell_lines=args.min_cell_lines,
         skip={m.strip() for m in args.skip_modules.split(",") if m.strip()},
         run_name=args.run_name,

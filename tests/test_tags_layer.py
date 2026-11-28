@@ -582,7 +582,6 @@ def _spec(**kwargs):
         gene_names=["X"],
         restricted_df=None,
         cell_lines=[],
-        single_sample=False,
         min_cell_lines=1,
         skip=set(),
         run_name="t",

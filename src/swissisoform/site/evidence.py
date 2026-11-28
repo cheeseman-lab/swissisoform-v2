@@ -779,24 +779,9 @@ CRITERIA: dict[str, dict[str, Any]] = {
         "label": "Expression Breadth",
         "short_label": "Cell lines",
         "evidence_cols": [
-            "expr_HeLa_initiation_efficiency",
-            "expr_HeLa_p_value",
-            "expr_HeLa_cpm",
-            "expr_K562_initiation_efficiency",
-            "expr_K562_p_value",
-            "expr_K562_cpm",
-            "expr_U2OS_initiation_efficiency",
-            "expr_U2OS_p_value",
-            "expr_U2OS_cpm",
-            "expr_RPE1_Async_initiation_efficiency",
-            "expr_RPE1_Async_p_value",
-            "expr_RPE1_Async_cpm",
-            "expr_RPE1_Que_initiation_efficiency",
-            "expr_RPE1_Que_p_value",
-            "expr_RPE1_Que_cpm",
-            "expr_RPE1_Sen_initiation_efficiency",
-            "expr_RPE1_Sen_p_value",
-            "expr_RPE1_Sen_cpm",
+            f"expr_{line}_{metric}"
+            for line in CELL_LINES
+            for metric in ("initiation_efficiency", "p_value", "cpm")
         ],
         "headline_col": _N_CELL_LINES_DETECTED,  # computed: # cell lines detected
         "interpretation_hint": (
@@ -809,18 +794,8 @@ CRITERIA: dict[str, dict[str, Any]] = {
         "label": "Start-Site Usage",
         "short_label": "Init. eff.",
         "evidence_cols": [
-            "expr_HeLa_initiation_efficiency",
-            "expr_K562_initiation_efficiency",
-            "expr_U2OS_initiation_efficiency",
-            "expr_RPE1_Async_initiation_efficiency",
-            "expr_RPE1_Que_initiation_efficiency",
-            "expr_RPE1_Sen_initiation_efficiency",
-            "canonical_expr_HeLa_initiation_efficiency",
-            "canonical_expr_K562_initiation_efficiency",
-            "canonical_expr_U2OS_initiation_efficiency",
-            "canonical_expr_RPE1_Async_initiation_efficiency",
-            "canonical_expr_RPE1_Que_initiation_efficiency",
-            "canonical_expr_RPE1_Sen_initiation_efficiency",
+            *(f"expr_{line}_initiation_efficiency" for line in CELL_LINES),
+            *(f"canonical_expr_{line}_initiation_efficiency" for line in CELL_LINES),
             "ribo_pvalue",
             "tis_pvalue",
             "fisher_qvalue",
