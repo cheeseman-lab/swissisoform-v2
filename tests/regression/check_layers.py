@@ -428,6 +428,7 @@ def main() -> int:
     ap.add_argument("--validated", type=Path, help="a PEPQUERY_COLLECT validated.json")
     ap.add_argument("--frame", action="store_true", help="also rerun conservationframe (HAL)")
     ap.add_argument("--searches", type=Path, nargs="*", help="PepQuery search dirs to collect")
+    ap.add_argument("--peptide-catalog", type=Path, help="a catalog with proteins.parquet")
     a = ap.parse_args()
     results = [
         check_protein_modules(a.catalog, a.results, a.out),
@@ -437,7 +438,9 @@ def main() -> int:
         check_variants(a.catalog, a.out),
     ]
     if a.searches:
-        results.append(check_massspec_layers(a.catalog, a.searches, a.out))
+        results.append(
+            check_massspec_layers(a.peptide_catalog or a.catalog, a.searches, a.out)
+        )
     if a.frame:
         results.append(check_frame(a.catalog, a.results, a.out))
     if a.validated:
