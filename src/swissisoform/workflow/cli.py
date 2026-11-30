@@ -5,8 +5,8 @@ selection as a normal run).
 
     swissiso module run <step> --catalog <dir> --unit <k> --out <file.parquet>
     swissiso pepquery search --peptides <chunk.txt> --dataset <name> --cpu N --out <dir>
-    swissiso pepquery collect --searches <dir>... --out <validated.json>
-    swissiso compare --catalog <dir> --shard <k> --results <file>... [--pepquery <json>] --out <dir>
+    swissiso pepquery collect --searches <dir>... --out <layer dir>
+    swissiso compare --catalog <dir> --shard <k> --results <file>... [--pepquery <dir>] --out <dir>
     swissiso steps [--unit protein|shard]
 """
 

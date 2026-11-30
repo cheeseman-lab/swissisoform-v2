@@ -280,11 +280,55 @@ def check_variants(catalog: Path, out: Path) -> bool:
     return bad == 0
 
 
+def check_massspec(catalog: Path, out: Path, validated_json: Path) -> bool:
+    """MassSpecModule fed from validated.json (stage 1) vs from the PSM layer."""
+    import json
+
+    from swissisoform.evidence.d3_mass_spec import MassSpecModule, collect_unique_peptides
+    from swissisoform.evidence.d3_mass_spec.massspec import _regroup_by_gene
+    from swissisoform.layers.massspec import write_psms
+    from swissisoform.pipeline import AnnotationPipeline
+    from swissisoform.workflow.catalog import Catalog
+    from swissisoform.workflow.steps import _massspec_peptides
+
+    validated = json.loads(validated_json.read_text())
+    layer_dir = out / "pepquery"
+    write_psms(validated, LayerStore(layer_dir), "collect")
+    cat = Catalog.open(catalog)
+    cfg, ref = cat.config(), cat.load_reference()
+    n = bad = 0
+    for k in range(cat.meta["n_shards"]):
+        old, new = cat.assemble_shard(k, ref), cat.assemble_shard(k, ref)
+        p2g: dict[str, set[str]] = {}
+        for gene, peps in collect_unique_peptides(old).items():
+            for pep in peps:
+                p2g.setdefault(pep, set()).add(gene)
+        by_gene_old = _regroup_by_gene(validated, p2g)
+        by_gene_new = _massspec_peptides(new, layer_dir)
+        bad += not same(by_gene_old, by_gene_new)
+        for genes, by_gene in ((old, by_gene_old), (new, by_gene_new)):
+            mod = MassSpecModule(cfg, validated_peptides=by_gene)
+            AnnotationPipeline(protein_modules=[mod], site_modules=[]).run(genes)
+        for a, b in zip(old, new):
+            n += 1
+            bad += not same(
+                a.canonical_annotations["massspec"], b.canonical_annotations["massspec"]
+            )
+            for sa, sb in zip(a.tis_sites, b.tis_sites):
+                n += 1
+                bad += not same(
+                    sa.isoform_annotations["massspec"], sb.isoform_annotations["massspec"]
+                )
+    print(f"massspec: {len(validated)} validated peptides; {n} proteins, {bad} differences")
+    return bad == 0 and len(validated) > 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--catalog", type=Path, required=True)
     ap.add_argument("--results", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--validated", type=Path, help="a PEPQUERY_COLLECT validated.json")
     a = ap.parse_args()
     results = [
         check_protein_modules(a.catalog, a.results, a.out),
@@ -293,6 +337,8 @@ def main() -> int:
         check_compare(a.catalog),
         check_variants(a.catalog, a.out),
     ]
+    if a.validated:
+        results.append(check_massspec(a.catalog, a.out, a.validated))
     print("ALL MATCH" if all(results) else "MISMATCH")
     return 0 if all(results) else 1
 

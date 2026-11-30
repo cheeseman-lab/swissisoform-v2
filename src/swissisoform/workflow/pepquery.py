@@ -10,7 +10,6 @@ same aggregation one pooled search gives.
 
 from __future__ import annotations
 
-import json
 import logging
 import shutil
 import subprocess
@@ -23,7 +22,8 @@ from swissisoform.evidence.d3_mass_spec.massspec import (
     parse_psm_rank_files,
     pepquery_search_flags,
 )
-from swissisoform.io.atomic import atomic_write
+from swissisoform.layers import LayerStore
+from swissisoform.layers.massspec import write_psms
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +77,7 @@ def search(
 
 
 def collect(search_dirs: list[Path], out: Path) -> int:
-    """Aggregate every search's confident PSMs into one ``{peptide: metrics}`` JSON."""
+    """Aggregate every search's confident PSMs into the ``massspec/psms`` layer at *out*."""
     rank_files = sorted(
         p
         for d in search_dirs
@@ -85,10 +85,8 @@ def collect(search_dirs: list[Path], out: Path) -> int:
         if p.parent.name != "database"
     )
     validated = parse_psm_rank_files(rank_files) if rank_files else {}
-    text = json.dumps(validated, sort_keys=True) + "\n"
-    out = Path(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(out, lambda tmp: tmp.write_text(text))
+    Path(out).mkdir(parents=True, exist_ok=True)
+    write_psms(validated, LayerStore(out), "collect")
     logger.info(
         "pepquery collect: %d psm_rank files -> %d validated peptides -> %s",
         len(rank_files), len(validated), out,

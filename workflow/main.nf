@@ -224,13 +224,13 @@ process PEPQUERY_COLLECT {
     path searches, stageAs: 'searches/*'
 
     output:
-    path 'validated.json'
+    path 'pepquery'
 
     script:
     def dirs = searches ? 'searches/*' : ''
     """
     mkdir -p searches
-    swissiso pepquery collect --searches searches ${dirs} --out validated.json
+    swissiso pepquery collect --searches searches ${dirs} --out pepquery
     """
 }
 

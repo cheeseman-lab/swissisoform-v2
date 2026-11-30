@@ -250,15 +250,19 @@ def _shard_keys(genes: list) -> set[str]:
     return keys
 
 
-def _massspec_peptides(genes: list, pepquery_json: Path | None) -> dict:
-    """The shard's ``validated_peptides``, as ``precompute_pepquery`` returns them."""
+def _massspec_peptides(genes: list, pepquery: Path | None) -> dict:
+    """The shard's ``validated_peptides``, read from the PSM layer at *pepquery*."""
     from swissisoform.evidence.d3_mass_spec import collect_unique_peptides
     from swissisoform.evidence.d3_mass_spec.massspec import _regroup_by_gene
 
     peptides_by_gene = collect_unique_peptides(genes)
-    if not peptides_by_gene or pepquery_json is None:
+    if not peptides_by_gene or pepquery is None:
         return {}
-    validated = json.loads(Path(pepquery_json).read_text())
+    from swissisoform.layers import LayerStore
+    from swissisoform.layers.massspec import read_validated
+
+    shard_peptides = sorted({p for peps in peptides_by_gene.values() for p in peps})
+    validated = read_validated(LayerStore(pepquery), shard_peptides)
     peptide_to_genes: dict[str, set[str]] = {}
     for gene, peps in peptides_by_gene.items():
         for pep in peps:
