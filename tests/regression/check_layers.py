@@ -1,0 +1,197 @@
+"""Step 2 gate: the layers reproduce what today's modules return and read, on real data.
+
+    python tests/regression/check_layers.py --catalog <dir> --results <dir> --out <dir>
+
+* motifs / domains / localization: today's per-protein dicts (stage-1 results)
+  -> layers -> back, identical;
+* GPU sources: every protein's tracks equal the cache arrays, length L;
+* conservation: today's BigWig ``stats`` mean over each site's unique/shared
+  intervals vs the mean of per-base values over the same intervals.
+
+Prints one line per check and exits 1 on any mismatch.
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+
+from swissisoform.layers import LayerStore
+from swissisoform.layers.protein import ADAPTERS, write_module_layers
+from swissisoform.layers.sources import gpu_sources
+from swissisoform.plm.embed import load_cache as load_plm
+from swissisoform.plm.sae import load_sae_cache
+from swissisoform.structure.fold import load_cache as load_fold
+from swissisoform.workflow.results import read_results
+
+
+def same(a, b) -> bool:
+    """Deep equality that counts NaN == NaN and compares arrays by value."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return list(a) == list(b) and all(same(a[k], b[k]) for k in a)
+    if isinstance(a, list | tuple) and isinstance(b, list | tuple):
+        return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+    if isinstance(a, float) and isinstance(b, float) and math.isnan(a) and math.isnan(b):
+        return True
+    if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
+        return np.array_equal(np.asarray(a), np.asarray(b), equal_nan=True)
+    return type(a) is type(b) and a == b
+
+
+def read_fasta(path: Path) -> dict[str, str]:
+    out, key = {}, None
+    for line in path.read_text().splitlines():
+        if line.startswith(">"):
+            key = line[1:].split()[0]
+            out[key] = ""
+        elif key:
+            out[key] += line.strip()
+    return out
+
+
+def check_protein_modules(catalog: Path, results: Path, out: Path) -> bool:
+    seqs: dict[str, str] = {}
+    for f in sorted((catalog / "protein_chunks").glob("*.fa")):
+        seqs.update(read_fasta(f))
+    store = LayerStore(out)
+    ok = True
+    for module, adapter in ADAPTERS.items():
+        files = sorted(results.glob(f"{module}_chunk_*.parquet"))
+        today = {
+            k: v for (m, side, k), v in read_results(files).items() if m == _result_module(module)
+        }
+        write_module_layers(module, today, store, "check")
+        bad = [k for k, v in today.items() if not same(adapter.from_layers(store, k, seqs[k]), v)]
+        print(f"{module}: {len(today) - len(bad)}/{len(today)} proteins identical")
+        for k in bad[:3]:
+            back = adapter.from_layers(store, k, seqs[k])
+            print(f"  differs: {k}\n    today:  {today[k]}\n    layers: {back}")
+        ok &= not bad and bool(today)
+    return ok
+
+
+def _result_module(module: str) -> str:
+    return {"domains": "interproscan"}.get(module, module)
+
+
+def check_gpu(catalog: Path) -> bool:
+    seqs = read_fasta(catalog / "proteins.fa")
+    store = LayerStore(Path("/nonexistent"), **gpu_sources())
+    ok, n = True, {"esmc": 0, "sae": 0, "fold": 0, "pae": 0}
+    for h, seq in seqs.items():
+        L = len(seq.rstrip("*"))
+        plm, sae, fold = load_plm(h), load_sae_cache(h), load_fold(h)
+        if plm is not None:
+            a = store.track("esmc", "logp_wt", h)
+            b = store.track("esmc", "aa_logprobs", h)
+            ok &= a.values.shape == (L, 1) and np.array_equal(a.column("logp_wt"), plm["llr"])
+            ok &= b.values.shape == (L, 20) and np.array_equal(b.values, plm["aa_logprobs"])
+            n["esmc"] += 1
+        if sae is not None:
+            ok &= np.array_equal(store.track("sae", "feature_idx", h).values, sae["idx"])
+            ok &= store.track("sae", "feature_val", h).values.shape[0] == L
+            n["sae"] += 1
+        if fold is not None and fold["metrics"].get("status") == "ok":
+            p = store.track("fold", "plddt", h)
+            ok &= p.values.shape == (L, 1)
+            ok &= store.scalars("fold", "scalars", h).get("ptm") == fold["metrics"].get("ptm")
+            n["fold"] += 1
+            pae = store.pair("fold", "pae", h)
+            if pae is not None:
+                ok &= pae.values.shape == (L, L)
+                n["pae"] += 1
+    print(f"gpu sources over {len(seqs)} proteins: {n}; {'all consistent' if ok else 'MISMATCH'}")
+    return ok and n["esmc"] > 0 and n["fold"] > 0
+
+
+def check_conservation(catalog: Path, out: Path) -> bool:
+    from swissisoform.layers.conservation import LAYER, MODULE, write_conservation
+    from swissisoform.models import region_split
+    from swissisoform.modules.conservation import ConservationModule
+    from swissisoform.workflow.catalog import Catalog, orf_frame
+
+    cat = Catalog.open(catalog)
+    ref = cat.load_reference()
+    mod = ConservationModule(cat.config())
+    bws = {"phylop": mod._phylop_bw, "phastcons": mod._phastcons_bw}
+    if None in bws.values():
+        print("conservation: BigWigs not configured")
+        return False
+    genes = [g for k in range(cat.meta["n_shards"]) for g in cat.assemble_shard(k, ref)]
+    store = LayerStore(out)
+    n_bases = write_conservation(orf_frame(genes), bws["phylop"], bws["phastcons"], store)
+
+    n = stats_same = layer_same = 0
+    worst = 0.0
+    for site in (s for g in genes for s in g.tis_sites if s.orf_exons):
+        for intervals in region_split(site):
+            for name, bw in bws.items():
+                today = ConservationModule._mean_over_intervals(bw, site.chrom, intervals)
+                per_base = _per_base_mean(bw, site.chrom, intervals)
+                from_layer = _layer_mean(store, MODULE, LAYER, name, site.chrom, intervals)
+                if today is None and per_base is None:
+                    continue
+                n += 1
+                layer_same += per_base == from_layer
+                stats_same += today == per_base
+                if today is not None and per_base is not None:
+                    worst = max(worst, abs(today - per_base))
+                elif today != per_base:
+                    worst = math.inf
+    print(f"conservation: {n_bases} bases extracted; {n} region means")
+    print(f"  layer == per-base BigWig values: {layer_same}/{n}")
+    print(f"  per-base == today's stats(): {stats_same}/{n}; worst |diff| {worst}")
+    return layer_same == n and stats_same == n
+
+
+def _layer_mean(store, module, layer, track, chrom, intervals) -> float | None:
+    total_w, wsum = 0, 0.0
+    for start, end in intervals:
+        if end <= start:
+            continue
+        td = store.genome_track(module, layer, chrom, start, end)
+        v = td.column(track) if td is not None else np.array([])
+        if not np.isfinite(v).any():
+            continue
+        wsum += float(np.nanmean(v)) * (end - start)
+        total_w += end - start
+    return wsum / total_w if total_w else None
+
+
+def _per_base_mean(bw, chrom: str, intervals) -> float | None:
+    """``_mean_over_intervals`` with each interval's mean taken over per-base values."""
+    total_w, wsum = 0, 0.0
+    if chrom not in bw.chroms():
+        chrom = chrom[3:] if chrom.startswith("chr") else f"chr{chrom}"
+    for start, end in intervals:
+        if end <= start or chrom not in bw.chroms():
+            continue
+        v = np.asarray(bw.values(chrom, start, min(end, bw.chroms()[chrom])), dtype=float)
+        if not np.isfinite(v).any():
+            continue
+        wsum += float(np.nanmean(v)) * (end - start)
+        total_w += end - start
+    return wsum / total_w if total_w else None
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--catalog", type=Path, required=True)
+    ap.add_argument("--results", type=Path, required=True)
+    ap.add_argument("--out", type=Path, required=True)
+    a = ap.parse_args()
+    results = [
+        check_protein_modules(a.catalog, a.results, a.out),
+        check_gpu(a.catalog),
+        check_conservation(a.catalog, a.out),
+    ]
+    print("ALL MATCH" if all(results) else "MISMATCH")
+    return 0 if all(results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,207 @@
+"""Protein modules whose data already exists, as layers (§3.4 "reader only").
+
+``motifs``, ``domains`` (InterProScan) and ``localization`` (DeepLoc) already
+compute everything positional; their output is rewritten as layers here, and
+read back into today's dict shape for compare, which must see exactly what the
+module returned. For each module:
+
+* ``to_layers(key, result)`` -> ``{layer: rows}`` plus a status;
+* ``from_layers(store, key, seq)`` -> the dict ``annotate`` returned.
+
+Hit lists become Feature rows: ``start``/``end`` = the hit's ``pos``/``end``,
+``name``, a ``type``, a ``score``, and ``attrs`` holding the hit's other fields in
+their original order, so a hit reads back identical.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pandas as pd
+
+from swissisoform.evidence.l1_localization.localization import LocalizationModule
+from swissisoform.layers.shapes import NO_DATA, NOT_RUN, OK
+from swissisoform.layers.store import LayerStore
+from swissisoform.modules.motifs import _MOTIF_NAMES
+
+_HIT_CORE = ("name", "pos", "end")
+
+
+def hits_to_rows(key: str, hits: list[dict], type_of, score_of) -> pd.DataFrame:
+    """Feature rows for one protein's hit list."""
+    rows = [
+        {
+            "key": key,
+            "start": h.get("pos"),
+            "end": h.get("end"),
+            "type": type_of(h),
+            "name": h.get("name"),
+            "score": score_of(h),
+            "attrs": {k: v for k, v in h.items() if k not in _HIT_CORE},
+        }
+        for h in hits
+    ]
+    return pd.DataFrame(rows, columns=["key", "start", "end", "type", "name", "score", "attrs"])
+
+
+def rows_to_hits(features: pd.DataFrame) -> list[dict]:
+    """The hit dicts back, in stored order."""
+    out = []
+    for r in features.itertuples(index=False):
+        out.append({"name": r.name, "pos": _int(r.start), "end": _int(r.end), **(r.attrs or {})})
+    return out
+
+
+def _int(v):
+    return None if v is None or pd.isna(v) else int(v)
+
+
+def _score(v) -> float | None:
+    return float(v) if isinstance(v, int | float) and not isinstance(v, bool) else None
+
+
+# ── motifs ──────────────────────────────────────────────────────────────────
+
+
+class Motifs:
+    """Regex SLiM hits (Feature) and the two whole-sequence flags (Scalar).
+
+    The per-motif counts and densities are not stored: they are the hit count
+    over the protein, recomputed on read exactly as ``MotifsModule.annotate`` does.
+    """
+
+    MODULE = "motifs"
+
+    @staticmethod
+    def to_layers(key: str, result: dict) -> tuple[dict[str, pd.DataFrame], str]:
+        """Layer rows and the key's status from today's result."""
+        s = result["summary"]
+        rows = hits_to_rows(key, result["hits"], lambda h: "motif", lambda h: None)
+        scal = pd.DataFrame(
+            [{"key": key, "RGG_clusters": s["RGG_clusters"], "RG_rich": s["RG_rich"]}]
+        )
+        return {"hits": rows, "flags": scal}, OK
+
+    @staticmethod
+    def from_layers(store: LayerStore, key: str, seq: str) -> dict[str, Any]:
+        """Today's result, read back from the layers."""
+        seq_len = len(seq.upper().rstrip("*")) if seq else 0
+        summary: dict[str, Any] = {}
+        for name in _MOTIF_NAMES:
+            summary[name] = 0
+            summary[f"{name}_density_per100aa"] = 0.0
+        summary.update(
+            {"total_1433": 0, "density_1433_per100aa": 0.0, "RGG_clusters": 0, "RG_rich": 0}
+        )
+        if seq_len == 0:
+            return {"hits": [], "summary": summary}
+        hits = rows_to_hits(store.features("motifs", "hits", key).features)
+        # annotate() lists hits motif by motif, in definition order.
+        order = {n: i for i, n in enumerate(_MOTIF_NAMES)}
+        hits.sort(key=lambda h: (order[h["name"]], h["pos"]))
+        for name in _MOTIF_NAMES:
+            count = sum(h["name"] == name for h in hits)
+            summary[name] = count
+            summary[f"{name}_density_per100aa"] = round(count * 100.0 / seq_len, 4)
+        total = summary["Mode1_1433"] + summary["Mode2_1433"]
+        summary["total_1433"] = total
+        summary["density_1433_per100aa"] = round(total * 100.0 / seq_len, 4)
+        flags = store.scalars("motifs", "flags", key)
+        summary["RGG_clusters"] = int(flags.get("RGG_clusters"))
+        summary["RG_rich"] = int(flags.get("RG_rich"))
+        return {"hits": hits, "summary": summary}
+
+
+# ── domains (InterProScan) ──────────────────────────────────────────────────
+
+_DOMAIN_SUMMARY = ("n_hits", "n_databases", "n_interpro")
+
+
+class Domains:
+    """InterProScan signature hits (Feature, ``type`` = member database) and counts."""
+
+    MODULE = "domains"
+
+    @staticmethod
+    def to_layers(key: str, result: dict) -> tuple[dict[str, pd.DataFrame], str]:
+        """Layer rows and the key's status from today's result."""
+        s = result["summary"]
+        extra = set(s) - {*_DOMAIN_SUMMARY, "status"}
+        if extra:
+            raise ValueError(f"unexpected InterProScan summary keys {sorted(extra)}")
+        rows = hits_to_rows(
+            key, result["hits"], lambda h: h.get("db"), lambda h: _score(h.get("score"))
+        )
+        scal = pd.DataFrame([{"key": key, **{k: s[k] for k in _DOMAIN_SUMMARY}}])
+        return {"hits": rows, "summary": scal}, s.get("status", OK)
+
+    @staticmethod
+    def from_layers(store: LayerStore, key: str, seq: str) -> dict[str, Any]:
+        """Today's result, read back from the layers."""
+        status = store.status("domains", "hits", key)
+        if status in (NO_DATA, NOT_RUN):
+            return {"hits": [], "summary": {k: 0 for k in _DOMAIN_SUMMARY} | {"status": "no_data"}}
+        hits = rows_to_hits(store.features("domains", "hits", key).features)
+        # InterProScanModule.annotate's deterministic order.
+        hits.sort(
+            key=lambda h: (
+                h.get("pos") if isinstance(h.get("pos"), int) else 10**9,
+                h.get("end") if isinstance(h.get("end"), int) else 10**9,
+                str(h.get("name", "")),
+                str(h.get("db", "")),
+            )
+        )
+        scal = store.scalars("domains", "summary", key)
+        summary = {k: int(scal.get(k)) for k in _DOMAIN_SUMMARY} | {"status": status}
+        return {"hits": hits, "summary": summary}
+
+
+# ── localization (DeepLoc 2) ────────────────────────────────────────────────
+
+
+class Localization:
+    """DeepLoc's class, signals, membrane type and class probabilities (Scalar)."""
+
+    MODULE = "localization"
+    FIELDS = tuple(LocalizationModule._format_prediction({}))
+
+    @classmethod
+    def to_layers(cls, key: str, result: dict) -> tuple[dict[str, pd.DataFrame], str]:
+        """Layer rows and the key's status from today's result."""
+        status = OK if result.get("deeploc_prediction") is not None else NO_DATA
+        return {"scalars": pd.DataFrame([{"key": key, **result}])}, status
+
+    @classmethod
+    def from_layers(cls, store: LayerStore, key: str, seq: str) -> dict[str, Any]:
+        """Today's result, read back from the layers."""
+        s = store.scalars("localization", "scalars", key)
+        return {f: _plain(s.get(f)) for f in cls.FIELDS}
+
+
+def _plain(v):
+    if v is None or (isinstance(v, float) and pd.isna(v)):
+        return None
+    return v.item() if hasattr(v, "item") else v
+
+
+ADAPTERS = {a.MODULE: a for a in (Motifs, Domains, Localization)}
+
+
+def write_module_layers(
+    module: str, results: dict[str, dict], store: LayerStore, part: str
+) -> None:
+    """Write ``{protein_hash: today's dict}`` for one unit as layers."""
+    adapter = ADAPTERS[module]
+    tables: dict[str, list[pd.DataFrame]] = {}
+    status = []
+    for key, result in results.items():
+        layers, st = adapter.to_layers(key, result)
+        for name, df in layers.items():
+            tables.setdefault(name, []).append(df)
+            status.append((key, name, st))
+    for name, dfs in tables.items():
+        store.write_rows(module, name, part, pd.concat(dfs, ignore_index=True))
+    store.write_status(module, part, status)
+
+
+__all__ = ["ADAPTERS", "Domains", "Localization", "Motifs", "write_module_layers"]

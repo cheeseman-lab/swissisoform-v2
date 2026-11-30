@@ -49,12 +49,13 @@ STATUS_DIR = "_status"
 # that already lives elsewhere (the GPU caches), read in place rather than copied.
 TrackSource = Callable[[str], "tuple[np.ndarray, list[str]] | None"]
 PairSource = Callable[[str], "np.ndarray | None"]
+ScalarSource = Callable[[str], "dict | None"]
 
 
 def _json(v) -> str | None:
     if v is None or (isinstance(v, float) and np.isnan(v)):
         return None
-    return json.dumps(v, sort_keys=True, default=str)
+    return json.dumps(v, default=str)
 
 
 def _unjson(v):
@@ -70,11 +71,13 @@ class LayerStore:
         *,
         track_sources: dict[tuple[str, str], TrackSource] | None = None,
         pair_sources: dict[tuple[str, str], PairSource] | None = None,
+        scalar_sources: dict[tuple[str, str], ScalarSource] | None = None,
     ) -> None:
         """Open the store at *root*; *_sources* read existing data in place."""
         self.root = Path(root)
         self.track_sources = dict(track_sources or {})
         self.pair_sources = dict(pair_sources or {})
+        self.scalar_sources = dict(scalar_sources or {})
 
     # ── writing ─────────────────────────────────────────────────────────────
 
@@ -117,6 +120,43 @@ class LayerStore:
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write(path, lambda tmp: np.save(tmp, np.asarray(values)))
 
+    def write_genome_track(
+        self,
+        module: str,
+        layer: str,
+        chrom: str,
+        intervals: list[tuple[int, int]],
+        values: np.ndarray,
+        names: list[str],
+    ) -> None:
+        """Per-base values over sorted, disjoint *intervals* of one chromosome.
+
+        ``values`` is (total bases, n tracks), the intervals' bases concatenated
+        in order; stored with ``starts``, ``ends`` and ``offsets`` (PR #55's flat
+        layout) as ``<module>/<layer>/<chrom>.npz``.
+        """
+        starts = np.array([a for a, _ in intervals], dtype=np.int64)
+        ends = np.array([b for _, b in intervals], dtype=np.int64)
+        if np.any(starts[1:] < ends[:-1]):
+            raise ValueError("genome track intervals must be sorted and disjoint")
+        offsets = np.concatenate([[0], np.cumsum(ends - starts)])
+        values = np.asarray(values)
+        if values.shape[0] != offsets[-1]:
+            raise ValueError(f"{values.shape[0]} values for {offsets[-1]} bases")
+        path = self.root / module / layer / f"{chrom}.npz"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(
+            path,
+            lambda tmp: np.savez_compressed(
+                tmp,
+                starts=starts,
+                ends=ends,
+                offsets=offsets,
+                values=values,
+                names=np.array(names),
+            ),
+        )
+
     # ── reading ─────────────────────────────────────────────────────────────
 
     def rows(self, module: str, layer: str, keys: Iterable[str] | None = None) -> pd.DataFrame:
@@ -125,9 +165,11 @@ class LayerStore:
         files = sorted(d.glob("*.parquet")) if d.is_dir() else []
         if not files:
             return pd.DataFrame(columns=["key"])
-        dataset = ds.dataset([str(f) for f in files], format="parquet")
         flt = ds.field("key").isin(list(keys)) if keys is not None else None
-        df = dataset.to_table(filter=flt).to_pandas()
+        # Parts are read one by one: a column that is all-null in one unit has the
+        # null type there, which a single dataset over every part would refuse.
+        tables = [ds.dataset(str(f), format="parquet").to_table(filter=flt) for f in files]
+        df = pa.concat_tables(tables, promote_options="permissive").to_pandas()
         if "attrs" in df.columns:
             df["attrs"] = df["attrs"].map(_unjson)
         return df.sort_values("key", kind="stable").reset_index(drop=True)
@@ -172,6 +214,12 @@ class LayerStore:
 
     def scalars(self, module: str, layer: str, key: str) -> ScalarData:
         """One key's scalar row (empty when absent)."""
+        src = self.scalar_sources.get((module, layer))
+        if src is not None:
+            got = src(key)
+            if got is None:
+                return ScalarData(pd.Series(dtype=object), module, NOT_RUN, key)
+            return ScalarData(pd.Series(got, dtype=object), module, OK, key)
         df = self.rows(module, layer, [key])
         values = df.drop(columns="key").iloc[0] if not df.empty else pd.Series(dtype=object)
         return ScalarData(values, module, self.status(module, layer, key), key)
@@ -206,6 +254,34 @@ class LayerStore:
             return None
         with np.load(path, allow_pickle=False) as z:
             return z["values"], [str(n) for n in z["names"]]
+
+    @cache  # noqa: B019 -- a chromosome's track is read once per store
+    def _genome(self, module: str, layer: str, chrom: str):
+        path = self.root / module / layer / f"{chrom}.npz"
+        if not path.exists():
+            return None
+        with np.load(path, allow_pickle=False) as z:
+            return {k: z[k] for k in ("starts", "ends", "offsets", "values", "names")}
+
+    def genome_track(
+        self, module: str, layer: str, chrom: str, start: int, end: int, strand=None
+    ) -> TrackData | None:
+        """Per-base values over ``[start, end)`` of *chrom*, NaN where not extracted."""
+        g = self._genome(module, layer, chrom)
+        if g is None:
+            return None
+        n = g["values"].shape[1]
+        out = np.full((end - start, n), np.nan)
+        i = max(int(np.searchsorted(g["ends"], start, side="right")), 0)
+        while i < len(g["starts"]) and g["starts"][i] < end:
+            a, b = max(int(g["starts"][i]), start), min(int(g["ends"][i]), end)
+            if a < b:
+                o = int(g["offsets"][i]) + a - int(g["starts"][i])
+                out[a - start : b - start] = g["values"][o : o + b - a]
+            i += 1
+        names = [str(x) for x in g["names"]]
+        tracks = pd.DataFrame({"name": names, "module": module, "units": None, "status": OK})
+        return TrackData(out, tracks, Interval("genome", chrom, start, end, strand))
 
     def pair(self, module: str, layer: str, key: str) -> PairData | None:
         """One key's pair matrix; None when absent."""

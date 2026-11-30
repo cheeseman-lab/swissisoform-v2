@@ -173,3 +173,41 @@ def test_catalog_orf_tables(synthetic_genes) -> None:
     assert prots["protein_hash"].is_unique
     assert set(orfs["protein_hash"]) <= set(prots["protein_hash"])
     assert (prots["length"] == prots["sequence"].str.len()).all()
+
+
+def test_genome_track_reads_across_intervals_with_gaps(tmp_path: Path) -> None:
+    store = LayerStore(tmp_path)
+    vals = np.array([[1.0, 0.1], [2.0, 0.2], [3.0, 0.3], [4.0, 0.4], [5.0, 0.5]])
+    store.write_genome_track(
+        "conservation", "bases", "chr1", [(10, 12), (20, 23)], vals, ["phylop", "phastcons"]
+    )
+    td = store.genome_track("conservation", "bases", "chr1", 11, 22, "+")
+    assert td.interval == Interval("genome", "chr1", 11, 22, "+")
+    got = td.column("phylop")
+    assert got[0] == 2.0 and np.isnan(got[1:9]).all() and list(got[9:]) == [3.0, 4.0]
+    assert store.genome_track("conservation", "bases", "chr2", 0, 5) is None
+    with pytest.raises(ValueError):
+        store.write_genome_track("c", "b", "chr1", [(0, 5), (3, 8)], np.zeros((10, 1)), ["x"])
+
+
+def test_scalar_source_reads_in_place(tmp_path: Path) -> None:
+    store = LayerStore(
+        tmp_path,
+        scalar_sources={
+            ("fold", "scalars"): lambda k: {"status": "ok", "ptm": 0.5} if k == "h1" else None
+        },
+    )
+    assert store.scalars("fold", "scalars", "h1").get("ptm") == 0.5
+    assert store.scalars("fold", "scalars", "h2").status == NOT_RUN
+
+
+def test_motifs_round_trip_through_layers(tmp_path: Path) -> None:
+    from swissisoform.config import PipelineConfig
+    from swissisoform.layers.protein import Motifs, write_module_layers
+    from swissisoform.modules.motifs import MotifsModule
+
+    seq = "MRSASLPRGGAARGGRGSPTQRGGCAACHSTPQ"
+    today = MotifsModule(PipelineConfig()).annotate(seq)
+    store = LayerStore(tmp_path)
+    write_module_layers("motifs", {"h": today}, store, "chunk_0")
+    assert Motifs.from_layers(store, "h", seq) == today
