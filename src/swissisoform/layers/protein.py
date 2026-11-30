@@ -175,7 +175,12 @@ class Localization:
     def from_layers(cls, store: LayerStore, key: str, seq: str) -> dict[str, Any]:
         """Today's result, read back from the layers."""
         s = store.scalars("localization", "scalars", key)
-        return {f: _plain(s.get(f)) for f in cls.FIELDS}
+        out = {f: _plain(s.get(f)) for f in cls.FIELDS}
+        # A scored protein without signal peptides reads NaN from DeepLoc's CSV;
+        # an unscored one gets None. Parquet keeps neither apart in a text column.
+        if s.status == OK and out["deeploc_signals"] is None:
+            out["deeploc_signals"] = float("nan")
+        return out
 
 
 def _plain(v):

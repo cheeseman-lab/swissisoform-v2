@@ -28,5 +28,25 @@ def test_plm_vep_from_layers_matches_the_module(tmp_path: Path, synthetic_genes)
                 _write_llr(tmp_path, seq, rng)
     module = PLMVEPModule(PipelineConfig(), cache_dir=tmp_path)
     store = LayerStore(tmp_path / "layers", **gpu_sources(plm_dir=tmp_path))
+    run = compare_plm_vep(store)
     for s in sites:
-        assert compare_plm_vep(s, store) == module.annotate_site(s), s.tis_id
+        assert run(s) == module.annotate_site(s), s.tis_id
+
+
+def test_sae_from_layers_matches_the_module(tmp_path: Path, synthetic_genes) -> None:
+    from swissisoform.compare.layered import compare_sae
+    from swissisoform.plm.sae_module import PIPELINE_KWARGS, SAEFeatureModule
+
+    rng = np.random.default_rng(1)
+    sites = [s for g in synthetic_genes for s in g.tis_sites]
+    for s in sites[:-1]:
+        for seq in (s.isoform_protein, s.canonical_protein):
+            if seq:
+                L = len(seq.rstrip("*"))
+                idx = rng.integers(0, 50, (L, 8)).astype(np.int32)
+                val = rng.random((L, 8)).astype(np.float16)
+                np.savez(tmp_path / f"{protein_hash(seq)}.npz", idx=idx, val=val, recon_loss=0.1)
+    module = SAEFeatureModule(PipelineConfig(), cache_dir=tmp_path, **PIPELINE_KWARGS)
+    run = compare_sae(LayerStore(tmp_path / "layers", **gpu_sources(sae_dir=tmp_path)))
+    for s in sites:
+        assert run(s) == module.annotate_site(s), s.tis_id

@@ -6,7 +6,7 @@
  * only says what runs on what unit, with which resources, and what waits for what:
  *
  *   CATALOG ─► protein chunks, peptide chunks, gene shards, proteins.fa
- *     ├─► ESMC (GPU) ─► SAE (GPU) ─► shard steps plmvep, variants
+ *     ├─► ESMC (GPU) ─► SAE (GPU) ─► shard step variants (COMPARE reads esmc/sae layers)
  *     ├─► FOLD (GPU) ─────────────► shard step structure
  *     ├─► PROTEIN_STEP (per protein chunk) ──────────────┐
  *     ├─► SHARD_STEP (per shard; CPU-only steps at once) ┼─► COMPARE (per shard) ─► MERGE
@@ -42,7 +42,8 @@ if (!params.campaign) { error "--campaign is required (a fresh name per code/con
 
 def PROTEIN_STEPS = ['biophysics', 'motifs', 'localization', 'signalp', 'targetp', 'domains']
 def SHARD_STEPS_CPU = ['initiation', 'conservation', 'conservationframe', 'generef']
-def SHARD_STEPS_ESMC = ['variants', 'plmvep']   // varianteffect reads aa_logprobs; sae (plm_vep is in COMPARE)
+// varianteffect reads aa_logprobs; COMPARE (plm_vep, sae) waits for SAE through this step.
+def SHARD_STEPS_ESMC = ['variants']
 def SHARD_STEPS_FOLD = ['structure']
 // A step named in --rerun gets a fresh token, so its task hash changes and -resume reruns it.
 def token(step) {
@@ -75,7 +76,7 @@ def stepResources(step) {
         localization: [8, 32, 24], signalp: [8, 32, 24], targetp: [2, 16, 12],
         domains: [8, 48, 48],
         initiation: [2, 32, 12], conservation: [2, 32, 12], generef: [2, 32, 12],
-        plmvep: [2, 32, 12], structure: [2, 32, 12],
+        structure: [2, 32, 12],
         variants: [2, 48, 24], conservationframe: [2, 32, 48],
     ][step] ?: [1, 16, 12]
 }

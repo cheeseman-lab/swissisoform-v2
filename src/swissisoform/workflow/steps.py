@@ -48,7 +48,6 @@ SHARD_STEPS: dict[str, tuple[str, ...]] = {
     "initiation": ("core_identity", "initiation_context"),
     "conservation": ("conservation",),
     "conservationframe": ("conservation_frame",),
-    "plmvep": ("sae",),
     "structure": ("structure",),
     "generef": ("generef",),
 }
@@ -56,7 +55,7 @@ SHARD_STEPS: dict[str, tuple[str, ...]] = {
 #: Run inside compare. massspec reads the campaign's PepQuery results and needs
 #: the isoform's canonical, ORF type and differential region; the rest are
 #: computed from layers (``compare.layered.COMPARE_SITE``).
-COMPARE_MODULES = ("massspec", "plm_vep")
+COMPARE_MODULES = ("massspec", "plm_vep", "sae")
 
 _PRECOMPUTED = {
     "localization": "deeploc",

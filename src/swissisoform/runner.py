@@ -65,6 +65,7 @@ from swissisoform.modules.variant_intersection import VariantIntersectionModule
 from swissisoform.modules.varianteffect import VariantEffectModule
 from swissisoform.pipeline import AnnotationPipeline, UpstreamReference
 from swissisoform.plm.module import PLMVEPModule
+from swissisoform.plm.sae_module import PIPELINE_KWARGS as SAE_PIPELINE_KWARGS
 from swissisoform.plm.sae_module import SAEFeatureModule
 from swissisoform.references import (
     GENOME,
@@ -400,7 +401,7 @@ def build_pipeline(cfg, preds, ref, genes, skip: set[str]) -> AnnotationPipeline
         # universe BEFORE ranking + the top-30 slice, so the stored top-30 is a
         # true top-30 of >=2-AA features (and the counts match what's displayed).
         site_mods.append(
-            SAEFeatureModule(cfg, top_k=30, unique_top_n=30, min_prevalence=2)
+            SAEFeatureModule(cfg, **SAE_PIPELINE_KWARGS)
         )
     if "varianteffect" not in skip:
         site_mods.append(
