@@ -72,7 +72,7 @@ ALL_PROTEIN_MODULES = [
 ]
 ALL_SITE_MODULES = [
     "core_identity", "initiation_context", "conservation", "conservation_frame",
-    "variant_intersection", "plm_vep", "varianteffect", "structure",
+    "variant_intersection", "plm_vep", "sae", "varianteffect", "structure",
 ]
 ALL_GENE_MODULES = ["generef"]
 # Modules that run after AnnotationPipeline, over the finished paired frame

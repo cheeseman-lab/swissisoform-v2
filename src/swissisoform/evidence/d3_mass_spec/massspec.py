@@ -562,7 +562,16 @@ def _parse_pepquery_output(outdir: Path) -> dict[str, dict[str, Any]]:
             "pepquery: no psm_rank.txt under %s/*/ — no peptides validated", outdir
         )
         return {}
+    return parse_psm_rank_files(rank_files)
 
+
+def parse_psm_rank_files(rank_files: list[Path]) -> dict[str, dict[str, Any]]:
+    """Aggregate confident PSMs over ``psm_rank.txt`` files, as :func:`_parse_pepquery_output`.
+
+    The aggregation (count, max score, min p-value) does not depend on file
+    order or grouping, so searches split by peptide chunk and dataset give the
+    same result as one search over everything.
+    """
     import pandas as pd
 
     validated: dict[str, dict[str, Any]] = {}
@@ -599,6 +608,36 @@ def _parse_pepquery_output(outdir: Path) -> dict[str, dict[str, Any]]:
                 )
 
     return validated
+
+
+def pepquery_search_flags(
+    peptides_file: Path,
+    reference_db: str,
+    *,
+    fix_mods: str | None = None,
+    var_mods: str | None = None,
+    max_var: int | None = None,
+    extra_args: list[str] | None = None,
+    cpu: int | None = None,
+) -> list[str]:
+    """PepQuery2 flags after the spectra source and ``-o``: the one search definition.
+
+    Reference db, high-confidence filter (``-hc``), the peptide file, the
+    modification flags, and ``-cpu`` when given (PepQuery's default is every
+    CPU on the node, which oversubscribes a shared node).
+    """
+    flags = ["-db", reference_db, "-hc", "-i", str(peptides_file)]
+    if fix_mods:
+        flags += ["-fixMod", fix_mods]
+    if var_mods:
+        flags += ["-varMod", var_mods]
+    if max_var is not None:
+        flags += ["-maxVar", str(max_var)]
+    if extra_args:
+        flags += list(extra_args)
+    if cpu is not None:
+        flags += ["-cpu", str(cpu)]
+    return flags
 
 
 def precompute_pepquery(
@@ -737,17 +776,10 @@ def precompute_pepquery(
         with open(peptides_file, "w") as fh:
             fh.write("\n".join(peptides_sorted) + "\n")
 
-        # Flags shared by every invocation (reference db, high-confidence filter,
-        # the pooled peptide file, and any modification / passthrough flags).
-        common_tail = ["-db", reference_db, "-hc", "-i", str(peptides_file)]
-        if fix_mods:
-            common_tail += ["-fixMod", fix_mods]
-        if var_mods:
-            common_tail += ["-varMod", var_mods]
-        if max_var is not None:
-            common_tail += ["-maxVar", str(max_var)]
-        if extra_args:
-            common_tail += list(extra_args)
+        common_tail = pepquery_search_flags(
+            peptides_file, reference_db, fix_mods=fix_mods, var_mods=var_mods,
+            max_var=max_var, extra_args=extra_args,
+        )
 
         # Prefer the local mirror: one `-ms <folder>` search per dataset (PepQuery
         # rejects comma-separated folders, and the datasets share bin filenames).
