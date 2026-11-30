@@ -204,18 +204,26 @@ def _mean_window_entropy(seq: str, window: int = 20) -> float:
     return round(sum(entropies) / len(entropies), 4)
 
 
-def _fraction_in_lcr(seq: str, window: int = 12, threshold: float = 2.2) -> float:
-    """Fraction of positions falling in low-complexity regions (SEG-like)."""
+def _lcr_mask(seq: str, window: int = 12, threshold: float = 2.2) -> list[bool]:
+    """Per residue: inside a window whose Shannon entropy is below *threshold* (SEG-like)."""
     n = len(seq)
-    if n < window:
-        return 0.0
     in_lcr = [False] * n
+    if n < window:
+        return in_lcr
     for i in range(n - window + 1):
         w = seq[i : i + window]
         if _shannon_entropy(w) < threshold:
             for j in range(i, i + window):
                 in_lcr[j] = True
-    return round(sum(in_lcr) / n, 4)
+    return in_lcr
+
+
+def _fraction_in_lcr(seq: str, window: int = 12, threshold: float = 2.2) -> float:
+    """Fraction of positions falling in low-complexity regions (SEG-like)."""
+    n = len(seq)
+    if n < window:
+        return 0.0
+    return round(sum(_lcr_mask(seq, window, threshold)) / n, 4)
 
 
 def _aa_diversity(seq: str, window: int = 20) -> int:
@@ -244,6 +252,78 @@ def _longest_homopolymer(seq: str) -> int:
         else:
             current_run = 1
     return max_run
+
+
+# ---------------------------------------------------------------------------
+# Positional output (layers): per-residue tracks and regions
+# ---------------------------------------------------------------------------
+
+RESIDUE_TRACKS = ["hydropathy", "charge", "disorder", "window_entropy"]
+ENTROPY_WINDOW = 20
+MIN_HOMOPOLYMER = 4
+
+
+def _residue_charge(aa: str, ph: float = 7.0) -> float:
+    """One residue's side-chain charge at *ph* (the terms of :func:`_charge_at_ph`)."""
+    if aa in ("K", "R", "H"):
+        return 1.0 / (1.0 + 10 ** (ph - PK_VALUES[aa]))
+    if aa in ("D", "E", "C", "Y"):
+        return -1.0 / (1.0 + 10 ** (PK_VALUES[aa] - ph))
+    return 0.0
+
+
+def residue_tracks(protein: str) -> tuple[list[list[float]], list[str]]:
+    """Per-residue tracks for the ``biophysics/residue`` layer.
+
+    Kyte-Doolittle hydropathy, charge at pH 7, Top-IDP disorder propensity, and the
+    Shannon entropy of the ``ENTROPY_WINDOW`` residues centred on each residue (NaN
+    where a residue has no scale value).
+    """
+    seq = _clean_seq(protein).upper()
+    half = ENTROPY_WINDOW // 2
+    rows = []
+    for i, aa in enumerate(seq):
+        window = seq[max(0, i - half) : i + half]
+        rows.append([
+            KD_HYDROPATHY.get(aa, math.nan),
+            _residue_charge(aa),
+            TOP_IDP.get(aa, math.nan),
+            _shannon_entropy(window),
+        ])
+    return rows, list(RESIDUE_TRACKS)
+
+
+def _runs(mask: list[bool]) -> list[tuple[int, int]]:
+    out, start = [], None
+    for i, m in enumerate([*mask, False]):
+        if m and start is None:
+            start = i
+        elif not m and start is not None:
+            out.append((start, i))
+            start = None
+    return out
+
+
+def residue_regions(protein: str) -> list[dict[str, Any]]:
+    """Regions for the ``biophysics/regions`` layer, as ``{type, start, end, name}``.
+
+    Low-complexity regions (the mask behind ``fraction_lcr``) and homopolymer runs of
+    at least ``MIN_HOMOPOLYMER`` residues.
+    """
+    seq = _clean_seq(protein).upper()
+    out = [
+        {"type": "low_complexity", "start": a, "end": b, "name": "LCR"}
+        for a, b in _runs(_lcr_mask(seq))
+    ]
+    i = 0
+    while i < len(seq):
+        j = i
+        while j < len(seq) and seq[j] == seq[i]:
+            j += 1
+        if j - i >= MIN_HOMOPOLYMER:
+            out.append({"type": "homopolymer", "start": i, "end": j, "name": f"poly{seq[i]}"})
+        i = j
+    return sorted(out, key=lambda r: (r["start"], r["end"], r["type"]))
 
 
 def _rg_fg_density(seq: str) -> float:

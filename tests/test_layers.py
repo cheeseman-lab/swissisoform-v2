@@ -255,3 +255,49 @@ def test_targeting_peptide_feature_from_the_cleavage_site(tmp_path: Path) -> Non
     assert store.status("signalp", "peptide", "none") == OK
     for key, value in today.items():  # the scalar call reads back unchanged
         assert SignalP.from_layers(store, key, "") == value
+
+
+def test_biophysics_positions_agree_with_its_scalars(tmp_path: Path) -> None:
+    from swissisoform.config import PipelineConfig
+    from swissisoform.layers.protein import write_module_layers
+    from swissisoform.modules.biophysics import BiophysicsModule
+
+    seq = "MSSSSSSQQQQQQQQAGAGAGAGAGAGKRDEWLLIVFPPPPGHN" * 2
+    today = BiophysicsModule(PipelineConfig()).annotate(seq)
+    store = LayerStore(tmp_path)
+    write_module_layers("biophysics", {"h": today}, store, "chunk_0", {"h": seq})
+    td = store.track("biophysics", "residue", "h")
+    assert td.values.shape == (len(seq), 4)
+    assert round(float(np.nanmean(td.column("hydropathy"))), 4) == today["gravy"]
+    assert round(float(np.nanmean(td.column("disorder"))), 4) == today["disorder"]
+    regions = store.features("biophysics", "regions", "h", Interval("protein", "h", 0, len(seq)))
+    lcr = regions.features[regions.features["type"] == "low_complexity"]
+    covered = aggregate(
+        FeatureData(lcr, "biophysics", OK, regions.interval), 0, len(seq), "coverage"
+    )
+    assert round(covered / len(seq), 4) == today["fraction_lcr"]
+    homo = regions.features[regions.features["type"] == "homopolymer"]
+    assert int((homo["end"] - homo["start"]).max()) == today["longest_homopolymer"]
+
+
+def test_frameshift_events_agree_with_the_count() -> None:
+    import random
+
+    from swissisoform.conservation_frame.frame import (
+        _count_frameshifts,
+        _indel_runs,
+        analyze_species,
+    )
+
+    rng = random.Random(0)
+    for _ in range(300):
+        n = rng.randint(1, 40)
+        ref = "".join(rng.choice("ACGT--") for _ in range(n))
+        tgt = "".join(rng.choice("ACGT--") for _ in range(n))
+        runs = _indel_runs(ref, tgt)
+        assert sum(length % 3 != 0 for _, _, length in runs) == _count_frameshifts(ref, tgt)
+    # the target deletes one base at ref offset 4 and has a stop (TAG) in codon 3
+    r = analyze_species("x", "ATGAAACCCGGGTAA", "ATGA-ACCCTAGTAA")
+    types = {e["type"]: e for e in r.events}
+    assert types["del_frameshift"]["start"] == 4 and types["del_frameshift"]["end"] == 5
+    assert r.n_frameshifts == 1

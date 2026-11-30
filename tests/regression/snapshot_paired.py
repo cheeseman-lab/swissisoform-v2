@@ -13,9 +13,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
+import shutil
 import sys
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,12 +33,45 @@ def _normalize(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def capture(paired: Path = PAIRED, baseline: Path = BASELINE) -> None:
+    # A byte copy: re-writing through pandas loses the paired table's pinned
+    # schema (map-typed clinical summaries). Rows are ordered at compare time.
     baseline.parent.mkdir(parents=True, exist_ok=True)
-    _normalize(pd.read_parquet(paired)).to_parquet(baseline, index=False)
+    shutil.copyfile(paired, baseline)
     print(f"baseline written: {baseline}")
 
 
+#: Float tolerances. Default: relative 1e-9 (summation-order noise, e.g. RMSD
+#: superposition). SignalP/TargetP probabilities are float32 model outputs printed
+#: to 6 decimals and move by ~1e-5 between runs: absolute 1e-4.
+REL_TOL = 1e-9
+ABS_TOL = {"signalp": 1e-4, "targetp": 1e-4}
+#: Fields holding a file path: compared after resolving symlinks, so two checkouts
+#: reaching one file through their own ``data`` link agree.
+PATH_FIELDS = ("hal_path",)
+
+
+def _close(a, b, atol: float) -> bool:
+    """Equal, NaN == NaN, floats within tolerance, recursing into dicts / lists / arrays."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(
+            _close(os.path.realpath(a[k]), os.path.realpath(b[k]), atol)
+            if k in PATH_FIELDS and isinstance(a[k], str) and isinstance(b[k], str)
+            else _close(a[k], b[k], atol)
+            for k in a
+        )
+    if isinstance(a, (list, tuple, np.ndarray)) and isinstance(b, (list, tuple, np.ndarray)):
+        return len(a) == len(b) and all(_close(x, y, atol) for x, y in zip(a, b))
+    if isinstance(a, (float, np.floating)) and isinstance(b, (float, np.floating)):
+        if np.isnan(a) or np.isnan(b):
+            return bool(np.isnan(a) and np.isnan(b))
+        return bool(np.isclose(a, b, rtol=REL_TOL, atol=atol))
+    if a is None or b is None:
+        return a is b or (pd.isna(a) and pd.isna(b))
+    return bool(a == b)
+
+
 def compare(paired: Path = PAIRED, baseline: Path = BASELINE) -> bool:
+    """Exact, except floats within ``REL_TOL`` / ``ABS_TOL`` and resolved ``PATH_FIELDS``."""
     if not baseline.exists():
         print(f"no baseline at {baseline} — run `capture` first")
         return False
@@ -49,13 +85,21 @@ def compare(paired: Path = PAIRED, baseline: Path = BASELINE) -> bool:
     if cur.shape != base.shape:
         print(f"SHAPE differs: current {cur.shape} vs baseline {base.shape}")
         return False
-    match = cur.equals(base)
-    if not match:
-        for col in cur.columns:
-            if not cur[col].equals(base[col]):
-                print(f"  column changed: {col}")
-    print("MATCH" if match else "MISMATCH")
-    return match
+    n_tol, changed = 0, []
+    for col in cur.columns:
+        if cur[col].equals(base[col]):
+            continue
+        atol = next((t for k, t in ABS_TOL.items() if k in col), 0.0)
+        bad = [i for i, (x, y) in enumerate(zip(cur[col], base[col])) if not _close(x, y, atol)]
+        if bad:
+            changed.append((col, len(bad)))
+        else:
+            n_tol += 1
+    for col, n in changed:
+        print(f"  column changed: {col} ({n} rows)")
+    print(f"{n_tol} columns equal within tolerance")
+    print("MATCH" if not changed else "MISMATCH")
+    return not changed
 
 
 def main() -> int:

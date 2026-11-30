@@ -74,7 +74,7 @@ class Motifs:
     MODULE = "motifs"
 
     @staticmethod
-    def to_layers(key: str, result: dict) -> tuple[dict[str, pd.DataFrame], str]:
+    def to_layers(key: str, result: dict, seq: str = "") -> tuple[dict, str]:
         """Layer rows and the key's status from today's result."""
         s = result["summary"]
         rows = hits_to_rows(key, result["hits"], lambda h: "motif", lambda h: None)
@@ -124,7 +124,7 @@ class Domains:
     MODULE = "domains"
 
     @staticmethod
-    def to_layers(key: str, result: dict) -> tuple[dict[str, pd.DataFrame], str]:
+    def to_layers(key: str, result: dict, seq: str = "") -> tuple[dict, str]:
         """Layer rows and the key's status from today's result."""
         s = result["summary"]
         extra = set(s) - {*_DOMAIN_SUMMARY, "status"}
@@ -167,7 +167,9 @@ class Localization:
     FIELDS = tuple(LocalizationModule._format_prediction({}))
 
     @classmethod
-    def to_layers(cls, key: str, result: dict) -> tuple[dict[str, pd.DataFrame], str]:
+    def to_layers(
+        cls, key: str, result: dict, seq: str = ""
+    ) -> tuple[dict[str, pd.DataFrame], str]:
         """Layer rows and the key's status from today's result."""
         status = OK if result.get("deeploc_prediction") is not None else NO_DATA
         return {"scalars": pd.DataFrame([{"key": key, **result}])}, status
@@ -203,7 +205,9 @@ class Scalars:
         self.MODULE = module
         self._has_value = has_value
 
-    def to_layers(self, key: str, result: dict) -> tuple[dict[str, pd.DataFrame], str]:
+    def to_layers(
+        self, key: str, result: dict, seq: str = ""
+    ) -> tuple[dict[str, pd.DataFrame], str]:
         """Layer rows and the key's status from today's result."""
         status = OK if result.get(self._has_value) is not None else NO_DATA
         return {"scalars": pd.DataFrame([{"key": key, **result}])}, status
@@ -233,9 +237,11 @@ class Targeting(Scalars):
     class, ``score`` the module's probability, ``attrs`` the cleavage probability.
     """
 
-    def to_layers(self, key: str, result: dict) -> tuple[dict[str, pd.DataFrame], str]:
+    def to_layers(
+        self, key: str, result: dict, seq: str = ""
+    ) -> tuple[dict[str, pd.DataFrame], str]:
         """Layer rows and the key's status from today's result."""
-        layers, status = super().to_layers(key, result)
+        layers, status = super().to_layers(key, result, seq)
         p = self.MODULE
         cut = parse_cleavage(result.get(f"{p}_cleavage_site"))
         rows = []
@@ -255,7 +261,37 @@ class Targeting(Scalars):
         return layers, status
 
 
-Biophysics = Scalars("biophysics", "length")
+class BiophysicsLayers(Scalars):
+    """Biophysics: the whole-protein scalars, per-residue tracks and regions.
+
+    ``residue`` is a Track (``RESIDUE_TRACKS``) and ``regions`` a Feature layer
+    (low-complexity regions, homopolymer runs), both from the sequence.
+    """
+
+    def to_layers(self, key: str, result: dict, seq: str = "") -> tuple[dict, str]:
+        """Layer rows (and the track, under ``_tracks``) and the key's status."""
+        from swissisoform.modules.biophysics import residue_regions, residue_tracks
+
+        layers, status = super().to_layers(key, result, seq)
+        regions = [
+            {
+                "key": key,
+                "start": r["start"],
+                "end": r["end"],
+                "type": r["type"],
+                "name": r["name"],
+                "score": None,
+                "attrs": {},
+            }
+            for r in residue_regions(seq)
+        ]
+        layers["regions"] = pd.DataFrame(regions, columns=["key", *FEATURE_COLUMNS])
+        if seq:
+            layers["_tracks"] = {"residue": residue_tracks(seq)}
+        return layers, status
+
+
+Biophysics = BiophysicsLayers("biophysics", "length")
 SignalP = Targeting("signalp", "signalp_prediction")
 TargetP = Targeting("targetp", "targetp_prediction")
 
@@ -266,14 +302,21 @@ LAYER_NAME = {"interproscan": "domains"}
 
 
 def write_module_layers(
-    module: str, results: dict[str, dict], store: LayerStore, part: str
+    module: str,
+    results: dict[str, dict],
+    store: LayerStore,
+    part: str,
+    seqs: dict[str, str] | None = None,
 ) -> None:
     """Write ``{protein_hash: today's dict}`` for one unit as layers."""
     adapter = ADAPTERS[module]
     tables: dict[str, list[pd.DataFrame]] = {}
     status = []
     for key, result in results.items():
-        layers, st = adapter.to_layers(key, result)
+        layers, st = adapter.to_layers(key, result, (seqs or {}).get(key, ""))
+        for name, (values, names) in layers.pop("_tracks", {}).items():
+            store.write_track(module, name, key, values, names)
+            status.append((key, name, st))
         for name, df in layers.items():
             tables.setdefault(name, []).append(df)
             status.append((key, name, st))
@@ -291,6 +334,7 @@ __all__ = [
     "ADAPTERS",
     "LAYER_NAME",
     "Biophysics",
+    "BiophysicsLayers",
     "Domains",
     "Localization",
     "Motifs",

@@ -119,7 +119,9 @@ def run_protein_step(step: str, catalog: Catalog, chunk: int) -> list[Row]:
     return rows
 
 
-def run_shard_step(step: str, catalog: Catalog, shard: int) -> list[Row]:
+def run_shard_step(
+    step: str, catalog: Catalog, shard: int, layer_dir: Path | None = None
+) -> list[Row]:
     """Run a shard step's modules over one shard's genes, as the full pipeline does."""
     from swissisoform.runner import build_pipeline
 
@@ -132,6 +134,8 @@ def run_shard_step(step: str, catalog: Catalog, shard: int) -> list[Row]:
         catalog.config(), _empty_preds(), ref, genes, skip=ALL_MODULES - set(names)
     )
     pipeline.run(genes)
+    if layer_dir is not None:
+        _write_shard_layers(pipeline, layer_dir, shard)
 
     rows: list[Row] = []
     for gene in genes:
@@ -159,6 +163,20 @@ def run_shard_step(step: str, catalog: Catalog, shard: int) -> list[Row]:
 
 #: Steps that write layers (a store directory at ``--out``), not stage-1 results.
 LAYER_STEPS = ("variants",)
+
+#: Shard steps whose ``--out`` is a directory holding both their stage-1 results
+#: (``results.parquet``, replayed by compare) and the layers they also write.
+RESULTS_AND_LAYER_STEPS = ("conservationframe",)
+RESULTS_IN_DIR = "results.parquet"
+
+
+def _write_shard_layers(pipeline: Any, out: Path, shard: int) -> None:
+    from swissisoform.layers import LayerStore
+    from swissisoform.layers.frame import write_frame_layers
+
+    for mod in pipeline.site_modules:
+        if getattr(mod, "species_log", None) is not None:
+            write_frame_layers(mod.species_log, LayerStore(out), f"shard_{shard}")
 
 
 def run_variants_step(catalog: Catalog, shard: int, out: Path) -> int:
@@ -189,8 +207,11 @@ def write_protein_layers(step: str, catalog: Catalog, chunk: int, out: Path) -> 
     by_module: dict[str, dict[str, dict]] = {}
     for module, _side, key, value in run_protein_step(step, catalog, chunk):
         by_module.setdefault(module, {})[key] = value
+    seqs = read_fasta(catalog.root / "protein_chunks" / f"chunk_{chunk}.fa")
     for module, results in by_module.items():
-        write_module_layers(LAYER_NAME.get(module, module), results, store, f"chunk_{chunk}")
+        write_module_layers(
+            LAYER_NAME.get(module, module), results, store, f"chunk_{chunk}", dict(seqs)
+        )
     return sum(len(r) for r in by_module.values())
 
 
@@ -199,6 +220,11 @@ def run_step(step: str, catalog: Catalog, unit: int, out: Path) -> int:
     if step in PROTEIN_STEPS:
         n = write_protein_layers(step, catalog, unit, out)
         logger.info("step %s chunk %d: %d proteins -> %s", step, unit, n, out)
+        return n
+    if step in RESULTS_AND_LAYER_STEPS:
+        Path(out).mkdir(parents=True, exist_ok=True)
+        n = write_results(Path(out) / RESULTS_IN_DIR, run_shard_step(step, catalog, unit, out))
+        logger.info("step %s shard %d: %d results + layers -> %s", step, unit, n, out)
         return n
     if step in LAYER_STEPS:
         n = run_variants_step(catalog, unit, out)
@@ -313,9 +339,9 @@ def compare_shard(
     ref = catalog.load_reference()
     genes = catalog.assemble_shard(shard, ref)
     layer_dirs = [Path(f) for f in result_files if Path(f).is_dir()]
-    results = read_results(
-        [f for f in result_files if not Path(f).is_dir()], keys=_shard_keys(genes)
-    )
+    result_paths = [Path(f) for f in result_files if not Path(f).is_dir()]
+    result_paths += [d / RESULTS_IN_DIR for d in layer_dirs if (d / RESULTS_IN_DIR).exists()]
+    results = read_results(result_paths, keys=_shard_keys(genes))
     store = LayerStore(catalog.root / "layers", extra_roots=layer_dirs, **gpu_sources())
     ctx = {}
     if not {"clinical", "variant_intersection"} <= skip:

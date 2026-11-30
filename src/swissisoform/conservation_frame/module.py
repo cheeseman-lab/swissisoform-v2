@@ -138,6 +138,7 @@ class ConservationFrameModule:
         )
 
         self._available = self._hal_path is not None and hal2maf_available(self._binary)
+        self.species_log: dict[tuple[str, str], tuple[list, list]] = {}
         self._depth_map: dict[str, int] = self._load_depth_map()
 
         if not self._available:
@@ -207,7 +208,9 @@ class ConservationFrameModule:
         # first codon of each scored region. For the unique region the
         # interpretation differs by ORF type (alt-start gain vs lost-canonical-
         # start defence); the data extraction is symmetric.
-        unique_metrics = self._score_region(site.chrom, unique, site.strand)
+        unique_metrics = self._score_region(
+            site.chrom, unique, site.strand, log_key=(site.tis_id, "unique")
+        )
         if unique_metrics is None:
             return self._empty_result(status="no_alignment")
 
@@ -218,7 +221,8 @@ class ConservationFrameModule:
         canonical_metrics: dict[str, Any] | None = None
         if site.canonical_orf_exons:
             canonical_metrics = self._score_region(
-                site.chrom, site.canonical_orf_exons, site.strand
+                site.chrom, site.canonical_orf_exons, site.strand,
+                log_key=(site.tis_id, "canonical"),
             )
 
         result: dict[str, Any] = dict(unique_metrics)
@@ -237,13 +241,18 @@ class ConservationFrameModule:
             "unique_region_nt": sum(e - s for s, e in unique),
             "canonical_status": canonical_status,
             "canonical_region_nt": sum(e - s for s, e in site.canonical_orf_exons),
-            "hal_path": str(self._hal_path),
+            # Resolved, so the value does not depend on which checkout ran it.
+            "hal_path": str(Path(self._hal_path).resolve()),
             "tree_loaded": bool(self._depth_map),
         }
         return result
 
     def _score_region(
-        self, chrom: str, intervals: list[tuple[int, int]], strand: str
+        self,
+        chrom: str,
+        intervals: list[tuple[int, int]],
+        strand: str,
+        log_key: tuple[str, str] | None = None,
     ) -> dict[str, Any] | None:
         """Fetch the MAF over *intervals* and score frame integrity.
 
@@ -263,6 +272,10 @@ class ConservationFrameModule:
             for sp in self._mammalian_species
         ]
 
+        if log_key is not None:
+            # Kept for the conservationframe layers (species table, events); the
+            # returned metrics are unchanged.
+            self.species_log[log_key] = (primate_results, mammalian_results)
         primate_agg = aggregate_species_results(primate_results)
         mammalian_agg = aggregate_species_results(mammalian_results)
         primate_deepest = self._deepest_intact(primate_results)
