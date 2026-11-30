@@ -161,10 +161,17 @@ def merge_campaign(
     campaign: str,
     output_root: Path = OUTPUT_ROOT,
     allow_partial: bool = False,
+    dest: Path | None = None,
 ) -> tuple[int, pd.DataFrame | None]:
-    """Merge one campaign. Returns ``(exit_code, per-shard report)``."""
-    out = output_root / campaign
-    manifest_path = out / "split_manifest.txt"
+    """Merge one campaign. Returns ``(exit_code, per-shard report)``.
+
+    Reads ``<output_root>/<campaign>/`` (manifest, shard lists) and the shard
+    directories beside it; writes to *dest*, by default the campaign directory.
+    The Nextflow MERGE task reads staged inputs and writes its own folder.
+    """
+    src = output_root / campaign
+    out = dest if dest is not None else src
+    manifest_path = src / "split_manifest.txt"
     if not manifest_path.exists():
         print(f"ERROR: no split_manifest.txt for campaign {campaign} ({manifest_path})")
         return 2, None
@@ -184,7 +191,7 @@ def merge_campaign(
     duplicates: set[str] = set()
 
     for k in range(n_shards):
-        shard_list = out / "shards" / f"shard_{k}.txt"
+        shard_list = src / "shards" / f"shard_{k}.txt"
         shard_genes = {g for g in shard_list.read_text().split() if g}
         expected_genes |= shard_genes
         shard_dir = output_root / f"{campaign}_shard_{k}"
@@ -385,11 +392,15 @@ def main() -> int:
         "--allow-partial", action="store_true",
         help="Publish all_paired.parquet even when shards are missing or stale.",
     )
+    ap.add_argument(
+        "--dest", type=Path, default=None,
+        help="Write the merged outputs here instead of <output-root>/<campaign>/.",
+    )
     a = ap.parse_args()
     if not a.campaign:
         print("ERROR: --campaign (or SWISSISO_CAMPAIGN) is required")
         return 2
-    code, _ = merge_campaign(a.campaign, a.output_root, a.allow_partial)
+    code, _ = merge_campaign(a.campaign, a.output_root, a.allow_partial, a.dest)
     return code
 
 

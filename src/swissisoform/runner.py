@@ -244,14 +244,40 @@ def _pepquery_reference_db() -> str:
     return "swissprot:human"
 
 
+def precompute_protein_tool(name: str, proteins: dict[str, str] | list[str]) -> dict:
+    """Run one protein-level external tool; results are keyed by ``protein_hash``.
+
+    One place for each tool's arguments, shared by :func:`run_precompute` and the
+    per-step workflow (``swissisoform.workflow``), so the two cannot drift.
+    """
+    if name == "localization":
+        return precompute_deeploc(proteins, model="Fast", device="cpu")
+    if name == "signalp":
+        return precompute_signalp(proteins)
+    if name == "targetp":
+        return precompute_targetp(proteins)
+    if name == "interproscan":
+        return precompute_interproscan(proteins)
+    raise ValueError(f"{name!r} has no protein-level precompute")
+
+
+#: Mass-spec datasets searched, from the local PepQueryDB mirror when staged.
+PEPQUERY_DATASETS = (
+    "Deep_29_healthy_human_tissues_PXD010154",
+    "GTEx_32_Tissues_Proteome_PXD016999",
+)
+
+
 def run_precompute(
     genes,
     all_proteins: list[str],
     skip: set[str],
-    structure_backend: str | None = None,
     scoring: ScoringConfig | None = None,
 ) -> dict:
-    """Run precompute steps.  `skip` controls which precomputes fire."""
+    """Run precompute steps.  `skip` controls which precomputes fire.
+
+    The PLM, SAE and structure modules read their GPU caches themselves.
+    """
     preds: dict = {}
     scoring = scoring or ScoringConfig()
 
@@ -261,7 +287,7 @@ def run_precompute(
             deeploc_input[f"canonical_{gene.gene_name}"] = gene.canonical_protein
             for site in gene.tis_sites:
                 deeploc_input[site.tis_id] = site.isoform_protein
-        preds["deeploc"] = precompute_deeploc(deeploc_input, model="Fast", device="cpu")
+        preds["deeploc"] = precompute_protein_tool("localization", deeploc_input)
     else:
         preds["deeploc"] = {}
 
@@ -269,7 +295,7 @@ def run_precompute(
         unique_peps = collect_unique_peptides(genes)
         preds["pepquery"] = precompute_pepquery(
             unique_peps,
-            dataset="Deep_29_healthy_human_tissues_PXD010154,GTEx_32_Tissues_Proteome_PXD016999",
+            dataset=",".join(PEPQUERY_DATASETS),
             reference_db=_pepquery_reference_db(),
             cache_dir=ROOT / "data" / "cache" / "pepquery",
             fix_mods=scoring.pepquery_fix_mods,
@@ -279,29 +305,8 @@ def run_precompute(
     else:
         preds["pepquery"] = {}
 
-    preds["signalp"] = (
-        precompute_signalp(all_proteins) if "signalp" not in skip else {}
-    )
-    preds["targetp"] = (
-        precompute_targetp(all_proteins) if "targetp" not in skip else {}
-    )
-    preds["interproscan"] = (
-        precompute_interproscan(all_proteins) if "interproscan" not in skip else {}
-    )
-
-    # PLM VEP + Structure: cache lookup only (populate via sbatch GPU scripts).
-    from swissisoform.plm.embed import precompute_plm
-    from swissisoform.structure.fold import precompute_fold
-
-    preds["plm"] = (
-        precompute_plm(all_proteins, inline=False) if "plm_vep" not in skip else {}
-    )
-    preds["structure"] = (
-        precompute_fold(
-            all_proteins, backend=structure_backend or DEFAULT_BACKEND, inline=False
-        )
-        if "structure" not in skip else {}
-    )
+    for name in ("signalp", "targetp", "interproscan"):
+        preds[name] = precompute_protein_tool(name, all_proteins) if name not in skip else {}
 
     return preds
 
@@ -336,8 +341,14 @@ def _gene_locus(gene) -> tuple[str, int, int] | None:
 
 
 def build_pipeline(cfg, preds, ref, genes, skip: set[str]) -> AnnotationPipeline:
-    """Build the annotation pipeline, omitting modules in `skip`."""
-    validator = ConsequenceValidator(cds_df=ref.cds_df, genome_fasta=str(GENOME))
+    """Build the annotation pipeline, omitting modules in `skip`.
+
+    ``ref`` is read only by the variant modules (clinical, variant_intersection),
+    so a pipeline of other modules can be built without loading it.
+    """
+    validator = None
+    if not {"clinical", "variant_intersection"} <= skip:
+        validator = ConsequenceValidator(cds_df=ref.cds_df, genome_fasta=str(GENOME))
 
     protein_mods = []
     if "biophysics" not in skip:
@@ -505,6 +516,8 @@ class PreparedRun:
     cfg: object          # PipelineConfig
     n_fasta_written: int = 0
     population: dict = dataclasses.field(default_factory=dict)
+    # The start frame the genes were assembled from (the workflow's catalog).
+    frame: pd.DataFrame | None = None
 
 
 class _EmptyGenes(Exception):
@@ -557,7 +570,7 @@ def prepare(spec: RunSpec) -> PreparedRun:
 
     return PreparedRun(
         ref=ref, genes=genes, all_proteins=all_proteins, cfg=cfg,
-        n_fasta_written=n_written, population=population,
+        n_fasta_written=n_written, population=population, frame=final,
     )
 
 
@@ -567,21 +580,25 @@ def annotate(prepared: PreparedRun, spec: RunSpec) -> pd.DataFrame:
     cfg = prepared.cfg
     all_proteins = prepared.all_proteins
 
-    preds = run_precompute(
-        genes, all_proteins, spec.skip,
-        structure_backend=cfg.structure.backend if cfg.structure else None,
-        scoring=cfg.scoring,
-    )
+    preds = run_precompute(genes, all_proteins, spec.skip, scoring=cfg.scoring)
     logger.info(
-        "Precompute done: deeploc=%d signalp=%d targetp=%d ips=%d plm=%d struct=%d",
+        "Precompute done: deeploc=%d signalp=%d targetp=%d ips=%d",
         len(preds["deeploc"]), len(preds["signalp"]), len(preds["targetp"]),
-        len(preds["interproscan"]), len(preds["plm"]), len(preds["structure"]),
+        len(preds["interproscan"]),
     )
 
     logger.info("Stage 6: annotate + compare + score")
     pipeline = build_pipeline(cfg, preds, prepared.ref, genes, spec.skip)
     pipeline.run(genes)
+    return finish(genes, cfg, spec)
 
+
+def finish(genes: list, cfg, spec: RunSpec) -> pd.DataFrame:
+    """Compare, score and tag annotated genes into the paired frame.
+
+    Shared by :func:`annotate` and the workflow's compare step, which attaches
+    each module's results from disk instead of running the pipeline.
+    """
     if "biophysics" not in spec.skip:
         compare_genes(genes, scope_a_modules=[BiophysicsModule(cfg)])
     else:
@@ -715,6 +732,41 @@ def _write_scoring_sidecar(out_dir: Path, cfg: object, run_name: str) -> Path:
     return path
 
 
+def write_outputs(
+    paired: pd.DataFrame, genes: list, cfg, spec: RunSpec, population: dict, out_dir: Path
+) -> Path:
+    """Write the per-gene parquets, the sidecars, then ``all_paired.parquet``."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    all_path = out_dir / "all_paired.parquet"
+    # ONE schema for every file this run writes — the combined parquet and each
+    # per-gene slice. Per-frame inference breaks on a frame whose rows all hold
+    # an empty struct (no clinical hits => by_source == {}, which Parquet cannot
+    # represent), and that hazard is not specific to the small slices: a run with
+    # no clinical hits anywhere hits it on all_paired too. paired_table also
+    # pins the clinical summaries to map types, so the schema no longer depends
+    # on which variant sources and consequence terms this frame happened to see
+    # — without that, two shards of one campaign disagree on the same column.
+    # Built once (paired_table); every per-gene slice is written against its schema.
+    table = paired_table(paired, tag_schema_overrides(paired))
+    schema = table.schema
+    for gene_name, sub in paired.groupby("gene_name"):
+        gpath = out_dir / f"{gene_name}_paired.parquet"
+        pq.write_table(pa.Table.from_pandas(sub, schema=schema, preserve_index=False), gpath)
+        if len(genes) <= 50:
+            print(f"  {gene_name}: {len(sub)} rows -> {gpath.name}")
+    if len(genes) > 50:
+        print(f"  (per-gene parquets written for {len(genes)} genes)")
+    _write_scoring_sidecar(out_dir, cfg, spec.run_name)
+    _write_population_sidecar(out_dir, spec, population, cfg)
+    # all_paired.parquet lands last, and atomically. The sharded genome-wide run
+    # treats its existence as "this shard finished", so writing it first (or in
+    # place) let a job killed mid-run leave a done-marker over a partial
+    # directory or a truncated file — skipped forever on every later resume.
+    write_table_atomic(table, all_path)
+    print(f"\nwrote {all_path} ({len(paired)} rows, {len(paired.columns)} cols)")
+    return all_path
+
+
 def run(spec: RunSpec) -> int:
     """Full orchestration: Stages 1–7 + output writing.  Returns exit code."""
     t_start = time.perf_counter()
@@ -736,34 +788,7 @@ def run(spec: RunSpec) -> int:
     print_spot_check(prepared.genes, limit=spec.spot_check_limit)
 
     out_dir = spec.out_dir or (OUT / spec.run_name)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    all_path = out_dir / "all_paired.parquet"
-    # ONE schema for every file this run writes — the combined parquet and each
-    # per-gene slice. Per-frame inference breaks on a frame whose rows all hold
-    # an empty struct (no clinical hits => by_source == {}, which Parquet cannot
-    # represent), and that hazard is not specific to the small slices: a run with
-    # no clinical hits anywhere hits it on all_paired too. paired_table also
-    # pins the clinical summaries to map types, so the schema no longer depends
-    # on which variant sources and consequence terms this frame happened to see
-    # — without that, two shards of one campaign disagree on the same column.
-    # Built once (paired_table); every per-gene slice is written against its schema.
-    table = paired_table(paired, tag_schema_overrides(paired))
-    schema = table.schema
-    for gene_name, sub in paired.groupby("gene_name"):
-        gpath = out_dir / f"{gene_name}_paired.parquet"
-        pq.write_table(pa.Table.from_pandas(sub, schema=schema, preserve_index=False), gpath)
-        if len(prepared.genes) <= 50:
-            print(f"  {gene_name}: {len(sub)} rows -> {gpath.name}")
-    if len(prepared.genes) > 50:
-        print(f"  (per-gene parquets written for {len(prepared.genes)} genes)")
-    _write_scoring_sidecar(out_dir, prepared.cfg, spec.run_name)
-    _write_population_sidecar(out_dir, spec, prepared.population, prepared.cfg)
-    # all_paired.parquet lands last, and atomically. The sharded genome-wide run
-    # treats its existence as "this shard finished", so writing it first (or in
-    # place) let a job killed mid-run leave a done-marker over a partial
-    # directory or a truncated file — skipped forever on every later resume.
-    write_table_atomic(table, all_path)
-    print(f"\nwrote {all_path} ({len(paired)} rows, {len(paired.columns)} cols)")
+    write_outputs(paired, prepared.genes, prepared.cfg, spec, prepared.population, out_dir)
 
     elapsed = time.perf_counter() - t_start
     logger.info("Total wall time: %.1f min", elapsed / 60)

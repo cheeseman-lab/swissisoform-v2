@@ -8,6 +8,7 @@ Usage:
     python tests/regression/snapshot_paired.py capture   # write baseline (pre-refactor)
     python tests/regression/snapshot_paired.py compare    # assert current == baseline
     python tests/regression/snapshot_paired.py compare --paired <path>  # compare a scratch run
+    ... --baseline tests/regression/baseline/cheeseman_test.parquet       # another baseline
 """
 from __future__ import annotations
 
@@ -28,18 +29,18 @@ def _normalize(df: pd.DataFrame) -> pd.DataFrame:
     return df[sorted(df.columns)]
 
 
-def capture(paired: Path = PAIRED) -> None:
-    BASELINE.parent.mkdir(parents=True, exist_ok=True)
-    _normalize(pd.read_parquet(paired)).to_parquet(BASELINE, index=False)
-    print(f"baseline written: {BASELINE}")
+def capture(paired: Path = PAIRED, baseline: Path = BASELINE) -> None:
+    baseline.parent.mkdir(parents=True, exist_ok=True)
+    _normalize(pd.read_parquet(paired)).to_parquet(baseline, index=False)
+    print(f"baseline written: {baseline}")
 
 
-def compare(paired: Path = PAIRED) -> bool:
-    if not BASELINE.exists():
-        print(f"no baseline at {BASELINE} — run `capture` first")
+def compare(paired: Path = PAIRED, baseline: Path = BASELINE) -> bool:
+    if not baseline.exists():
+        print(f"no baseline at {baseline} — run `capture` first")
         return False
     cur = _normalize(pd.read_parquet(paired))
-    base = _normalize(pd.read_parquet(BASELINE))
+    base = _normalize(pd.read_parquet(baseline))
     if list(cur.columns) != list(base.columns):
         only_cur = sorted(set(cur.columns) - set(base.columns))
         only_base = sorted(set(base.columns) - set(cur.columns))
@@ -61,11 +62,12 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["capture", "compare"], nargs="?", default="compare")
     ap.add_argument("--paired", type=Path, default=PAIRED)
+    ap.add_argument("--baseline", type=Path, default=BASELINE)
     args = ap.parse_args()
     if args.cmd == "capture":
-        capture(args.paired)
+        capture(args.paired, args.baseline)
         return 0
-    return 0 if compare(args.paired) else 1
+    return 0 if compare(args.paired, args.baseline) else 1
 
 
 if __name__ == "__main__":

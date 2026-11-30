@@ -132,6 +132,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
              "without a full run)",
     )
     p.add_argument(
+        "--catalog-out", type=Path, default=None,
+        help="Write the workflow catalog (start frame, gene shards, protein and peptide "
+             "chunks; swissisoform.workflow.catalog) to this directory and exit, "
+             "before precompute/annotation",
+    )
+    p.add_argument("--shard-size", type=int, default=100,
+                   help="Genes per shard in the catalog (default: %(default)s)")
+    p.add_argument("--protein-chunk-size", type=int, default=1500,
+                   help="Proteins per protein chunk in the catalog (default: %(default)s)")
+    p.add_argument("--peptide-chunk-size", type=int, default=250,
+                   help="Peptides per PepQuery chunk in the catalog (default: %(default)s)")
+    p.add_argument(
         "--fasta-out", type=Path, default=ROOT / "data" / "cache" / "proteins.fa",
         help="Path for the deduped proteins FASTA (default data/cache/proteins.fa); "
              "set per-run so concurrent runs don't clobber each other",
@@ -243,6 +255,21 @@ def main(argv: list[str] | None = None) -> int:
         isoform_picks=isoform_picks,
         tag_registry_version=args.tag_registry,
     )
+    if args.catalog_out is not None:
+        from swissisoform.workflow.catalog import write_catalog
+
+        spec.fasta_out = args.catalog_out / "proteins.fa"
+        try:
+            prepared = runner.prepare(spec)
+        except runner._EmptyGenes:
+            return 1
+        write_catalog(
+            args.catalog_out, prepared, spec,
+            shard_size=args.shard_size,
+            protein_chunk_size=args.protein_chunk_size,
+            peptide_chunk_size=args.peptide_chunk_size,
+        )
+        return 0
     return runner.run(spec)
 
 
