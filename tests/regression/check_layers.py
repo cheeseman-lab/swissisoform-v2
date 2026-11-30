@@ -420,6 +420,44 @@ def check_massspec_layers(catalog: Path, search_dirs: list[Path], out: Path) -> 
     return ok and pep["key"].nunique() == n_prot
 
 
+def check_alphamissense(catalog: Path, out: Path) -> bool:
+    """The AlphaMissense layer answers every clinical variant's lookup as the table does."""
+    from swissisoform.clinical.alphamissense import AlphaMissenseLookup
+    from swissisoform.clinical.module import ClinicalModule
+    from swissisoform.layers.alphamissense import lookup_from_layer, write_alphamissense
+    from swissisoform.runner import fetch_clinical, variant_validator
+    from swissisoform.workflow.catalog import Catalog, orf_frame
+
+    cat = Catalog.open(catalog)
+    cfg, ref = cat.config(), cat.load_reference()
+    am = AlphaMissenseLookup(cfg.clinical.alphamissense_db)
+    store = LayerStore(out / "alphamissense_store")
+    n_rows = n = scored = bad = 0
+    for k in range(cat.meta["n_shards"]):
+        genes = cat.assemble_shard(k, ref)
+        n_rows += write_alphamissense(orf_frame(genes), am, store, f"shard_{k}")
+        clin = ClinicalModule(cfg, validator=variant_validator(ref))
+        fetch_clinical(clin, genes)
+        for gene in genes:
+            for site in gene.tis_sites:
+                exons = (site.orf_exons or []) + (site.canonical_orf_exons or [])
+                for h in clin._variant_cache.get(gene.gene_name, []):
+                    pos = h.get("genomic_pos")
+                    if not isinstance(pos, int) or not any(a <= pos - 1 < b for a, b in exons):
+                        continue
+                    args = (h.get("chrom", ""), pos, h.get("ref") or "", h.get("alt") or "")
+                    want = am.lookup(*args, transcript_id=site.transcript_id)
+                    got = lookup_from_layer(store, *args, transcript_id=site.transcript_id)
+                    n += 1
+                    scored += want is not None
+                    bad += not same(want, got)
+    print(
+        f"alphamissense: {n_rows} layer rows; {n} variant lookups in ORF exons, "
+        f"{scored} scored; {bad} differences"
+    )
+    return bad == 0 and scored > 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--catalog", type=Path, required=True)
@@ -429,6 +467,7 @@ def main() -> int:
     ap.add_argument("--frame", action="store_true", help="also rerun conservationframe (HAL)")
     ap.add_argument("--searches", type=Path, nargs="*", help="PepQuery search dirs to collect")
     ap.add_argument("--peptide-catalog", type=Path, help="a catalog with proteins.parquet")
+    ap.add_argument("--alphamissense", action="store_true", help="check the AlphaMissense layer")
     a = ap.parse_args()
     results = [
         check_protein_modules(a.catalog, a.results, a.out),
@@ -437,10 +476,10 @@ def main() -> int:
         check_compare(a.catalog),
         check_variants(a.catalog, a.out),
     ]
+    if a.alphamissense:
+        results.append(check_alphamissense(a.catalog, a.out))
     if a.searches:
-        results.append(
-            check_massspec_layers(a.peptide_catalog or a.catalog, a.searches, a.out)
-        )
+        results.append(check_massspec_layers(a.peptide_catalog or a.catalog, a.searches, a.out))
     if a.frame:
         results.append(check_frame(a.catalog, a.results, a.out))
     if a.validated:

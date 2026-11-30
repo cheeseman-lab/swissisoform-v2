@@ -191,9 +191,18 @@ def run_variants_step(catalog: Catalog, shard: int, out: Path) -> int:
         return 0
     ref = catalog.load_reference()
     genes = catalog.assemble_shard(shard, ref)
-    module = ClinicalModule(catalog.config(), validator=variant_validator(ref))
+    cfg = catalog.config()
+    module = ClinicalModule(cfg, validator=variant_validator(ref))
     fetch_clinical(module, genes)
-    write_variants(module._variant_cache, LayerStore(out), f"shard_{shard}")
+    store = LayerStore(out)
+    write_variants(module._variant_cache, store, f"shard_{shard}")
+    am_db = cfg.clinical.alphamissense_db if cfg.clinical else None
+    if am_db is not None and "varianteffect" not in catalog.skip:
+        from swissisoform.clinical.alphamissense import AlphaMissenseLookup
+        from swissisoform.layers.alphamissense import write_alphamissense
+        from swissisoform.workflow.catalog import orf_frame
+
+        write_alphamissense(orf_frame(genes), AlphaMissenseLookup(am_db), store, f"shard_{shard}")
     return sum(len(v) for v in module._variant_cache.values())
 
 
