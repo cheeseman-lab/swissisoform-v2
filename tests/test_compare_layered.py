@@ -14,6 +14,17 @@ from swissisoform.layers.sources import gpu_sources
 from swissisoform.plm.module import PLMVEPModule
 
 
+def same(a, b) -> bool:
+    """Equality that counts NaN == NaN, through dicts and lists."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+    if isinstance(a, float) and isinstance(b, float) and np.isnan(a) and np.isnan(b):
+        return True
+    return a == b
+
+
 def _write_llr(cache: Path, seq: str, rng) -> None:
     llr = rng.normal(-1.0, 1.0, len(seq.rstrip("*"))).astype(np.float32)
     np.savez(cache / f"{protein_hash(seq)}.npz", llr=llr)
@@ -50,3 +61,28 @@ def test_sae_from_layers_matches_the_module(tmp_path: Path, synthetic_genes) -> 
     run = compare_sae(LayerStore(tmp_path / "layers", **gpu_sources(sae_dir=tmp_path)))
     for s in sites:
         assert run(s) == module.annotate_site(s), s.tis_id
+
+
+def test_structure_from_layers_matches_the_module(tmp_path: Path, synthetic_genes) -> None:
+    from swissisoform.compare.layered import compare_structure
+    from swissisoform.structure.fold import cache_path, write_cache
+    from swissisoform.structure.module import StructureModule
+
+    rng = np.random.default_rng(2)
+    sites = [s for g in synthetic_genes for s in g.tis_sites]
+    for i, s in enumerate(sites[:-1]):
+        for seq in (s.isoform_protein, s.canonical_protein):
+            if not seq:
+                continue
+            L = len(seq.rstrip("*"))
+            status = "failed" if i == 1 else "ok"
+            conf = {"plddt": rng.random(L).round(4).tolist()} if status == "ok" else None
+            write_cache(protein_hash(seq), cache_dir=tmp_path, confidence=conf,
+                        metrics={"status": status, "ptm": 0.5, "length": L})
+            if status == "ok":
+                base = cache_path(tmp_path, "esmfold2", protein_hash(seq))
+                np.save(base / "pae.npy", rng.random((L, L)).astype(np.float16))
+    module = StructureModule(PipelineConfig(), cache_dir=tmp_path)
+    run = compare_structure(LayerStore(tmp_path / "layers", **gpu_sources(fold_dir=tmp_path)))
+    for s in sites:
+        assert same(run(s), module.annotate_site(s)), s.tis_id

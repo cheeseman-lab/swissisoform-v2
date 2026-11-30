@@ -56,9 +56,10 @@ def gpu_sources(
 
     def plddt(h: str):
         c = load_fold(h, fold_dir, backend)
-        if c is None or c["metrics"].get("status") != "ok":
+        plddt = ((c or {}).get("confidence") or {}).get("plddt")
+        if plddt is None:
             return None
-        return np.asarray(c["confidence"]["plddt"], dtype=float)[:, None], ["plddt"]
+        return np.asarray(plddt, dtype=float)[:, None], ["plddt"]
 
     def pae(h: str):
         c = load_fold(h, fold_dir, backend)
@@ -83,11 +84,11 @@ def gpu_sources(
 def fold_scalars(
     h: str, fold_dir: Path = FOLD_CACHE_DIR, backend: str = "esmfold2"
 ) -> dict[str, Any] | None:
-    """The fold's ``metrics.json`` (status, ptm, plddt_mean, …) plus the CIF path."""
+    """The fold's ``metrics.json`` (status, ptm, plddt_mean, …) plus the CIF and PAE paths."""
     c = load_fold(h, fold_dir, backend)
     if c is None:
         return None
-    return {**c["metrics"], "cif_path": c.get("cif_path")}
+    return {**c.get("metrics", {}), "cif_path": c.get("cif_path"), "pae_path": c.get("pae_path")}
 
 
 __all__ = ["fold_scalars", "gpu_sources"]

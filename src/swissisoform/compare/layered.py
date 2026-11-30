@@ -13,10 +13,11 @@ from typing import Any
 
 from swissisoform.config import PipelineConfig
 from swissisoform.hashing import protein_hash
-from swissisoform.layers import LayerStore
+from swissisoform.layers import NOT_RUN, LayerStore
 from swissisoform.plm.module import DEFAULT_CONSERVED_THRESHOLD, plm_vep_metrics
 from swissisoform.plm.sae_module import PIPELINE_KWARGS as SAE_PIPELINE_KWARGS
 from swissisoform.plm.sae_module import SAEFeatureModule
+from swissisoform.structure.module import StructureModule
 
 
 def _logp_wt(store: LayerStore, protein: str):
@@ -52,10 +53,33 @@ def compare_sae(store: LayerStore) -> Callable[[Any], dict[str, Any]]:
     return module.annotate_site
 
 
+def fold_from_layers(store: LayerStore, h: str) -> dict[str, Any] | None:
+    """``structure.fold.load_cache``'s dict, built from the ``fold`` layers."""
+    scalars = store.scalars("fold", "scalars", h)
+    if scalars.status == NOT_RUN:
+        return None
+    metrics = dict(scalars.values)
+    out: dict[str, Any] = {}
+    plddt = store.track("fold", "plddt", h)
+    if plddt is not None:
+        out["confidence"] = {"plddt": plddt.column("plddt").tolist()}
+    out["cif_path"] = metrics.pop("cif_path", None)
+    out["pae_path"] = metrics.pop("pae_path", None)
+    out["metrics"] = metrics
+    return out
+
+
+def compare_structure(store: LayerStore) -> Callable[[Any], dict[str, Any]]:
+    """``structure``: region pLDDT, TM-score, RMSD, PAE blocks, SSE, from the ``fold`` layers."""
+    module = StructureModule(PipelineConfig(), load_fold=lambda h: fold_from_layers(store, h))
+    return module.annotate_site
+
+
 #: Site modules whose result compare now computes from layers: name -> factory(store).
 COMPARE_SITE: dict[str, Callable[[LayerStore], Callable[[Any], dict[str, Any]]]] = {
     "plm_vep": compare_plm_vep,
     "sae": compare_sae,
+    "structure": compare_structure,
 }
 
 
@@ -72,4 +96,11 @@ class LayerCompare:
         return self._fn(site)
 
 
-__all__ = ["COMPARE_SITE", "LayerCompare", "compare_plm_vep", "compare_sae"]
+__all__ = [
+    "COMPARE_SITE",
+    "LayerCompare",
+    "compare_plm_vep",
+    "compare_sae",
+    "compare_structure",
+    "fold_from_layers",
+]

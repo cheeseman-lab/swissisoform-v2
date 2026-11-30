@@ -7,7 +7,7 @@
  *
  *   CATALOG ─► protein chunks, peptide chunks, gene shards, proteins.fa
  *     ├─► ESMC (GPU) ─► SAE (GPU) ─► shard step variants (COMPARE reads esmc/sae layers)
- *     ├─► FOLD (GPU) ─────────────► shard step structure
+ *     ├─► FOLD (GPU) ─────────────► COMPARE (structure from the fold layers)
  *     ├─► PROTEIN_STEP (per protein chunk) ──────────────┐
  *     ├─► SHARD_STEP (per shard; CPU-only steps at once) ┼─► COMPARE (per shard) ─► MERGE
  *     └─► MASSSPEC_SEARCH (peptide chunk × dataset) ─► PEPQUERY_COLLECT ┘
@@ -17,7 +17,7 @@
  *
  *   nextflow run workflow/main.nf -profile slurm --campaign <name> --select 'preset cheeseman_test'
  *   ... -resume                     reuse finished tasks of this campaign
- *   ... -resume --rerun structure   rerun the listed steps (and what follows them)
+ *   ... -resume --rerun fold        rerun the listed steps (and what follows them)
  */
 
 nextflow.enable.dsl = 2
@@ -44,7 +44,6 @@ def PROTEIN_STEPS = ['biophysics', 'motifs', 'localization', 'signalp', 'targetp
 def SHARD_STEPS_CPU = ['initiation', 'conservation', 'conservationframe', 'generef']
 // varianteffect reads aa_logprobs; COMPARE (plm_vep, sae) waits for SAE through this step.
 def SHARD_STEPS_ESMC = ['variants']
-def SHARD_STEPS_FOLD = ['structure']
 // A step named in --rerun gets a fresh token, so its task hash changes and -resume reruns it.
 def token(step) {
     def rerun = params.rerun.tokenize(',')*.trim()
@@ -76,7 +75,6 @@ def stepResources(step) {
         localization: [8, 32, 24], signalp: [8, 32, 24], targetp: [2, 16, 12],
         domains: [8, 48, 48],
         initiation: [2, 32, 12], conservation: [2, 32, 12], generef: [2, 32, 12],
-        structure: [2, 32, 12],
         variants: [2, 48, 24], conservationframe: [2, 32, 48],
     ][step] ?: [1, 16, 12]
 }
@@ -243,7 +241,7 @@ process COMPARE {
     publishDir "${params.outdir}", mode: 'copy'
 
     input:
-    tuple val(shard), path(shard_results, stageAs: 'shard_results/*'), path(catalog), path(protein_results, stageAs: 'protein_results/*'), path(validated)
+    tuple val(shard), path(shard_results, stageAs: 'shard_results/*'), path(catalog), path(protein_results, stageAs: 'protein_results/*'), path(validated), val(gpu_ready)
 
     output:
     path "${params.campaign}_shard_${shard}"
@@ -304,8 +302,7 @@ workflow {
     shards = catalog.flatMap { c -> (0..<catalogMeta(c).n_shards).collect { k -> tuple(c, k) } }
     shard_units = shardUnits(shards, SHARD_STEPS_CPU, Channel.value('none'))
         .mix(shardUnits(shards, SHARD_STEPS_ESMC, sae_done))
-        .mix(shardUnits(shards, SHARD_STEPS_FOLD, fold_done))
-    n_shard_steps = SHARD_STEPS_CPU.size() + SHARD_STEPS_ESMC.size() + SHARD_STEPS_FOLD.size()
+    n_shard_steps = SHARD_STEPS_CPU.size() + SHARD_STEPS_ESMC.size()
     shard_results = SHARD_STEP(shard_units).groupTuple(size: n_shard_steps)
 
     // ── PepQuery: peptide chunk × dataset on its own partition ──
@@ -319,6 +316,7 @@ workflow {
     // ── Compare per shard, then merge ──
     compared = COMPARE(
         shard_results.combine(catalog).combine(protein_results.map { [it] }).combine(validated)
+            .combine(fold_done)   // compare reads the fold layers (structure)
     )
     MERGE(catalog, compared.collect())
 }

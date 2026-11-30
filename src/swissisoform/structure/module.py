@@ -15,6 +15,7 @@ at pipeline runtime; GPU folding happens out-of-band via
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -92,6 +93,7 @@ class StructureModule:
         *,
         cache_dir: Path | str = DEFAULT_CACHE_DIR,
         backend: str = DEFAULT_BACKEND,
+        load_fold: Callable[[str], dict[str, Any] | None] | None = None,
     ) -> None:
         """Initialize the module.
 
@@ -100,15 +102,18 @@ class StructureModule:
             cache_dir: Root cache directory (per-backend subdirs underneath).
             backend: Which backend's cache to read (``"esmfold2"`` default,
                 ``"boltz"`` or ``"chai"``).
+            load_fold: ``protein_hash -> load_cache``-shaped dict; default the
+                fold cache. Compare passes the ``fold`` layers' reader.
         """
         self.config = config
         self.cache_dir = Path(cache_dir)
         self.backend = backend
+        self._load_fold = load_fold or (lambda h: load_cache(h, self.cache_dir, self.backend))
 
     def _load(self, protein: str) -> dict[str, Any] | None:
         if not protein:
             return None
-        return load_cache(protein_hash(protein), self.cache_dir, self.backend)
+        return self._load_fold(protein_hash(protein))
 
     @staticmethod
     def _empty(reason: str = "no_cache") -> dict[str, Any]:
