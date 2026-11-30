@@ -182,6 +182,7 @@ def _per_base_mean(bw, chrom: str, intervals) -> float | None:
 def check_compare(catalog: Path) -> bool:
     """Each site module vs compare's layer-backed replacement, on every real site."""
     from swissisoform.compare.layered import COMPARE_SITE
+    from swissisoform.modules.conservation import ConservationModule
     from swissisoform.plm.module import PLMVEPModule
     from swissisoform.plm.sae_module import PIPELINE_KWARGS, SAEFeatureModule
     from swissisoform.structure.module import StructureModule
@@ -197,11 +198,18 @@ def check_compare(catalog: Path) -> bool:
         "plm_vep": PLMVEPModule(cfg),
         "sae": SAEFeatureModule(cfg, **PIPELINE_KWARGS),
         "structure": StructureModule(cfg),
+        "conservation": ConservationModule(cfg),
     }
     ok = True
     for name, factory in COMPARE_SITE.items():
-        run = factory(store)
-        bad = [s.tis_id for s in sites if not same(run(s), modules[name].annotate_site(s))]
+        new, old = factory(store, cfg), modules[name]
+        twin = hasattr(old, "annotate_canonical_site")
+        bad = [
+            s.tis_id
+            for s in sites
+            if not same(new.annotate_site(s), old.annotate_site(s))
+            or (twin and not same(new.annotate_canonical_site(s), old.annotate_canonical_site(s)))
+        ]
         print(f"compare {name}: {len(sites) - len(bad)}/{len(sites)} sites identical")
         for t in bad[:3]:
             print(f"  differs: {t}")

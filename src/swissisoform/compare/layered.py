@@ -14,10 +14,11 @@ from typing import Any
 from swissisoform.config import PipelineConfig
 from swissisoform.hashing import protein_hash
 from swissisoform.layers import NOT_RUN, LayerStore
+from swissisoform.modules.conservation import ConservationModule
 from swissisoform.plm.module import DEFAULT_CONSERVED_THRESHOLD, plm_vep_metrics
 from swissisoform.plm.sae_module import PIPELINE_KWARGS as SAE_PIPELINE_KWARGS
 from swissisoform.plm.sae_module import SAEFeatureModule
-from swissisoform.structure.module import StructureModule
+from swissisoform.structure.module import DEFAULT_BACKEND, StructureModule
 
 
 def _logp_wt(store: LayerStore, protein: str):
@@ -27,21 +28,25 @@ def _logp_wt(store: LayerStore, protein: str):
     return None if td is None else td.column("logp_wt")
 
 
-def compare_plm_vep(store: LayerStore) -> Callable[[Any], dict[str, Any]]:
-    """``plm_vep``: unique vs shared logP(wt) from the ``esmc/logp_wt`` layer."""
+class _PLMVEP:
+    def __init__(self, store: LayerStore) -> None:
+        self._store = store
 
-    def run(site: Any) -> dict[str, Any]:
+    def annotate_site(self, site: Any) -> dict[str, Any]:
         return plm_vep_metrics(
             site,
-            _logp_wt(store, site.isoform_protein),
-            _logp_wt(store, site.canonical_protein),
+            _logp_wt(self._store, site.isoform_protein),
+            _logp_wt(self._store, site.canonical_protein),
             DEFAULT_CONSERVED_THRESHOLD,
         )
 
-    return run
+
+def compare_plm_vep(store: LayerStore, cfg: PipelineConfig) -> Any:
+    """``plm_vep``: unique vs shared logP(wt) from the ``esmc/logp_wt`` layer."""
+    return _PLMVEP(store)
 
 
-def compare_sae(store: LayerStore) -> Callable[[Any], dict[str, Any]]:
+def compare_sae(store: LayerStore, cfg: PipelineConfig) -> Any:
     """``sae``: features gained, lost and in the unique region, from the ``sae`` layers."""
 
     def features(h: str) -> dict[str, Any] | None:
@@ -49,8 +54,7 @@ def compare_sae(store: LayerStore) -> Callable[[Any], dict[str, Any]]:
         val = store.track("sae", "feature_val", h)
         return None if idx is None or val is None else {"idx": idx.values, "val": val.values}
 
-    module = SAEFeatureModule(PipelineConfig(), load_features=features, **SAE_PIPELINE_KWARGS)
-    return module.annotate_site
+    return SAEFeatureModule(cfg, load_features=features, **SAE_PIPELINE_KWARGS)
 
 
 def fold_from_layers(store: LayerStore, h: str) -> dict[str, Any] | None:
@@ -69,31 +73,46 @@ def fold_from_layers(store: LayerStore, h: str) -> dict[str, Any] | None:
     return out
 
 
-def compare_structure(store: LayerStore) -> Callable[[Any], dict[str, Any]]:
+def compare_structure(store: LayerStore, cfg: PipelineConfig) -> Any:
     """``structure``: region pLDDT, TM-score, RMSD, PAE blocks, SSE, from the ``fold`` layers."""
-    module = StructureModule(PipelineConfig(), load_fold=lambda h: fold_from_layers(store, h))
-    return module.annotate_site
+    backend = cfg.structure.backend if cfg.structure else DEFAULT_BACKEND
+    return StructureModule(cfg, backend=backend, load_fold=lambda h: fold_from_layers(store, h))
 
 
-#: Site modules whose result compare now computes from layers: name -> factory(store).
-COMPARE_SITE: dict[str, Callable[[LayerStore], Callable[[Any], dict[str, Any]]]] = {
+def compare_conservation(store: LayerStore, cfg: PipelineConfig) -> Any:
+    """``conservation``: TIS, Kozak and unique/shared region means.
+
+    Still read from the BigWigs: the module's means are pyBigWig ``stats()``,
+    which uses zoom levels and so cannot be rebuilt from the per-base
+    ``conservation/bases`` layer exactly (kept for now, by decision).
+    """
+    return ConservationModule(cfg)
+
+
+#: Site modules compare now computes: name -> factory(store, cfg) returning an
+#: object with ``annotate_site`` (and ``annotate_canonical_site`` for a twin).
+COMPARE_SITE: dict[str, Callable[[LayerStore, PipelineConfig], Any]] = {
     "plm_vep": compare_plm_vep,
     "sae": compare_sae,
     "structure": compare_structure,
+    "conservation": compare_conservation,
 }
 
 
 class LayerCompare:
     """Stands in the pipeline for a site module that compare now computes."""
 
-    def __init__(self, name: str, store: LayerStore) -> None:
+    def __init__(self, name: str, store: LayerStore, cfg: PipelineConfig) -> None:
         """Compute *name* from *store*'s layers."""
         self.MODULE_NAME = name
-        self._fn = COMPARE_SITE[name](store)
+        self._impl = COMPARE_SITE[name](store, cfg)
 
-    def annotate_site(self, site: Any) -> dict[str, Any]:
-        """The module's dict for *site*."""
-        return self._fn(site)
+    def __getattr__(self, attr: str) -> Any:
+        """``annotate_site``, and ``annotate_canonical_site`` where the module has a twin.
+
+        The pipeline finds the twin with ``getattr``, so it is forwarded, not defined.
+        """
+        return getattr(self._impl, attr)
 
 
 __all__ = [
@@ -101,6 +120,7 @@ __all__ = [
     "LayerCompare",
     "compare_plm_vep",
     "compare_sae",
+    "compare_conservation",
     "compare_structure",
     "fold_from_layers",
 ]

@@ -46,7 +46,6 @@ PROTEIN_STEPS: dict[str, tuple[str, ...]] = {
 SHARD_STEPS: dict[str, tuple[str, ...]] = {
     "variants": ("clinical", "variant_intersection", "varianteffect"),
     "initiation": ("core_identity", "initiation_context"),
-    "conservation": ("conservation",),
     "conservationframe": ("conservation_frame",),
     "generef": ("generef",),
 }
@@ -54,7 +53,7 @@ SHARD_STEPS: dict[str, tuple[str, ...]] = {
 #: Run inside compare. massspec reads the campaign's PepQuery results and needs
 #: the isoform's canonical, ORF type and differential region; the rest are
 #: computed from layers (``compare.layered.COMPARE_SITE``).
-COMPARE_MODULES = ("massspec", "plm_vep", "sae", "structure")
+COMPARE_MODULES = ("massspec", "plm_vep", "sae", "structure", "conservation")
 
 _PRECOMPUTED = {
     "localization": "deeploc",
@@ -265,7 +264,7 @@ def compare_shard(
             protein_mods.append(_ProteinLookup(results, name))
     store = LayerStore(catalog.root / "layers", **gpu_sources())
     site_mods = [
-        LayerCompare(n, store) if n in COMPARE_SITE else _SiteLookup(results, n)
+        LayerCompare(n, store, cfg) if n in COMPARE_SITE else _SiteLookup(results, n)
         for n in ALL_SITE_MODULES
         if n not in skip
     ]

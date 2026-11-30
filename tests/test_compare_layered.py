@@ -39,7 +39,7 @@ def test_plm_vep_from_layers_matches_the_module(tmp_path: Path, synthetic_genes)
                 _write_llr(tmp_path, seq, rng)
     module = PLMVEPModule(PipelineConfig(), cache_dir=tmp_path)
     store = LayerStore(tmp_path / "layers", **gpu_sources(plm_dir=tmp_path))
-    run = compare_plm_vep(store)
+    run = compare_plm_vep(store, PipelineConfig()).annotate_site
     for s in sites:
         assert run(s) == module.annotate_site(s), s.tis_id
 
@@ -58,7 +58,9 @@ def test_sae_from_layers_matches_the_module(tmp_path: Path, synthetic_genes) -> 
                 val = rng.random((L, 8)).astype(np.float16)
                 np.savez(tmp_path / f"{protein_hash(seq)}.npz", idx=idx, val=val, recon_loss=0.1)
     module = SAEFeatureModule(PipelineConfig(), cache_dir=tmp_path, **PIPELINE_KWARGS)
-    run = compare_sae(LayerStore(tmp_path / "layers", **gpu_sources(sae_dir=tmp_path)))
+    run = compare_sae(
+        LayerStore(tmp_path / "layers", **gpu_sources(sae_dir=tmp_path)), PipelineConfig()
+    ).annotate_site
     for s in sites:
         assert run(s) == module.annotate_site(s), s.tis_id
 
@@ -77,12 +79,18 @@ def test_structure_from_layers_matches_the_module(tmp_path: Path, synthetic_gene
             L = len(seq.rstrip("*"))
             status = "failed" if i == 1 else "ok"
             conf = {"plddt": rng.random(L).round(4).tolist()} if status == "ok" else None
-            write_cache(protein_hash(seq), cache_dir=tmp_path, confidence=conf,
-                        metrics={"status": status, "ptm": 0.5, "length": L})
+            write_cache(
+                protein_hash(seq),
+                cache_dir=tmp_path,
+                confidence=conf,
+                metrics={"status": status, "ptm": 0.5, "length": L},
+            )
             if status == "ok":
                 base = cache_path(tmp_path, "esmfold2", protein_hash(seq))
                 np.save(base / "pae.npy", rng.random((L, L)).astype(np.float16))
     module = StructureModule(PipelineConfig(), cache_dir=tmp_path)
-    run = compare_structure(LayerStore(tmp_path / "layers", **gpu_sources(fold_dir=tmp_path)))
+    run = compare_structure(
+        LayerStore(tmp_path / "layers", **gpu_sources(fold_dir=tmp_path)), PipelineConfig()
+    ).annotate_site
     for s in sites:
         assert same(run(s), module.annotate_site(s)), s.tis_id

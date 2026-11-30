@@ -41,7 +41,7 @@ params.rerun_nonce   = new Date().format("yyyyMMdd'T'HHmmss")
 if (!params.campaign) { error "--campaign is required (a fresh name per code/config/gene-set change)" }
 
 def PROTEIN_STEPS = ['biophysics', 'motifs', 'localization', 'signalp', 'targetp', 'domains']
-def SHARD_STEPS_CPU = ['initiation', 'conservation', 'conservationframe', 'generef']
+def SHARD_STEPS_CPU = ['initiation', 'conservationframe', 'generef']
 // varianteffect reads aa_logprobs; COMPARE (plm_vep, sae) waits for SAE through this step.
 def SHARD_STEPS_ESMC = ['variants']
 // A step named in --rerun gets a fresh token, so its task hash changes and -resume reruns it.
@@ -74,7 +74,7 @@ def stepResources(step) {
         biophysics: [1, 8, 4], motifs: [1, 8, 4],
         localization: [8, 32, 24], signalp: [8, 32, 24], targetp: [2, 16, 12],
         domains: [8, 48, 48],
-        initiation: [2, 32, 12], conservation: [2, 32, 12], generef: [2, 32, 12],
+        initiation: [2, 32, 12], generef: [2, 32, 12],
         variants: [2, 48, 24], conservationframe: [2, 32, 48],
     ][step] ?: [1, 16, 12]
 }
