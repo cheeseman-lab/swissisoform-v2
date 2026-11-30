@@ -41,4 +41,75 @@ def read_validated(store: LayerStore, peptides: list[str] | None = None) -> dict
     return {r["key"]: {k: _plain(r[k]) for k in METRICS} for r in df.to_dict("records")}
 
 
-__all__ = ["LAYER", "METRICS", "MODULE", "read_validated", "write_psms"]
+def write_psms_by_dataset(
+    by_dataset: dict[tuple[str, str], dict[str, Any]], store: LayerStore, part: str
+) -> None:
+    """``psms_by_dataset``: one row per (peptide, dataset), the evidence ``psms`` merges."""
+    rows = [
+        {"key": pep, "dataset": ds, **{k: m.get(k) for k in METRICS}}
+        for (pep, ds), m in sorted(by_dataset.items())
+    ]
+    cols = ["key", "dataset", *METRICS]
+    store.write_rows(
+        MODULE, "psms_by_dataset", part, pd.DataFrame(rows, columns=cols, dtype=object)
+    )
+
+
+def write_peptides(
+    proteins: dict[str, str],
+    by_dataset: dict[tuple[str, str], dict[str, Any]],
+    store: LayerStore,
+    part: str,
+) -> None:
+    """``peptides``: each protein's tryptic peptides (the module's digest) with their PSMs.
+
+    Feature rows per ``protein_hash``: ``start``/``end`` the peptide's residues,
+    ``name`` the peptide, ``score`` its best hyperscore over datasets (None when
+    no confident PSM), ``attrs`` the PSM count, best p-value and the datasets.
+    """
+    from swissisoform.evidence.d3_mass_spec.massspec import tryptic_digest
+
+    per_pep: dict[str, dict[str, Any]] = {}
+    for (pep, ds), m in by_dataset.items():
+        agg = per_pep.setdefault(
+            pep, {"hyperscore": None, "pvalue": None, "n_psms": 0, "datasets": []}
+        )
+        agg["n_psms"] += m["n_psms"]
+        for k, best in (("hyperscore", max), ("pvalue", min)):
+            if m[k] is not None:
+                agg[k] = m[k] if agg[k] is None else best(agg[k], m[k])
+        agg["datasets"].append(ds)
+    rows, status = [], []
+    for h, seq in sorted(proteins.items()):
+        for d in tryptic_digest(seq):
+            ev = per_pep.get(d["peptide"])
+            rows.append(
+                {
+                    "key": h,
+                    "start": d["pos"],
+                    "end": d["end"],
+                    "type": "tryptic",
+                    "name": d["peptide"],
+                    "score": ev["hyperscore"] if ev else None,
+                    "attrs": {
+                        "n_psms": ev["n_psms"] if ev else 0,
+                        "pvalue": ev["pvalue"] if ev else None,
+                        "datasets": sorted(ev["datasets"]) if ev else [],
+                    },
+                }
+            )
+        status.append((h, "peptides", OK))
+    cols = ["key", "start", "end", "type", "name", "score", "attrs"]
+    store.write_rows(MODULE, "peptides", part, pd.DataFrame(rows, columns=cols, dtype=object))
+    store.write_status(MODULE, part, status)
+
+
+__all__ = [
+    "LAYER",
+    "METRICS",
+    "MODULE",
+    "read_validated",
+    "write_peptides",
+    "write_psms",
+    "write_psms_by_dataset",
+]

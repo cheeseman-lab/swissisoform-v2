@@ -389,6 +389,37 @@ def check_frame(catalog: Path, results: Path, out: Path) -> bool:
     return bad == 0 and n > 0
 
 
+def check_massspec_layers(catalog: Path, search_dirs: list[Path], out: Path) -> bool:
+    """psms_by_dataset re-merged over datasets == psms; peptides cover every protein."""
+    from swissisoform.layers.massspec import METRICS, read_validated
+    from swissisoform.workflow import pepquery
+
+    d = out / "pepquery_collect"
+    n_valid = pepquery.collect(search_dirs, d, catalog=catalog)
+    store = LayerStore(d)
+    merged: dict[str, dict] = {}
+    by_ds = store.rows("massspec", "psms_by_dataset")
+    for r in by_ds.to_dict("records"):
+        m = merged.setdefault(r["key"], {"hyperscore": None, "n_psms": 0, "pvalue": None})
+        m["n_psms"] += int(r["n_psms"])
+        for k, best in (("hyperscore", max), ("pvalue", min)):
+            if r[k] is not None and not pd.isna(r[k]):
+                m[k] = float(r[k]) if m[k] is None else best(m[k], float(r[k]))
+    psms = read_validated(store)
+    ok = merged == {
+        p: {k: v[k] for k in ("hyperscore", "n_psms", "pvalue")} for p, v in psms.items()
+    }
+    pep = store.rows("massspec", "peptides")
+    n_prot = pd.read_parquet(catalog / "proteins.parquet")["protein_hash"].nunique()
+    seen = pep[pep["score"].notna()]["name"].nunique() if not pep.empty else 0
+    print(
+        f"massspec layers: {n_valid} validated peptides, {by_ds['dataset'].nunique()} datasets; "
+        f"re-merged == psms: {ok}; peptides over {pep['key'].nunique()}/{n_prot} proteins, "
+        f"{seen} with PSMs; metrics {METRICS}"
+    )
+    return ok and pep["key"].nunique() == n_prot
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--catalog", type=Path, required=True)
@@ -396,6 +427,7 @@ def main() -> int:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--validated", type=Path, help="a PEPQUERY_COLLECT validated.json")
     ap.add_argument("--frame", action="store_true", help="also rerun conservationframe (HAL)")
+    ap.add_argument("--searches", type=Path, nargs="*", help="PepQuery search dirs to collect")
     a = ap.parse_args()
     results = [
         check_protein_modules(a.catalog, a.results, a.out),
@@ -404,6 +436,8 @@ def main() -> int:
         check_compare(a.catalog),
         check_variants(a.catalog, a.out),
     ]
+    if a.searches:
+        results.append(check_massspec_layers(a.catalog, a.searches, a.out))
     if a.frame:
         results.append(check_frame(a.catalog, a.results, a.out))
     if a.validated:

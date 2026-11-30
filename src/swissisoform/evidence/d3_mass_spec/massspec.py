@@ -565,6 +565,36 @@ def _parse_pepquery_output(outdir: Path) -> dict[str, dict[str, Any]]:
     return parse_psm_rank_files(rank_files)
 
 
+def _confident_psms(rank_file: Path):
+    """Yield ``(peptide, score, pvalue)`` for each confident PSM in one ``psm_rank.txt``."""
+    import pandas as pd
+
+    try:
+        df = pd.read_csv(rank_file, sep="\t")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("pepquery: could not parse %s: %s", rank_file, exc)
+        return
+    if "peptide" not in df.columns:
+        logger.warning("pepquery: %s missing 'peptide' column", rank_file)
+        return
+    if "confident" in df.columns:
+        hit = df[df["confident"].astype(str).str.lower() == "yes"]
+    elif "rank" in df.columns:
+        hit = df[df["rank"] == 1]
+    else:
+        hit = df
+    for _, row in hit.iterrows():
+        yield str(row["peptide"]), _to_float(row.get("score")), _to_float(row.get("pvalue"))
+
+
+def _add_psm(agg: dict[str, Any], score: float | None, pval: float | None) -> None:
+    agg["n_psms"] += 1
+    if score is not None:
+        agg["hyperscore"] = score if agg["hyperscore"] is None else max(agg["hyperscore"], score)
+    if pval is not None:
+        agg["pvalue"] = pval if agg["pvalue"] is None else min(agg["pvalue"], pval)
+
+
 def parse_psm_rank_files(rank_files: list[Path]) -> dict[str, dict[str, Any]]:
     """Aggregate confident PSMs over ``psm_rank.txt`` files, as :func:`_parse_pepquery_output`.
 
@@ -572,42 +602,28 @@ def parse_psm_rank_files(rank_files: list[Path]) -> dict[str, dict[str, Any]]:
     order or grouping, so searches split by peptide chunk and dataset give the
     same result as one search over everything.
     """
-    import pandas as pd
-
     validated: dict[str, dict[str, Any]] = {}
     for rank_file in rank_files:
-        try:
-            df = pd.read_csv(rank_file, sep="\t")
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("pepquery: could not parse %s: %s", rank_file, exc)
-            continue
-        if "peptide" not in df.columns:
-            logger.warning("pepquery: %s missing 'peptide' column", rank_file)
-            continue
-        if "confident" in df.columns:
-            hit = df[df["confident"].astype(str).str.lower() == "yes"]
-        elif "rank" in df.columns:
-            hit = df[df["rank"] == 1]
-        else:
-            hit = df
-        for _, row in hit.iterrows():
-            pep = str(row["peptide"])
-            score = _to_float(row.get("score"))
-            pval = _to_float(row.get("pvalue"))
-            agg = validated.setdefault(
-                pep, {"hyperscore": None, "pvalue": None, "n_psms": 0}
-            )
-            agg["n_psms"] += 1
-            if score is not None:
-                agg["hyperscore"] = (
-                    score if agg["hyperscore"] is None else max(agg["hyperscore"], score)
-                )
-            if pval is not None:
-                agg["pvalue"] = (
-                    pval if agg["pvalue"] is None else min(agg["pvalue"], pval)
-                )
-
+        for pep, score, pval in _confident_psms(rank_file):
+            agg = validated.setdefault(pep, {"hyperscore": None, "pvalue": None, "n_psms": 0})
+            _add_psm(agg, score, pval)
     return validated
+
+
+def parse_psm_rank_by_dataset(rank_files: list[Path]) -> dict[tuple[str, str], dict[str, Any]]:
+    """As :func:`parse_psm_rank_files`, kept apart per dataset: ``{(peptide, dataset): metrics}``.
+
+    PepQuery writes ``<out>/<dataset>/psm_rank.txt``, so the dataset is the file's
+    directory name.
+    """
+    by_ds: dict[tuple[str, str], dict[str, Any]] = {}
+    for rank_file in rank_files:
+        dataset = Path(rank_file).parent.name
+        for pep, score, pval in _confident_psms(rank_file):
+            empty = {"hyperscore": None, "pvalue": None, "n_psms": 0}
+            agg = by_ds.setdefault((pep, dataset), empty)
+            _add_psm(agg, score, pval)
+    return by_ds
 
 
 def pepquery_search_flags(

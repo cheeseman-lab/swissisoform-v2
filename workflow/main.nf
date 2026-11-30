@@ -222,6 +222,7 @@ process PEPQUERY_COLLECT {
 
     input:
     path searches, stageAs: 'searches/*'
+    path catalog
 
     output:
     path 'pepquery'
@@ -230,7 +231,7 @@ process PEPQUERY_COLLECT {
     def dirs = searches ? 'searches/*' : ''
     """
     mkdir -p searches
-    swissiso pepquery collect --searches searches ${dirs} --out pepquery
+    swissiso pepquery collect --searches searches ${dirs} --catalog ${catalog} --out pepquery
     """
 }
 
@@ -311,7 +312,7 @@ workflow {
         def n = catalogMeta(c).n_peptides ? catalogMeta(c).n_peptide_chunks : 0
         (0..<n).collectMany { i -> datasets.collect { d -> tuple(c, i, d, token('massspec')) } }
     }
-    validated = PEPQUERY_COLLECT(MASSSPEC_SEARCH(search_units).collect().ifEmpty([]))
+    validated = PEPQUERY_COLLECT(MASSSPEC_SEARCH(search_units).collect().ifEmpty([]), catalog)
 
     // ── Compare per shard, then merge ──
     compared = COMPARE(

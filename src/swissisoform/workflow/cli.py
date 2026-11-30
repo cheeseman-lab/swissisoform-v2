@@ -41,6 +41,7 @@ def _parser() -> argparse.ArgumentParser:
     search.add_argument("--out", type=Path, required=True)
     coll = pq_sub.add_parser("collect")
     coll.add_argument("--searches", type=Path, nargs="+", required=True)
+    coll.add_argument("--catalog", type=Path, default=None, help="also write per-protein peptides")
     coll.add_argument("--out", type=Path, required=True)
 
     cmp_ = sub.add_parser("compare", help="attach step results to a shard; compare, score, write")
@@ -82,7 +83,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.pepquery_cmd == "search":
             pepquery.search(args.peptides, args.dataset, args.out, cpu=args.cpu)
         else:
-            pepquery.collect(args.searches, args.out)
+            pepquery.collect(args.searches, args.out, catalog=args.catalog)
         return 0
 
     if args.cmd == "compare":
