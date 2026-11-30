@@ -15,16 +15,17 @@ fork in the active env (``.[fold]`` extra). See pyproject ``[fold]``.
 
 from __future__ import annotations
 
-import json
 import logging
 from pathlib import Path
 from typing import Any
 
+from swissisoform.io.atomic import atomic_write
 from swissisoform.structure.fold import (
     DEFAULT_CACHE_DIR,
     cache_path,
     derive_metrics,
     write_cache,
+    write_json_atomic,
 )
 
 logger = logging.getLogger(__name__)
@@ -59,7 +60,8 @@ def _write_pae(base: Path, pae: Any, h: str) -> None:
         if arr.ndim != 2 or arr.shape[0] != arr.shape[1]:
             logger.warning("esmfold2: unexpected PAE shape %s for hash=%s", arr.shape, h)
             return
-        np.save(base / "pae.npy", arr.astype(np.float16))
+        pae16 = arr.astype(np.float16)
+        atomic_write(base / "pae.npy", lambda tmp: np.save(tmp, pae16))
     except Exception as exc:  # noqa: BLE001
         logger.warning("esmfold2: failed to write PAE for hash=%s: %s", h, exc)
 
@@ -141,8 +143,7 @@ def fold_one(
     cif_text = result.complex.to_mmcif()
 
     confidence_payload: dict[str, Any] = {"plddt": plddt, "ptm": ptm, "iptm": iptm}
-    with open(base / "confidence.json", "w") as fh:
-        json.dump(confidence_payload, fh)
+    write_json_atomic(base / "confidence.json", confidence_payload)
 
     # PAE (predicted aligned error): ESMFold2 computes the full L×L map every
     # fold — pTM/ipTM are reductions of it — but the fold result otherwise

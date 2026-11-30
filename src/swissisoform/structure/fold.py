@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from swissisoform.hashing import protein_hash
+from swissisoform.io.atomic import atomic_write
 
 logger = logging.getLogger(__name__)
 
@@ -45,8 +46,8 @@ def load_cache(
     """Load cached fold results by protein hash.
 
     Returns a dict with keys ``confidence``, ``metrics``, ``cif_path``,
-    ``pae_path`` (each ``None`` if missing). Returns ``None`` if neither
-    metrics.json nor confidence.json exists for ``hash`` under ``backend``.
+    ``pae_path`` (each ``None`` if missing). Returns ``None`` if
+    ``metrics.json`` does not exist for ``hash`` under ``backend``.
 
     ``pae_path`` points at the optional ``pae.npy`` (L×L predicted aligned
     error, float16); absent for older cache entries folded before PAE capture.
@@ -56,7 +57,8 @@ def load_cache(
     confidence_p = base / "confidence.json"
     cif_p = base / "model.cif"
     pae_p = base / "pae.npy"
-    if not metrics_p.exists() and not confidence_p.exists():
+    # metrics.json is written last, so without it the entry is a killed write.
+    if not metrics_p.exists():
         return None
 
     out: dict[str, Any] = {}
@@ -91,16 +93,26 @@ def write_cache(
     base = cache_path(cache_dir, backend, h)
     base.mkdir(parents=True, exist_ok=True)
     if confidence is not None:
-        with open(base / "confidence.json", "w") as fh:
-            json.dump(confidence, fh, indent=2)
-    if metrics is not None:
-        with open(base / "metrics.json", "w") as fh:
-            json.dump(metrics, fh, indent=2)
+        write_json_atomic(base / "confidence.json", confidence, indent=2)
     if cif_text is not None:
-        (base / "model.cif").write_text(cif_text)
+        atomic_write(base / "model.cif", lambda tmp: tmp.write_text(cif_text))
     elif cif_src is not None and Path(cif_src).exists():
-        (base / "model.cif").write_bytes(Path(cif_src).read_bytes())
+        cif = Path(cif_src).read_bytes()
+        atomic_write(base / "model.cif", lambda tmp: tmp.write_bytes(cif))
+    # Last: load_cache counts an entry only once metrics.json exists.
+    if metrics is not None:
+        write_json_atomic(base / "metrics.json", metrics, indent=2)
     return base
+
+
+def write_json_atomic(path: Path, payload: Any, **dump_kw: Any) -> None:
+    """JSON-dump *payload* to *path* via :func:`~swissisoform.io.atomic.atomic_write`."""
+
+    def _dump(tmp: Path) -> None:
+        with open(tmp, "w") as fh:
+            json.dump(payload, fh, **dump_kw)
+
+    atomic_write(path, _dump)
 
 
 def derive_metrics(

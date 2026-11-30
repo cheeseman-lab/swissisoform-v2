@@ -31,6 +31,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from swissisoform.io.atomic import atomic_write
 from swissisoform.plm.embed import (
     DEFAULT_MODEL_SIZE,
     append_manifest,
@@ -99,12 +100,12 @@ def _save_sae_cache(
     import numpy as np
 
     cache_dir.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(
-        _sae_path(cache_dir, h),
-        idx=np.asarray(idx, dtype=np.int32),
-        val=np.asarray(val, dtype=np.float16),
-        recon_loss=np.asarray(recon_loss, dtype=np.float32),
-    )
+    payload = {
+        "idx": np.asarray(idx, dtype=np.int32),
+        "val": np.asarray(val, dtype=np.float16),
+        "recon_loss": np.asarray(recon_loss, dtype=np.float32),
+    }
+    atomic_write(_sae_path(cache_dir, h), lambda tmp: np.savez_compressed(tmp, **payload))
 
 
 def _load_sae_layer(repo: str, layer_idx: int, device: str) -> Any:

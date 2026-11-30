@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from swissisoform.hashing import protein_hash
+from swissisoform.io.atomic import append_once, atomic_write
 
 logger = logging.getLogger(__name__)
 
@@ -190,7 +191,7 @@ def _save_cache(
         payload["embedding"] = np.asarray(embedding, dtype=np.float32)
     if embedding_sae is not None:
         payload["embedding_sae"] = np.asarray(embedding_sae, dtype=np.float32)
-    np.savez_compressed(_cache_path(cache_dir, h), **payload)
+    atomic_write(_cache_path(cache_dir, h), lambda tmp: np.savez_compressed(tmp, **payload))
 
 
 def append_manifest(cache_dir: Path, h: str, value: object) -> None:
@@ -199,15 +200,7 @@ def append_manifest(cache_dir: Path, h: str, value: object) -> None:
     ``value`` is the sequence for the embedding cache and the length for the
     SAE cache; the append-once logic is the same either way.
     """
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    manifest = cache_dir / "manifest.tsv"
-    if manifest.exists():
-        with open(manifest) as fh:
-            seen = {line.split("\t", 1)[0] for line in fh if line.strip()}
-        if h in seen:
-            return
-    with open(manifest, "a") as fh:
-        fh.write(f"{h}\t{value}\n")
+    append_once(cache_dir / "manifest.tsv", h, f"{h}\t{value}")
 
 
 # ---------------------------------------------------------------------------
