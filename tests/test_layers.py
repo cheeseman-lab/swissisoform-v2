@@ -226,3 +226,32 @@ def test_scalar_modules_round_trip_ints_floats_and_nones(tmp_path: Path) -> None
         back = Biophysics.from_layers(store, key, "")
         assert back == value and list(back) == list(value)
         assert all(type(back[k]) is type(value[k]) for k in value)
+
+
+def test_targeting_peptide_feature_from_the_cleavage_site(tmp_path: Path) -> None:
+    from swissisoform.layers.protein import SignalP, parse_cleavage, write_module_layers
+
+    assert parse_cleavage("CS pos: 20-21. Pr: 0.9241") == (20, 0.9241)
+    assert parse_cleavage("CS pos: 23-24") == (23, None)
+    assert parse_cleavage(None) is None and parse_cleavage("garbage") is None
+    today = {
+        "sp": {
+            "signalp_prediction": "SP",
+            "signalp_probability": 0.97,
+            "signalp_cleavage_site": "CS pos: 20-21. Pr: 0.9241",
+        },
+        "none": {
+            "signalp_prediction": "OTHER",
+            "signalp_probability": 0.01,
+            "signalp_cleavage_site": None,
+        },
+    }
+    store = LayerStore(tmp_path)
+    write_module_layers("signalp", today, store, "chunk_0")
+    pep = store.features("signalp", "peptide", "sp").features
+    assert pep[["start", "end", "type", "score"]].values.tolist() == [[0, 20, "SP", 0.97]]
+    assert pep["attrs"].iloc[0] == {"cleavage_probability": 0.9241}
+    assert store.features("signalp", "peptide", "none").features.empty
+    assert store.status("signalp", "peptide", "none") == OK
+    for key, value in today.items():  # the scalar call reads back unchanged
+        assert SignalP.from_layers(store, key, "") == value

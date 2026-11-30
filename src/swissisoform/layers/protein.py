@@ -15,12 +15,13 @@ their original order, so a hit reads back identical.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pandas as pd
 
 from swissisoform.evidence.l1_localization.localization import LocalizationModule
-from swissisoform.layers.shapes import NO_DATA, NOT_RUN, OK
+from swissisoform.layers.shapes import FEATURE_COLUMNS, NO_DATA, NOT_RUN, OK
 from swissisoform.layers.store import LayerStore
 from swissisoform.modules.motifs import _MOTIF_NAMES
 
@@ -213,9 +214,50 @@ class Scalars:
         return {f: _plain(v) for f, v in s.values.items()}
 
 
+_CLEAVAGE = re.compile(r"CS pos:\s*(\d+)-(\d+)(?:\.\s*Pr:\s*([0-9.eE+-]+))?")
+
+
+def parse_cleavage(cs: str | None) -> tuple[int, float | None] | None:
+    """``"CS pos: 20-21. Pr: 0.9241"`` -> ``(20, 0.9241)``: the peptide is residues [0, 20)."""
+    m = _CLEAVAGE.search(cs) if isinstance(cs, str) else None
+    if m is None:
+        return None
+    return int(m.group(1)), (float(m.group(3)) if m.group(3) else None)
+
+
+class Targeting(Scalars):
+    """SignalP / TargetP: the scalar call, plus the targeting peptide as a Feature.
+
+    ``peptide`` holds one interval per protein with a cleavage site: start 0, end
+    the last residue before the cut (0-based, half-open), ``type`` the predicted
+    class, ``score`` the module's probability, ``attrs`` the cleavage probability.
+    """
+
+    def to_layers(self, key: str, result: dict) -> tuple[dict[str, pd.DataFrame], str]:
+        """Layer rows and the key's status from today's result."""
+        layers, status = super().to_layers(key, result)
+        p = self.MODULE
+        cut = parse_cleavage(result.get(f"{p}_cleavage_site"))
+        rows = []
+        if cut is not None:
+            rows.append(
+                {
+                    "key": key,
+                    "start": 0,
+                    "end": cut[0],
+                    "type": result.get(f"{p}_prediction"),
+                    "name": f"{p}_peptide",
+                    "score": result.get(f"{p}_probability"),
+                    "attrs": {"cleavage_probability": cut[1]},
+                }
+            )
+        layers["peptide"] = pd.DataFrame(rows, columns=["key", *FEATURE_COLUMNS])
+        return layers, status
+
+
 Biophysics = Scalars("biophysics", "length")
-SignalP = Scalars("signalp", "signalp_prediction")
-TargetP = Scalars("targetp", "targetp_prediction")
+SignalP = Targeting("signalp", "signalp_prediction")
+TargetP = Targeting("targetp", "targetp_prediction")
 
 ADAPTERS = {a.MODULE: a for a in (Motifs, Domains, Localization, Biophysics, SignalP, TargetP)}
 
@@ -255,5 +297,7 @@ __all__ = [
     "Scalars",
     "SignalP",
     "TargetP",
+    "Targeting",
+    "parse_cleavage",
     "write_module_layers",
 ]
