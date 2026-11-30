@@ -42,7 +42,7 @@ if (!params.campaign) { error "--campaign is required (a fresh name per code/con
 
 def PROTEIN_STEPS = ['biophysics', 'motifs', 'localization', 'signalp', 'targetp', 'domains']
 def SHARD_STEPS_CPU = ['initiation', 'conservation', 'conservationframe', 'generef']
-def SHARD_STEPS_ESMC = ['variants', 'plmvep']   // varianteffect reads aa_logprobs; plm_vep + sae
+def SHARD_STEPS_ESMC = ['variants', 'plmvep']   // varianteffect reads aa_logprobs; sae (plm_vep is in COMPARE)
 def SHARD_STEPS_FOLD = ['structure']
 // A step named in --rerun gets a fresh token, so its task hash changes and -resume reruns it.
 def token(step) {

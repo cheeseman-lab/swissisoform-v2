@@ -48,14 +48,15 @@ SHARD_STEPS: dict[str, tuple[str, ...]] = {
     "initiation": ("core_identity", "initiation_context"),
     "conservation": ("conservation",),
     "conservationframe": ("conservation_frame",),
-    "plmvep": ("plm_vep", "sae"),
+    "plmvep": ("sae",),
     "structure": ("structure",),
     "generef": ("generef",),
 }
 
-#: Run inside compare, on the campaign's PepQuery results: it needs the isoform's
-#: canonical, ORF type and differential region.
-COMPARE_MODULES = ("massspec",)
+#: Run inside compare. massspec reads the campaign's PepQuery results and needs
+#: the isoform's canonical, ORF type and differential region; the rest are
+#: computed from layers (``compare.layered.COMPARE_SITE``).
+COMPARE_MODULES = ("massspec", "plm_vep")
 
 _PRECOMPUTED = {
     "localization": "deeploc",
@@ -241,7 +242,10 @@ def compare_shard(
     pepquery_json: Path | None = None,
 ) -> Path:
     """Attach every step's results to the shard's genes, then compare, score, tag, write."""
+    from swissisoform.compare.layered import COMPARE_SITE, LayerCompare
     from swissisoform.evidence.d3_mass_spec import MassSpecModule
+    from swissisoform.layers import LayerStore
+    from swissisoform.layers.sources import gpu_sources
     from swissisoform.runner import finish, write_outputs
 
     skip = catalog.skip
@@ -261,7 +265,12 @@ def compare_shard(
             )
         else:
             protein_mods.append(_ProteinLookup(results, name))
-    site_mods = [_SiteLookup(results, n) for n in ALL_SITE_MODULES if n not in skip]
+    store = LayerStore(catalog.root / "layers", **gpu_sources())
+    site_mods = [
+        LayerCompare(n, store) if n in COMPARE_SITE else _SiteLookup(results, n)
+        for n in ALL_SITE_MODULES
+        if n not in skip
+    ]
     # build_pipeline adds generef only when its reference table exists, so the
     # step stores rows only then; replay it only where it ran.
     gene_mods = [
