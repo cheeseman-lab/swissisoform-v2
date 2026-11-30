@@ -23,18 +23,13 @@ set -euo pipefail
 cd "${SLURM_SUBMIT_DIR:-.}"
 
 eval "$(conda shell.bash hook)"
-# Prefer the dedicated fold env; fall back to the base env (it carries the
-# .[fold] deps after the Python 3.12 migration).
-if conda env list | grep -q "^swissisoform-v2-fold "; then
-    conda activate swissisoform-v2-fold
-elif conda env list | grep -q "^swissisoform-v2 "; then
-    conda activate swissisoform-v2
+# ESMFold2 runs in the esm 3.5 GPU env (create_envs.sh --esm); Boltz-2 / Chai-1
+# keep the -fold env.
+source scripts/slurm/full_run/activate_gpu_env.sh
+if [[ "${2:-esmfold2}" == "esmfold2" ]]; then
+    activate_gpu_env fold swissisoform-v2-esm esm.models.esmfold2
 else
-    echo "no swissisoform-v2[-fold] env — create with:" >&2
-    echo "  conda create -n swissisoform-v2-fold -c conda-forge python=3.12 uv pip -y" >&2
-    echo "  conda activate swissisoform-v2-fold" >&2
-    echo "  uv pip install -e '.[fold]'" >&2
-    exit 2
+    activate_gpu_env fold swissisoform-v2-fold boltz
 fi
 
 FASTA="${1:-data/cache/proteins.fa}"

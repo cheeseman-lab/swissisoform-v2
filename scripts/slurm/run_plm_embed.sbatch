@@ -30,20 +30,9 @@ set -euo pipefail
 cd "${SLURM_SUBMIT_DIR:-.}"
 
 eval "$(conda shell.bash hook)"
-# Prefer a dedicated plm/fold env; fall back to the unified swissisoform-v2 env
-# (it carries the .[plm] deps after the Python 3.12 migration).
-if conda env list | grep -q "^swissisoform-v2-plm "; then
-    conda activate swissisoform-v2-plm
-elif conda env list | grep -q "^swissisoform-v2-fold "; then
-    conda activate swissisoform-v2-fold
-elif conda env list | grep -q "^swissisoform-v2 "; then
-    conda activate swissisoform-v2
-else
-    echo "No swissisoform-v2[-plm|-fold] env found. Create one with:" >&2
-    echo "  conda create -n swissisoform-v2-plm -c conda-forge python=3.12 uv pip -y" >&2
-    echo "  conda activate swissisoform-v2-plm && uv pip install -e '.[plm]'" >&2
-    exit 2
-fi
+# The GPU stack (esm 3.5: ESM-C, its SAE, ESMFold2): scripts/setup/create_envs.sh --esm.
+source scripts/slurm/full_run/activate_gpu_env.sh
+activate_gpu_env embed swissisoform-v2-esm esm.models.esmc
 
 FASTA="${1:-data/cache/proteins.fa}"
 MODEL_SIZE="${2:-6b}"
@@ -58,14 +47,9 @@ export HF_HOME="$PWD/.torch_cache/hf"
 export XDG_CACHE_HOME="$PWD/.torch_cache/xdg"
 mkdir -p "$TORCH_HOME" "$HF_HOME" "$XDG_CACHE_HOME"
 
-# For 6B, prefer the local clone of the weights (~28 GB already on disk) so the
-# compute node doesn't re-download from HF (and runs offline). Falls back to the
-# HF repo id baked into ESMC_MODEL_IDS if the clone isn't present.
+# Weights load from the local mirror (esm_swissisoform_doc/upstream) when present,
+# else the pinned Hub revision: swissisoform.weights.
 EXTRA_ARGS=()
-LOCAL_6B="/lab/barcheese01/ating/esm_swissisoform_doc/upstream/hf-ESMC-6B"
-if [[ "$MODEL_SIZE" == "6b" && -d "$LOCAL_6B" ]]; then
-    EXTRA_ARGS+=(--model-id "$LOCAL_6B")
-fi
 
 python -m swissisoform.plm.cli "$FASTA" --model-size "$MODEL_SIZE" \
     "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}"

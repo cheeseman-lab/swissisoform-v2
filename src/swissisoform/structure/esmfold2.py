@@ -27,10 +27,16 @@ from swissisoform.structure.fold import (
     write_cache,
     write_json_atomic,
 )
+from swissisoform.weights import ESMFOLD2_FAST
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL = "biohub/ESMFold2-Fast"
+DEFAULT_MODEL = ESMFOLD2_FAST.repo
+# ESMFold2 was trained on an fp8 ESM-C trunk. fp8 GEMMs run only on compute
+# capability >= 8.9; elsewhere (A6000, A100) the fp8 weights are upcast and the
+# matmul runs in bf16. The two paths differ numerically, so the fold step runs on
+# the Ampere queues only (workflow/nextflow.config, label gpu_fold).
+ESMC_PRECISION = "fp8"
 # Quality/speed knobs. The library default (20/200) is slow; ESMFold2-Fast at
 # 8/100 is a reasonable pipeline default (the 3/50 README quick-start already
 # gives mean pLDDT ~0.82 / pTM ~0.77 on ubiquitin in ~22s on an A100).
@@ -67,13 +73,24 @@ def _write_pae(base: Path, pae: Any, h: str) -> None:
 
 
 def _load_model(model_name: str, device: str):
-    """Load (and cache) an ESMFold2 model on ``device``."""
+    """Load (and cache) an ESMFold2 model on ``device``.
+
+    The default model loads from its local mirror or its pinned revision
+    (:mod:`swissisoform.weights`); its ESM-C trunk is bundled in the checkpoint.
+    """
     key = (model_name, device)
     if key not in _MODELS:
-        from transformers.models.esmfold2.modeling_esmfold2 import ESMFold2Model
+        from esm.models.esmfold2 import EsmFold2Model
 
-        logger.info("esmfold2: loading %s on %s", model_name, device)
-        _MODELS[key] = ESMFold2Model.from_pretrained(model_name).to(device).eval()
+        source, revision = (
+            ESMFOLD2_FAST.source() if model_name == DEFAULT_MODEL else (model_name, None)
+        )
+        logger.info("esmfold2: loading %s (revision %s) on %s", source, revision, device)
+        kwargs = {"revision": revision} if revision else {}
+        model = EsmFold2Model.from_pretrained(
+            source, esmc_precision=ESMC_PRECISION, device=device, **kwargs
+        )
+        _MODELS[key] = model.eval()
     return _MODELS[key]
 
 
@@ -98,8 +115,8 @@ def fold_one(
         )
     except ImportError as exc:
         raise RuntimeError(
-            "esm / transformers fork not installed — `uv pip install -e '.[fold]'` "
-            "into the fold env (see pyproject [fold])."
+            "esm not installed — build the GPU env: "
+            "bash scripts/setup/create_envs.sh --esm (pyproject [esm])."
         ) from exc
 
     base = cache_path(cache_dir, "esmfold2", h)
@@ -157,49 +174,4 @@ def fold_one(
     write_cache(
         h, cache_dir=cache_dir, backend="esmfold2", metrics=metrics, cif_text=cif_text
     )
-    return base
-
-
-def fold_pae_only(
-    h: str,
-    seq: str,
-    *,
-    cache_dir: Path | str = DEFAULT_CACHE_DIR,
-    num_loops: int = DEFAULT_NUM_LOOPS,
-    num_sampling_steps: int = DEFAULT_NUM_SAMPLING_STEPS,
-    model_name: str = DEFAULT_MODEL,
-    device: str = "cuda",
-    seed: int = 0,
-) -> Path:
-    """Re-fold one protein and write ONLY ``pae.npy`` into its existing entry.
-
-    Backfill path for entries folded before PAE capture: it recomputes the fold
-    (deterministic, seed-pinned) purely to extract the L×L PAE, and writes just
-    ``pae.npy`` — it never touches ``model.cif`` / ``confidence.json`` /
-    ``metrics.json``, so it is safe to run against a shared/warm cache. Raises on
-    fold error (the caller decides how to count failures).
-    """
-    import torch
-    from esm.models.esmfold2 import (
-        ESMFold2InputBuilder,
-        ProteinInput,
-        StructurePredictionInput,
-    )
-
-    base = cache_path(cache_dir, "esmfold2", h)
-    base.mkdir(parents=True, exist_ok=True)
-    clean = seq.rstrip("*").upper()
-
-    model = _load_model(model_name, device)
-    spi = StructurePredictionInput(sequences=[ProteinInput(id="0", sequence=clean)])
-    with torch.no_grad():
-        result = ESMFold2InputBuilder().fold(
-            model,
-            spi,
-            num_loops=num_loops,
-            num_sampling_steps=num_sampling_steps,
-            num_diffusion_samples=1,
-            seed=seed,
-        )
-    _write_pae(base, getattr(result, "pae", None), h)
     return base

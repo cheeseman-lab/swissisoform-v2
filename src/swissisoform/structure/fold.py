@@ -33,9 +33,22 @@ FOLD_CONDA_ENV = "swissisoform-v2-fold"
 
 
 
+def backend_dir(backend: str) -> str:
+    """Cache subdirectory for a backend: ESMFold2's carries its checkpoint revision.
+
+    ``esmfold2@45fe865`` (the esm 3.5 stack) and the older ``esmfold2`` (the June
+    checkpoint) hold folds from different weights, so they never share a directory.
+    """
+    if backend == "esmfold2":
+        from swissisoform.weights import ESMFOLD2_FAST
+
+        return f"esmfold2@{ESMFOLD2_FAST.tag}"
+    return backend
+
+
 def cache_path(cache_dir: Path | str, backend: str, h: str) -> Path:
     """Return the per-protein cache directory for ``hash`` under ``backend``."""
-    return Path(cache_dir) / backend / h
+    return Path(cache_dir) / backend_dir(backend) / h
 
 
 def load_cache(

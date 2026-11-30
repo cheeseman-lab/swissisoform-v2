@@ -36,6 +36,7 @@ from typing import Any
 
 from swissisoform.hashing import protein_hash
 from swissisoform.io.atomic import append_once, atomic_write
+from swissisoform.weights import ESMC_6B, ESMC_300M, ESMC_600M, Weights
 
 logger = logging.getLogger(__name__)
 
@@ -50,14 +51,10 @@ logger = logging.getLogger(__name__)
 # its qkv/ffn LayerNorms differently (``layernorm_qkv.0`` vs
 # ``layernorm_qkv.layer_norm_weight``), so ``ESMCForMaskedLM.from_pretrained``
 # silently drops them and re-inits them randomly → NaN activations.
-ESMC_MODEL_IDS: dict[str, str] = {
-    "300m": "biohub/ESMC-300M",
-    "600m": "biohub/ESMC-600M",
-    "6b": "biohub/ESMC-6B",
-}
+ESMC_WEIGHTS: dict[str, Weights] = {"300m": ESMC_300M, "600m": ESMC_600M, "6b": ESMC_6B}
+ESMC_MODEL_IDS: dict[str, str] = {size: w.repo for size, w in ESMC_WEIGHTS.items()}
 DEFAULT_MODEL_SIZE = "6b"
 DEFAULT_MODEL_ID = ESMC_MODEL_IDS[DEFAULT_MODEL_SIZE]
-PLM_CONDA_ENV = "swissisoform-v2-plm"
 
 _CACHE_ROOT = Path(__file__).resolve().parents[3] / "data" / "cache"
 
@@ -73,12 +70,13 @@ def _size_dir(model_size: str) -> str:
 
 
 def plm_cache_dir(model_size: str = DEFAULT_MODEL_SIZE) -> Path:
-    """Per-size PLM cache dir, e.g. ``data/cache/plm_esmc/6B``.
+    """Per-model PLM cache dir, e.g. ``data/cache/plm_esmc/6B@9460559``.
 
-    Each model size gets its own subdir so 6B and 600M caches (keyed only by
-    protein hash, with no size tag) never collide.
+    Named by size and checkpoint revision, so two sizes or two revisions of one
+    size (entries are keyed only by protein hash) never share a directory.
     """
-    return _CACHE_ROOT / "plm_esmc" / _size_dir(model_size)
+    size = _size_dir(model_size)
+    return _CACHE_ROOT / "plm_esmc" / f"{size}@{ESMC_WEIGHTS[size.lower()].tag}"
 
 
 DEFAULT_CACHE_DIR = plm_cache_dir(DEFAULT_MODEL_SIZE)
@@ -109,19 +107,19 @@ AA_TO_COL: dict[str, int] = {aa: i for i, aa in enumerate(STANDARD_AA)}
 
 
 def resolve_model_id(model_size: str | None = None, model_id: str | None = None) -> str:
-    """Resolve a HuggingFace model id from a size flag or an explicit id.
+    """Where to load ESM-C from: ``model_id`` if given, else the size's pinned checkpoint.
 
-    ``model_id`` (when given) wins. Otherwise ``model_size`` — one of
-    ``300m`` / ``600m`` / ``6b`` — maps to the matching Biohub repo.
+    The pinned checkpoint is its local mirror when present, else its Hub repo
+    (loaded at the pinned revision by :func:`_load_esmc`).
     """
     if model_id:
         return model_id
     size = (model_size or DEFAULT_MODEL_SIZE).lower()
-    if size not in ESMC_MODEL_IDS:
+    if size not in ESMC_WEIGHTS:
         raise ValueError(
-            f"unknown ESM-C model_size {size!r}; choose from {sorted(ESMC_MODEL_IDS)}"
+            f"unknown ESM-C model_size {size!r}; choose from {sorted(ESMC_WEIGHTS)}"
         )
-    return ESMC_MODEL_IDS[size]
+    return ESMC_WEIGHTS[size].source()[0]
 
 
 def aa_column(aa: str | None) -> int | None:
@@ -339,24 +337,24 @@ def _esmc_forward_one(
 
 
 def _load_esmc(model_id: str, device: str, dtype: str) -> tuple[Any, Any]:
-    """Load an ESM-C model + tokenizer via HuggingFace ``AutoModelForMaskedLM``.
+    """Load ESM-C (masked-LM head) and its tokenizer from Biohub's ``esm`` package.
 
-    Requires the Biohub ``esm`` install (which pins a transformers fork with
-    native ``ESMCForMaskedLM`` support):
-    ``pip install esm@git+https://github.com/Biohub/esm.git@main``.
+    ``model_id`` is a local checkpoint directory or a Hub repo; a pinned repo
+    loads at its pinned revision (:mod:`swissisoform.weights`).
     """
     import torch
-    from transformers import AutoModelForMaskedLM, AutoTokenizer
+    from esm.models.esmc import EsmcForMaskedLM, EsmcTokenizer
 
     torch_dtype = {
         "float16": torch.float16,
         "bfloat16": torch.bfloat16,
         "float32": torch.float32,
     }.get(dtype, torch.float16)
-    tokenizer = AutoTokenizer.from_pretrained(model_id)
-    # transformers 4.57+ renamed `torch_dtype` → `dtype`.
-    model = AutoModelForMaskedLM.from_pretrained(model_id, dtype=torch_dtype)
-    model = model.to(device)
+    revision = next((w.revision for w in ESMC_WEIGHTS.values() if w.repo == model_id), None)
+    tokenizer = EsmcTokenizer.from_pretrained(model_id, revision=revision)
+    model = EsmcForMaskedLM.from_pretrained(
+        model_id, revision=revision, dtype=torch_dtype, device=device
+    )
     model.eval()
     return model, tokenizer
 

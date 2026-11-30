@@ -37,10 +37,7 @@ cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 HELPER=scripts/slurm/full_run/activate_gpu_env.sh
 [[ -f "$HELPER" ]] || { echo "ERROR: $HELPER not found under $PWD — submit from inside the swissisoform-v2 checkout" >&2; exit 1; }
 source "$HELPER"
-EMBED_MODULES=(transformers.models.esmc.modeling_esmc)
-[[ "${SWISSISO_SKIP_SAE:-0}" == "1" ]] || EMBED_MODULES+=(transformers.models.esmc.modeling_esmc_sae)
-activate_gpu_env "embed" "swissisoform-v2-plm,swissisoform-v2-fold,swissisoform-v2" \
-    "${EMBED_MODULES[@]}"
+activate_gpu_env "embed" "swissisoform-v2-esm" esm.models.esmc
 
 export TORCH_HOME="$PWD/.torch_cache"
 export HF_HOME="$PWD/.torch_cache/hf"
@@ -54,10 +51,6 @@ CHUNK="data/output/${CAMPAIGN}/chunks/chunk_${SLURM_ARRAY_TASK_ID}.fa"
 
 MODEL_SIZE=6b
 EXTRA_ARGS=()
-LOCAL_6B="/lab/barcheese01/ating/esm_swissisoform_doc/upstream/hf-ESMC-6B"
-if [[ -d "$LOCAL_6B" ]]; then
-    EXTRA_ARGS+=(--model-id "$LOCAL_6B")
-fi
 
 echo "[$(date -u +%FT%TZ)] embed chunk ${SLURM_ARRAY_TASK_ID}: $(grep -c '^>' "$CHUNK") proteins"
 python -m swissisoform.plm.cli "$CHUNK" --model-size "$MODEL_SIZE" \

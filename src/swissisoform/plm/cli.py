@@ -106,8 +106,9 @@ def main(argv: list[str] | None = None) -> int:
         compute_llr=args.compute_llr,
     )
     resolved_dir = args.cache_dir or plm_cache_dir(args.model_size)
-    print(f"Wrote {len(res)} cache entries to {resolved_dir}")
-    return 0
+    print(f"{len(res)}/{len(seqs)} proteins in {resolved_dir}")
+    # None embedded means the model did not load or run: fail the job.
+    return 0 if res else 1
 
 
 if __name__ == "__main__":

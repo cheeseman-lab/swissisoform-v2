@@ -33,7 +33,7 @@ cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 HELPER=scripts/slurm/full_run/activate_gpu_env.sh
 [[ -f "$HELPER" ]] || { echo "ERROR: $HELPER not found under $PWD — submit from inside the swissisoform-v2 checkout" >&2; exit 1; }
 source "$HELPER"
-activate_gpu_env "fold" "swissisoform-v2-fold,swissisoform-v2" esm.models.esmfold2
+activate_gpu_env "fold" "swissisoform-v2-esm" esm.models.esmfold2
 
 export TORCH_HOME="$PWD/.torch_cache"
 export HF_HOME="$PWD/.torch_cache/hf"
