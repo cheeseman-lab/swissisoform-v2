@@ -15,6 +15,8 @@ from swissisoform.config import PipelineConfig
 from swissisoform.hashing import protein_hash
 from swissisoform.layers import NOT_RUN, LayerStore
 from swissisoform.modules.conservation import ConservationModule
+from swissisoform.modules.core_identity import CoreIdentityModule
+from swissisoform.modules.initiation_context import InitiationContextModule
 from swissisoform.plm.module import DEFAULT_CONSERVED_THRESHOLD, plm_vep_metrics
 from swissisoform.plm.sae_module import PIPELINE_KWARGS as SAE_PIPELINE_KWARGS
 from swissisoform.plm.sae_module import SAEFeatureModule
@@ -89,6 +91,20 @@ def compare_conservation(store: LayerStore, cfg: PipelineConfig) -> Any:
     return ConservationModule(cfg)
 
 
+def compare_core_identity(store: LayerStore, cfg: PipelineConfig) -> Any:
+    """``core_identity``: lengths, differential length, frame, from the ORF and its baseline."""
+    return CoreIdentityModule(cfg)
+
+
+def compare_initiation_context(store: LayerStore, cfg: PipelineConfig) -> Any:
+    """``initiation_context``: Kozak scores of the ORF's start and its baseline's (the twin).
+
+    Both contexts come with the catalog's ORF row (``kozak_context``,
+    ``canonical_kozak_context``), so no layer is read.
+    """
+    return InitiationContextModule(cfg)
+
+
 #: Site modules compare now computes: name -> factory(store, cfg) returning an
 #: object with ``annotate_site`` (and ``annotate_canonical_site`` for a twin).
 COMPARE_SITE: dict[str, Callable[[LayerStore, PipelineConfig], Any]] = {
@@ -96,6 +112,8 @@ COMPARE_SITE: dict[str, Callable[[LayerStore, PipelineConfig], Any]] = {
     "sae": compare_sae,
     "structure": compare_structure,
     "conservation": compare_conservation,
+    "core_identity": compare_core_identity,
+    "initiation_context": compare_initiation_context,
 }
 
 
@@ -121,6 +139,8 @@ __all__ = [
     "compare_plm_vep",
     "compare_sae",
     "compare_conservation",
+    "compare_core_identity",
+    "compare_initiation_context",
     "compare_structure",
     "fold_from_layers",
 ]

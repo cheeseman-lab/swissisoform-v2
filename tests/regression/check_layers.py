@@ -183,6 +183,8 @@ def check_compare(catalog: Path) -> bool:
     """Each site module vs compare's layer-backed replacement, on every real site."""
     from swissisoform.compare.layered import COMPARE_SITE
     from swissisoform.modules.conservation import ConservationModule
+    from swissisoform.modules.core_identity import CoreIdentityModule
+    from swissisoform.modules.initiation_context import InitiationContextModule
     from swissisoform.plm.module import PLMVEPModule
     from swissisoform.plm.sae_module import PIPELINE_KWARGS, SAEFeatureModule
     from swissisoform.structure.module import StructureModule
@@ -199,6 +201,8 @@ def check_compare(catalog: Path) -> bool:
         "sae": SAEFeatureModule(cfg, **PIPELINE_KWARGS),
         "structure": StructureModule(cfg),
         "conservation": ConservationModule(cfg),
+        "core_identity": CoreIdentityModule(cfg),
+        "initiation_context": InitiationContextModule(cfg),
     }
     ok = True
     for name, factory in COMPARE_SITE.items():

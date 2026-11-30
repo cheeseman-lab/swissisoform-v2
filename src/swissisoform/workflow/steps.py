@@ -45,7 +45,6 @@ PROTEIN_STEPS: dict[str, tuple[str, ...]] = {
 #: varianteffect reads variant_intersection's, so the three are one step.
 SHARD_STEPS: dict[str, tuple[str, ...]] = {
     "variants": ("clinical", "variant_intersection", "varianteffect"),
-    "initiation": ("core_identity", "initiation_context"),
     "conservationframe": ("conservation_frame",),
     "generef": ("generef",),
 }
@@ -53,7 +52,15 @@ SHARD_STEPS: dict[str, tuple[str, ...]] = {
 #: Run inside compare. massspec reads the campaign's PepQuery results and needs
 #: the isoform's canonical, ORF type and differential region; the rest are
 #: computed from layers (``compare.layered.COMPARE_SITE``).
-COMPARE_MODULES = ("massspec", "plm_vep", "sae", "structure", "conservation")
+COMPARE_MODULES = (
+    "massspec",
+    "plm_vep",
+    "sae",
+    "structure",
+    "conservation",
+    "core_identity",
+    "initiation_context",
+)
 
 _PRECOMPUTED = {
     "localization": "deeploc",
