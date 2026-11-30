@@ -185,18 +185,32 @@ def check_compare(catalog: Path) -> bool:
     from swissisoform.modules.conservation import ConservationModule
     from swissisoform.modules.core_identity import CoreIdentityModule
     from swissisoform.modules.initiation_context import InitiationContextModule
+    from swissisoform.modules.variant_intersection import VariantIntersectionModule
+    from swissisoform.modules.varianteffect import VariantEffectModule
     from swissisoform.plm.module import PLMVEPModule
     from swissisoform.plm.sae_module import PIPELINE_KWARGS, SAEFeatureModule
+    from swissisoform.runner import variant_validator
     from swissisoform.structure.module import StructureModule
     from swissisoform.workflow.catalog import Catalog
 
     cat = Catalog.open(catalog)
     cfg = cat.config()
     ref = cat.load_reference()
-    sites = [s for k in range(cat.meta["n_shards"]) for g in cat.assemble_shard(k, ref)
-             for s in g.tis_sites]
+    sites = [
+        s
+        for k in range(cat.meta["n_shards"])
+        for g in cat.assemble_shard(k, ref)
+        for s in g.tis_sites
+    ]
     store = LayerStore(catalog / "layers", **gpu_sources())
+    ctx = {"validator": variant_validator(ref)}
+    # Without clinical hits on the sites these two run on empty input here;
+    # check_variants runs them on real variants.
     modules = {
+        "variant_intersection": VariantIntersectionModule(validator=ctx["validator"]),
+        "varianteffect": VariantEffectModule(
+            cfg, alphamissense_db=cfg.clinical.alphamissense_db if cfg.clinical else None
+        ),
         "plm_vep": PLMVEPModule(cfg),
         "sae": SAEFeatureModule(cfg, **PIPELINE_KWARGS),
         "structure": StructureModule(cfg),
@@ -206,7 +220,7 @@ def check_compare(catalog: Path) -> bool:
     }
     ok = True
     for name, factory in COMPARE_SITE.items():
-        new, old = factory(store, cfg), modules[name]
+        new, old = factory(store, cfg, ctx), modules[name]
         twin = hasattr(old, "annotate_canonical_site")
         bad = [
             s.tis_id
@@ -221,6 +235,51 @@ def check_compare(catalog: Path) -> bool:
     return ok
 
 
+def check_variants(catalog: Path, out: Path) -> bool:
+    """clinical + variant_intersection + varianteffect: run.py's path vs the layer path."""
+    from swissisoform.clinical.module import ClinicalModule
+    from swissisoform.compare.layered import LayerCompare, clinical_from_layers
+    from swissisoform.layers.variants import write_variants
+    from swissisoform.pipeline import AnnotationPipeline
+    from swissisoform.runner import build_pipeline, fetch_clinical, variant_validator
+    from swissisoform.workflow.catalog import Catalog
+    from swissisoform.workflow.steps import ALL_MODULES, _empty_preds
+
+    cat = Catalog.open(catalog)
+    cfg, ref = cat.config(), cat.load_reference()
+    names = {"clinical", "variant_intersection", "varianteffect"}
+    n_sites = bad = 0
+    for k in range(cat.meta["n_shards"]):
+        today = cat.assemble_shard(k, ref)
+        build_pipeline(cfg, _empty_preds(), ref, today, skip=ALL_MODULES - names).run(today)
+
+        layered = cat.assemble_shard(k, ref)
+        store = LayerStore(out / "variants_store", **gpu_sources())
+        fetched = ClinicalModule(cfg, validator=variant_validator(ref))
+        fetch_clinical(fetched, layered)
+        write_variants(fetched._variant_cache, store, f"shard_{k}")
+        ctx = {"validator": variant_validator(ref)}
+        AnnotationPipeline(
+            protein_modules=[clinical_from_layers(store, cfg, layered, ctx["validator"])],
+            site_modules=[
+                LayerCompare(n, store, cfg, ctx) for n in ("variant_intersection", "varianteffect")
+            ],
+        ).run(layered)
+
+        for a, b in zip(today, layered):
+            if not same(a.canonical_annotations["clinical"], b.canonical_annotations["clinical"]):
+                bad += 1
+                print(f"  canonical clinical differs: {a.gene_name}")
+            for sa, sb in zip(a.tis_sites, b.tis_sites):
+                n_sites += 1
+                for m in names:
+                    if not same(sa.isoform_annotations[m], sb.isoform_annotations[m]):
+                        bad += 1
+                        print(f"  {m} differs: {sa.tis_id}")
+    print(f"variants: {n_sites} sites x 3 modules + canonicals, {bad} differences")
+    return bad == 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--catalog", type=Path, required=True)
@@ -232,6 +291,7 @@ def main() -> int:
         check_gpu(a.catalog),
         check_conservation(a.catalog, a.out),
         check_compare(a.catalog),
+        check_variants(a.catalog, a.out),
     ]
     print("ALL MATCH" if all(results) else "MISMATCH")
     return 0 if all(results) else 1

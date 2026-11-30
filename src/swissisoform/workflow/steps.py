@@ -44,7 +44,7 @@ PROTEIN_STEPS: dict[str, tuple[str, ...]] = {
 #: Steps run once per gene shard. variant_intersection reads clinical's hits and
 #: varianteffect reads variant_intersection's, so the three are one step.
 SHARD_STEPS: dict[str, tuple[str, ...]] = {
-    "variants": ("clinical", "variant_intersection", "varianteffect"),
+    "variants": ("clinical",),
     "conservationframe": ("conservation_frame",),
     "generef": ("generef",),
 }
@@ -60,6 +60,8 @@ COMPARE_MODULES = (
     "conservation",
     "core_identity",
     "initiation_context",
+    "variant_intersection",
+    "varianteffect",
 )
 
 _PRECOMPUTED = {
@@ -155,8 +157,34 @@ def run_shard_step(step: str, catalog: Catalog, shard: int) -> list[Row]:
     return rows
 
 
+#: Steps that write layers (a store directory at ``--out``), not stage-1 results.
+LAYER_STEPS = ("variants",)
+
+
+def run_variants_step(catalog: Catalog, shard: int, out: Path) -> int:
+    """Fetch and validate each gene's clinical variants and write them as a layer."""
+    from swissisoform.clinical.module import ClinicalModule
+    from swissisoform.layers import LayerStore
+    from swissisoform.layers.variants import write_variants
+    from swissisoform.runner import fetch_clinical, variant_validator
+
+    if "clinical" in catalog.skip:
+        Path(out).mkdir(parents=True, exist_ok=True)
+        return 0
+    ref = catalog.load_reference()
+    genes = catalog.assemble_shard(shard, ref)
+    module = ClinicalModule(catalog.config(), validator=variant_validator(ref))
+    fetch_clinical(module, genes)
+    write_variants(module._variant_cache, LayerStore(out), f"shard_{shard}")
+    return sum(len(v) for v in module._variant_cache.values())
+
+
 def run_step(step: str, catalog: Catalog, unit: int, out: Path) -> int:
     """Run one step over one unit (protein chunk or shard) and write its results."""
+    if step in LAYER_STEPS:
+        n = run_variants_step(catalog, unit, out)
+        logger.info("step %s unit %d: %d layer rows -> %s", step, unit, n, out)
+        return n
     if step in PROTEIN_STEPS:
         rows = run_protein_step(step, catalog, unit)
     else:
@@ -246,32 +274,40 @@ def compare_shard(
     pepquery_json: Path | None = None,
 ) -> Path:
     """Attach every step's results to the shard's genes, then compare, score, tag, write."""
-    from swissisoform.compare.layered import COMPARE_SITE, LayerCompare
+    from swissisoform.compare.layered import COMPARE_SITE, LayerCompare, clinical_from_layers
     from swissisoform.evidence.d3_mass_spec import MassSpecModule
     from swissisoform.layers import LayerStore
     from swissisoform.layers.sources import gpu_sources
-    from swissisoform.runner import finish, write_outputs
+    from swissisoform.runner import finish, variant_validator, write_outputs
 
     skip = catalog.skip
     cfg = catalog.config()
     spec = catalog.spec(out_dir=out_dir)
     ref = catalog.load_reference()
     genes = catalog.assemble_shard(shard, ref)
-    results = read_results(result_files, keys=_shard_keys(genes))
+    layer_dirs = [Path(f) for f in result_files if Path(f).is_dir()]
+    results = read_results(
+        [f for f in result_files if not Path(f).is_dir()], keys=_shard_keys(genes)
+    )
+    store = LayerStore(catalog.root / "layers", extra_roots=layer_dirs, **gpu_sources())
+    ctx = {}
+    if not {"clinical", "variant_intersection"} <= skip:
+        ctx["validator"] = variant_validator(ref)
 
     protein_mods: list[Any] = []
     for name in ALL_PROTEIN_MODULES:
         if name in skip:
             continue
-        if name == "massspec":
+        if name == "clinical":
+            protein_mods.append(clinical_from_layers(store, cfg, genes, ctx["validator"]))
+        elif name == "massspec":
             protein_mods.append(
                 MassSpecModule(cfg, validated_peptides=_massspec_peptides(genes, pepquery_json))
             )
         else:
             protein_mods.append(_ProteinLookup(results, name))
-    store = LayerStore(catalog.root / "layers", **gpu_sources())
     site_mods = [
-        LayerCompare(n, store, cfg) if n in COMPARE_SITE else _SiteLookup(results, n)
+        LayerCompare(n, store, cfg, ctx) if n in COMPARE_SITE else _SiteLookup(results, n)
         for n in ALL_SITE_MODULES
         if n not in skip
     ]

@@ -11,12 +11,16 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from swissisoform.clinical.module import ClinicalModule
 from swissisoform.config import PipelineConfig
 from swissisoform.hashing import protein_hash
 from swissisoform.layers import NOT_RUN, LayerStore
+from swissisoform.layers.variants import read_variants
 from swissisoform.modules.conservation import ConservationModule
 from swissisoform.modules.core_identity import CoreIdentityModule
 from swissisoform.modules.initiation_context import InitiationContextModule
+from swissisoform.modules.variant_intersection import VariantIntersectionModule
+from swissisoform.modules.varianteffect import VariantEffectModule
 from swissisoform.plm.module import DEFAULT_CONSERVED_THRESHOLD, plm_vep_metrics
 from swissisoform.plm.sae_module import PIPELINE_KWARGS as SAE_PIPELINE_KWARGS
 from swissisoform.plm.sae_module import SAEFeatureModule
@@ -43,12 +47,12 @@ class _PLMVEP:
         )
 
 
-def compare_plm_vep(store: LayerStore, cfg: PipelineConfig) -> Any:
+def compare_plm_vep(store: LayerStore, cfg: PipelineConfig, ctx: dict) -> Any:
     """``plm_vep``: unique vs shared logP(wt) from the ``esmc/logp_wt`` layer."""
     return _PLMVEP(store)
 
 
-def compare_sae(store: LayerStore, cfg: PipelineConfig) -> Any:
+def compare_sae(store: LayerStore, cfg: PipelineConfig, ctx: dict) -> Any:
     """``sae``: features gained, lost and in the unique region, from the ``sae`` layers."""
 
     def features(h: str) -> dict[str, Any] | None:
@@ -75,13 +79,13 @@ def fold_from_layers(store: LayerStore, h: str) -> dict[str, Any] | None:
     return out
 
 
-def compare_structure(store: LayerStore, cfg: PipelineConfig) -> Any:
+def compare_structure(store: LayerStore, cfg: PipelineConfig, ctx: dict) -> Any:
     """``structure``: region pLDDT, TM-score, RMSD, PAE blocks, SSE, from the ``fold`` layers."""
     backend = cfg.structure.backend if cfg.structure else DEFAULT_BACKEND
     return StructureModule(cfg, backend=backend, load_fold=lambda h: fold_from_layers(store, h))
 
 
-def compare_conservation(store: LayerStore, cfg: PipelineConfig) -> Any:
+def compare_conservation(store: LayerStore, cfg: PipelineConfig, ctx: dict) -> Any:
     """``conservation``: TIS, Kozak and unique/shared region means.
 
     Still read from the BigWigs: the module's means are pyBigWig ``stats()``,
@@ -91,12 +95,12 @@ def compare_conservation(store: LayerStore, cfg: PipelineConfig) -> Any:
     return ConservationModule(cfg)
 
 
-def compare_core_identity(store: LayerStore, cfg: PipelineConfig) -> Any:
+def compare_core_identity(store: LayerStore, cfg: PipelineConfig, ctx: dict) -> Any:
     """``core_identity``: lengths, differential length, frame, from the ORF and its baseline."""
     return CoreIdentityModule(cfg)
 
 
-def compare_initiation_context(store: LayerStore, cfg: PipelineConfig) -> Any:
+def compare_initiation_context(store: LayerStore, cfg: PipelineConfig, ctx: dict) -> Any:
     """``initiation_context``: Kozak scores of the ORF's start and its baseline's (the twin).
 
     Both contexts come with the catalog's ORF row (``kozak_context``,
@@ -105,7 +109,38 @@ def compare_initiation_context(store: LayerStore, cfg: PipelineConfig) -> Any:
     return InitiationContextModule(cfg)
 
 
-#: Site modules compare now computes: name -> factory(store, cfg) returning an
+def compare_variant_intersection(store: LayerStore, cfg: PipelineConfig, ctx: dict) -> Any:
+    """``variant_intersection``: each variant in the isoform's frame, tagged unique/shared."""
+    return VariantIntersectionModule(validator=ctx["validator"])
+
+
+def compare_varianteffect(store: LayerStore, cfg: PipelineConfig, ctx: dict) -> Any:
+    """``varianteffect``: ΔLLR from the ``esmc/aa_logprobs`` layer, plus AlphaMissense."""
+
+    def aa_logprobs(h: str):
+        td = store.track("esmc", "aa_logprobs", h)
+        return None if td is None else td.values
+
+    return VariantEffectModule(
+        cfg,
+        alphamissense_db=cfg.clinical.alphamissense_db if cfg.clinical else None,
+        load_aa_logprobs=aa_logprobs,
+    )
+
+
+def clinical_from_layers(store: LayerStore, cfg: PipelineConfig, genes: list, validator) -> Any:
+    """``ClinicalModule`` with its per-gene cache read from the ``variants`` layer.
+
+    One list of records per gene, shared by the gene's canonical and its ORFs,
+    as ``run.py``'s fetch leaves it: variant_intersection revalidates those
+    records in place, and compare must see the same sharing.
+    """
+    module = ClinicalModule(cfg, validator=validator)
+    module._variant_cache.update(read_variants(store, [g.gene_name for g in genes]))
+    return module
+
+
+#: Site modules compare now computes: name -> factory(store, cfg, ctx) returning an
 #: object with ``annotate_site`` (and ``annotate_canonical_site`` for a twin).
 COMPARE_SITE: dict[str, Callable[[LayerStore, PipelineConfig], Any]] = {
     "plm_vep": compare_plm_vep,
@@ -114,16 +149,20 @@ COMPARE_SITE: dict[str, Callable[[LayerStore, PipelineConfig], Any]] = {
     "conservation": compare_conservation,
     "core_identity": compare_core_identity,
     "initiation_context": compare_initiation_context,
+    "variant_intersection": compare_variant_intersection,
+    "varianteffect": compare_varianteffect,
 }
 
 
 class LayerCompare:
     """Stands in the pipeline for a site module that compare now computes."""
 
-    def __init__(self, name: str, store: LayerStore, cfg: PipelineConfig) -> None:
-        """Compute *name* from *store*'s layers."""
+    def __init__(
+        self, name: str, store: LayerStore, cfg: PipelineConfig, ctx: dict | None = None
+    ) -> None:
+        """Compute *name* from *store*'s layers (*ctx*: shared helpers, e.g. the validator)."""
         self.MODULE_NAME = name
-        self._impl = COMPARE_SITE[name](store, cfg)
+        self._impl = COMPARE_SITE[name](store, cfg, ctx or {})
 
     def __getattr__(self, attr: str) -> Any:
         """``annotate_site``, and ``annotate_canonical_site`` where the module has a twin.
@@ -138,9 +177,12 @@ __all__ = [
     "LayerCompare",
     "compare_plm_vep",
     "compare_sae",
+    "clinical_from_layers",
     "compare_conservation",
     "compare_core_identity",
     "compare_initiation_context",
     "compare_structure",
+    "compare_variant_intersection",
+    "compare_varianteffect",
     "fold_from_layers",
 ]

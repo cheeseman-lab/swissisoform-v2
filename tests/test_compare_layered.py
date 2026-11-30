@@ -39,7 +39,7 @@ def test_plm_vep_from_layers_matches_the_module(tmp_path: Path, synthetic_genes)
                 _write_llr(tmp_path, seq, rng)
     module = PLMVEPModule(PipelineConfig(), cache_dir=tmp_path)
     store = LayerStore(tmp_path / "layers", **gpu_sources(plm_dir=tmp_path))
-    run = compare_plm_vep(store, PipelineConfig()).annotate_site
+    run = compare_plm_vep(store, PipelineConfig(), {}).annotate_site
     for s in sites:
         assert run(s) == module.annotate_site(s), s.tis_id
 
@@ -59,7 +59,7 @@ def test_sae_from_layers_matches_the_module(tmp_path: Path, synthetic_genes) -> 
                 np.savez(tmp_path / f"{protein_hash(seq)}.npz", idx=idx, val=val, recon_loss=0.1)
     module = SAEFeatureModule(PipelineConfig(), cache_dir=tmp_path, **PIPELINE_KWARGS)
     run = compare_sae(
-        LayerStore(tmp_path / "layers", **gpu_sources(sae_dir=tmp_path)), PipelineConfig()
+        LayerStore(tmp_path / "layers", **gpu_sources(sae_dir=tmp_path)), PipelineConfig(), {}
     ).annotate_site
     for s in sites:
         assert run(s) == module.annotate_site(s), s.tis_id
@@ -90,7 +90,7 @@ def test_structure_from_layers_matches_the_module(tmp_path: Path, synthetic_gene
                 np.save(base / "pae.npy", rng.random((L, L)).astype(np.float16))
     module = StructureModule(PipelineConfig(), cache_dir=tmp_path)
     run = compare_structure(
-        LayerStore(tmp_path / "layers", **gpu_sources(fold_dir=tmp_path)), PipelineConfig()
+        LayerStore(tmp_path / "layers", **gpu_sources(fold_dir=tmp_path)), PipelineConfig(), {}
     ).annotate_site
     for s in sites:
         assert same(run(s), module.annotate_site(s)), s.tis_id

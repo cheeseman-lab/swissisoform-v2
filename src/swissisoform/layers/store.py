@@ -72,9 +72,15 @@ class LayerStore:
         track_sources: dict[tuple[str, str], TrackSource] | None = None,
         pair_sources: dict[tuple[str, str], PairSource] | None = None,
         scalar_sources: dict[tuple[str, str], ScalarSource] | None = None,
+        extra_roots: Iterable[Path] = (),
     ) -> None:
-        """Open the store at *root*; *_sources* read existing data in place."""
+        """Open the store at *root*; *_sources* read existing data in place.
+
+        *extra_roots* are other units' stores (e.g. each step's output dir), read
+        alongside *root*; writes go to *root* only.
+        """
         self.root = Path(root)
+        self.roots = [self.root, *map(Path, extra_roots)]
         self.track_sources = dict(track_sources or {})
         self.pair_sources = dict(pair_sources or {})
         self.scalar_sources = dict(scalar_sources or {})
@@ -161,8 +167,12 @@ class LayerStore:
 
     def rows(self, module: str, layer: str, keys: Iterable[str] | None = None) -> pd.DataFrame:
         """All rows of a table layer, optionally only for ``keys``; empty when none were written."""
-        d = self.root / module / layer
-        files = sorted(d.glob("*.parquet")) if d.is_dir() else []
+        files = sorted(
+            f
+            for r in self.roots
+            if (r / module / layer).is_dir()
+            for f in (r / module / layer).glob("*.parquet")
+        )
         if not files:
             return pd.DataFrame(columns=["key"])
         flt = ds.field("key").isin(list(keys)) if keys is not None else None

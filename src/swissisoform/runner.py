@@ -341,6 +341,25 @@ def _gene_locus(gene) -> tuple[str, int, int] | None:
     return chrom, min(a for a, _ in intervals), max(b for _, b in intervals)
 
 
+def fetch_clinical(clinical_mod: ClinicalModule, genes: list) -> None:
+    """Fill *clinical_mod*'s per-gene cache with each gene's validated variants."""
+    for gene in genes:
+        try:
+            variants = clinical_mod.fetch_variants(
+                gene.gene_name,
+                transcript_id=gene.canonical_transcript_id,
+                gene_locus=_gene_locus(gene),
+            )
+            clinical_mod._variant_cache[gene.gene_name] = variants
+        except Exception as e:  # pragma: no cover
+            logger.warning("Clinical fetch failed for %s: %s", gene.gene_name, e)
+
+
+def variant_validator(ref) -> ConsequenceValidator:
+    """The consequence validator the variant modules share."""
+    return ConsequenceValidator(cds_df=ref.cds_df, genome_fasta=str(GENOME))
+
+
 def build_pipeline(cfg, preds, ref, genes, skip: set[str]) -> AnnotationPipeline:
     """Build the annotation pipeline, omitting modules in `skip`.
 
@@ -349,7 +368,7 @@ def build_pipeline(cfg, preds, ref, genes, skip: set[str]) -> AnnotationPipeline
     """
     validator = None
     if not {"clinical", "variant_intersection"} <= skip:
-        validator = ConsequenceValidator(cds_df=ref.cds_df, genome_fasta=str(GENOME))
+        validator = variant_validator(ref)
 
     protein_mods = []
     if "biophysics" not in skip:
@@ -360,16 +379,7 @@ def build_pipeline(cfg, preds, ref, genes, skip: set[str]) -> AnnotationPipeline
         protein_mods.append(MassSpecModule(cfg, validated_peptides=preds["pepquery"]))
     if "clinical" not in skip:
         clinical_mod = ClinicalModule(cfg, validator=validator)
-        for gene in genes:
-            try:
-                variants = clinical_mod.fetch_variants(
-                    gene.gene_name,
-                    transcript_id=gene.canonical_transcript_id,
-                    gene_locus=_gene_locus(gene),
-                )
-                clinical_mod._variant_cache[gene.gene_name] = variants
-            except Exception as e:  # pragma: no cover
-                logger.warning("Clinical fetch failed for %s: %s", gene.gene_name, e)
+        fetch_clinical(clinical_mod, genes)
         protein_mods.append(clinical_mod)
     if "localization" not in skip:
         protein_mods.append(LocalizationModule(cfg, predictions=preds["deeploc"]))

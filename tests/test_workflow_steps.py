@@ -51,7 +51,8 @@ def test_every_module_runs_in_exactly_one_step() -> None:
 
 
 def test_skipped_modules_drop_out_of_their_step() -> None:
-    assert active_modules("variants", {"varianteffect"}) == ["clinical", "variant_intersection"]
+    assert active_modules("variants", set()) == ["clinical"]
+    assert active_modules("variants", {"clinical"}) == []
     with pytest.raises(ValueError, match="unknown step"):
         active_modules("nope", set())
 
