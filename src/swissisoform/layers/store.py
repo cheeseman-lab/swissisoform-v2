@@ -1,0 +1,224 @@
+"""Where layers live on disk, behind readers that return the §3.2 types.
+
+Layout under a store root (``<catalog>/layers/`` or a step's output dir)::
+
+    <module>/<layer>/<part>.parquet   Feature / Variant / Scalar rows, ``key`` + shape columns
+    <module>/_status/<part>.parquet   key, layer, status: one row per key a unit evaluated
+    <module>/<layer>/<key>.npz        dense Track (``values`` (L, n), ``names``)
+    <module>/<layer>/<key>.npy        Pair (L, L)
+
+A *part* is the unit that wrote it (a protein chunk, a shard), so units running in
+parallel never write one file. Status sits in its own table rather than on each
+row, because a key with nothing found (``no_data``) has no rows to carry it; a key
+absent from the status table reads as ``not_run``. ``attrs`` is stored as JSON
+text so heterogeneous per-feature details keep one Parquet schema.
+
+Every write goes through ``io.atomic.atomic_write``.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Iterable
+from functools import cache
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pyarrow as pa
+import pyarrow.dataset as ds
+import pyarrow.parquet as pq
+
+from swissisoform.io.atomic import atomic_write
+from swissisoform.layers.shapes import (
+    FEATURE_COLUMNS,
+    NOT_RUN,
+    OK,
+    VARIANT_COLUMNS,
+    FeatureData,
+    Interval,
+    PairData,
+    ScalarData,
+    TrackData,
+    VariantData,
+)
+
+STATUS_DIR = "_status"
+
+# (module, layer) -> reader(key) -> (values (L, n), track names) | None. For data
+# that already lives elsewhere (the GPU caches), read in place rather than copied.
+TrackSource = Callable[[str], "tuple[np.ndarray, list[str]] | None"]
+PairSource = Callable[[str], "np.ndarray | None"]
+
+
+def _json(v) -> str | None:
+    if v is None or (isinstance(v, float) and np.isnan(v)):
+        return None
+    return json.dumps(v, sort_keys=True, default=str)
+
+
+def _unjson(v):
+    return json.loads(v) if isinstance(v, str) else {}
+
+
+class LayerStore:
+    """Read and write the layers under one root."""
+
+    def __init__(
+        self,
+        root: Path,
+        *,
+        track_sources: dict[tuple[str, str], TrackSource] | None = None,
+        pair_sources: dict[tuple[str, str], PairSource] | None = None,
+    ) -> None:
+        """Open the store at *root*; *_sources* read existing data in place."""
+        self.root = Path(root)
+        self.track_sources = dict(track_sources or {})
+        self.pair_sources = dict(pair_sources or {})
+
+    # ── writing ─────────────────────────────────────────────────────────────
+
+    def _parquet(self, path: Path, df: pd.DataFrame) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        table = pa.Table.from_pandas(df.sort_values("key", kind="stable"), preserve_index=False)
+        atomic_write(path, lambda tmp: pq.write_table(table, tmp))
+
+    def write_rows(self, module: str, layer: str, part: str, rows: pd.DataFrame) -> None:
+        """Feature / Variant / Scalar rows for one unit; ``rows`` has a ``key`` column."""
+        if "key" not in rows.columns:
+            raise ValueError("layer rows need a 'key' column")
+        rows = rows.copy()
+        if "attrs" in rows.columns:
+            rows["attrs"] = rows["attrs"].map(_json)
+        self._parquet(self.root / module / layer / f"{part}.parquet", rows)
+
+    def write_status(self, module: str, part: str, status: Iterable[tuple[str, str, str]]) -> None:
+        """``(key, layer, status)`` for every key this unit evaluated."""
+        df = pd.DataFrame(list(status), columns=["key", "layer", "status"])
+        self._parquet(self.root / module / STATUS_DIR / f"{part}.parquet", df)
+        self._statuses.cache_clear()
+
+    def write_track(
+        self, module: str, layer: str, key: str, values: np.ndarray, names: list[str]
+    ) -> None:
+        """A dense track for one key: ``values`` (L, n) with *names*."""
+        path = self.root / module / layer / f"{key}.npz"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        values = np.asarray(values)
+        if values.ndim == 1:
+            values = values[:, None]
+        atomic_write(
+            path, lambda tmp: np.savez_compressed(tmp, values=values, names=np.array(names))
+        )
+
+    def write_pair(self, module: str, layer: str, key: str, values: np.ndarray) -> None:
+        """A residue x residue matrix for one key."""
+        path = self.root / module / layer / f"{key}.npy"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(path, lambda tmp: np.save(tmp, np.asarray(values)))
+
+    # ── reading ─────────────────────────────────────────────────────────────
+
+    def rows(self, module: str, layer: str, keys: Iterable[str] | None = None) -> pd.DataFrame:
+        """All rows of a table layer, optionally only for ``keys``; empty when none were written."""
+        d = self.root / module / layer
+        files = sorted(d.glob("*.parquet")) if d.is_dir() else []
+        if not files:
+            return pd.DataFrame(columns=["key"])
+        dataset = ds.dataset([str(f) for f in files], format="parquet")
+        flt = ds.field("key").isin(list(keys)) if keys is not None else None
+        df = dataset.to_table(filter=flt).to_pandas()
+        if "attrs" in df.columns:
+            df["attrs"] = df["attrs"].map(_unjson)
+        return df.sort_values("key", kind="stable").reset_index(drop=True)
+
+    @cache  # noqa: B019 -- one store per run; status tables are small
+    def _statuses(self, module: str) -> dict[tuple[str, str], str]:
+        df = self.rows(module, STATUS_DIR)
+        return {
+            (k, la): s
+            for k, la, s in zip(df.get("key", []), df.get("layer", []), df.get("status", []))
+        }
+
+    def status(self, module: str, layer: str, key: str) -> str:
+        """``ok`` / ``no_data`` / ... as written, ``not_run`` when the key was never evaluated."""
+        return self._statuses(module).get((key, layer), NOT_RUN)
+
+    def features(
+        self, module: str, layer: str, key: str, interval: Interval | None = None
+    ) -> FeatureData:
+        """One key's features, within *interval* when given."""
+        df = self.rows(module, layer, [key]).drop(columns="key")
+        df = df.reindex(
+            columns=[*FEATURE_COLUMNS, *[c for c in df.columns if c not in FEATURE_COLUMNS]]
+        )
+        if interval is None:
+            end = int(df["end"].max()) if not df.empty else 0
+            interval = Interval("protein", key, 0, end)
+        else:
+            df = df[(df["start"] < interval.end) & (df["end"] > interval.start)].reset_index(
+                drop=True
+            )
+        return FeatureData(df, module, self.status(module, layer, key), interval)
+
+    def variants(self, module: str, layer: str, interval: Interval) -> VariantData:
+        """Variants of a genome-keyed layer (``key`` = chromosome) inside ``interval``."""
+        df = self.rows(module, layer, [interval.key]).drop(columns="key")
+        df = df.reindex(
+            columns=[*VARIANT_COLUMNS, *[c for c in df.columns if c not in VARIANT_COLUMNS]]
+        )
+        status = self.status(module, layer, interval.key)
+        return VariantData(df, module, status, interval).slice(interval.start, interval.end)
+
+    def scalars(self, module: str, layer: str, key: str) -> ScalarData:
+        """One key's scalar row (empty when absent)."""
+        df = self.rows(module, layer, [key])
+        values = df.drop(columns="key").iloc[0] if not df.empty else pd.Series(dtype=object)
+        return ScalarData(values, module, self.status(module, layer, key), key)
+
+    def track(
+        self,
+        module: str,
+        layer: str,
+        key: str,
+        start: int | None = None,
+        end: int | None = None,
+        units: str | None = None,
+    ) -> TrackData | None:
+        """A protein-keyed dense track, sliced to ``[start, end)``; None when absent."""
+        loaded = self._load_track(module, layer, key)
+        if loaded is None:
+            return None
+        values, names = loaded
+        status = OK if (module, layer) in self.track_sources else self.status(module, layer, key)
+        tracks = pd.DataFrame({"name": names, "module": module, "units": units, "status": status})
+        td = TrackData(values, tracks, Interval("protein", key, 0, values.shape[0]))
+        if start is None and end is None:
+            return td
+        return td.slice(0 if start is None else start, values.shape[0] if end is None else end)
+
+    def _load_track(self, module: str, layer: str, key: str):
+        src = self.track_sources.get((module, layer))
+        if src is not None:
+            return src(key)
+        path = self.root / module / layer / f"{key}.npz"
+        if not path.exists():
+            return None
+        with np.load(path, allow_pickle=False) as z:
+            return z["values"], [str(n) for n in z["names"]]
+
+    def pair(self, module: str, layer: str, key: str) -> PairData | None:
+        """One key's pair matrix; None when absent."""
+        src = self.pair_sources.get((module, layer))
+        if src is not None:
+            values, status = src(key), OK
+        else:
+            path = self.root / module / layer / f"{key}.npy"
+            values = np.load(path) if path.exists() else None
+            status = self.status(module, layer, key)
+        if values is None:
+            return None
+        return PairData(values, layer, module, status, Interval("protein", key, 0, values.shape[0]))
+
+
+__all__ = ["STATUS_DIR", "LayerStore"]

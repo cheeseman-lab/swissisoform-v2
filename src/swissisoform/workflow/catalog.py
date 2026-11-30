@@ -14,7 +14,10 @@ Layout of ``<dir>/``:
 * ``protein_chunks/chunk_<i>.fa``: the proteins the protein modules annotate
   (gene canonicals and isoforms), headers ``>protein_hash``;
 * ``peptides.txt`` + ``peptide_chunks/chunk_<i>.txt``: the isoform-unique peptides
-  PepQuery searches.
+  PepQuery searches;
+* ``orfs.parquet``: one row per ORF (``ORF_COLUMNS``) with its protein, its
+  baseline's protein and their coordinates, the pairing compare reads;
+* ``proteins.parquet``: one row per ``protein_hash`` (sequence, length).
 
 A step re-assembles its shard from ``starts.parquet``: assembly is per gene and
 deterministic, so a shard's genes are the same objects the full run builds.
@@ -77,6 +80,90 @@ def annotated_proteins(genes: list) -> dict[str, str]:
     return out
 
 
+ORF_COLUMNS = (
+    "tis_id",
+    "gene_name",
+    "gene_id",
+    "transcript_id",
+    "chrom",
+    "strand",
+    "position",
+    "start_codon",
+    "orf_type",
+    "aa_len",
+    "protein_hash",  # the ORF's protein
+    "baseline_hash",  # its transcript's canonical (None without one)
+    "gene_canonical_hash",
+    "gene_canonical_transcript_id",
+    "orf_exons",
+    "canonical_orf_exons",
+    "diff_isoform_start",
+    "diff_isoform_end",
+    "diff_canonical_start",
+    "diff_canonical_end",
+    "diff_confidence",
+    "kozak_context",
+    "canonical_kozak_context",
+    "canonical_start_codon",
+)
+
+
+def _hash_or_none(seq: str) -> str | None:
+    return protein_hash(seq) if seq else None
+
+
+def orf_frame(genes: list) -> pd.DataFrame:
+    """``orfs.parquet``: one row per ORF, in assembly order."""
+    rows = []
+    for gene in genes:
+        for s in gene.tis_sites:
+            d = s.diff_region
+            rows.append(
+                {
+                    "tis_id": s.tis_id,
+                    "gene_name": gene.gene_name,
+                    "gene_id": gene.gene_id,
+                    "transcript_id": s.transcript_id,
+                    "chrom": s.chrom,
+                    "strand": s.strand,
+                    "position": s.position,
+                    "start_codon": s.start_codon,
+                    "orf_type": s.orf_type.value,
+                    "aa_len": s.aa_len,
+                    "protein_hash": _hash_or_none(s.isoform_protein),
+                    "baseline_hash": _hash_or_none(s.canonical_protein),
+                    "gene_canonical_hash": _hash_or_none(gene.canonical_protein),
+                    "gene_canonical_transcript_id": gene.canonical_transcript_id,
+                    "orf_exons": [list(e) for e in s.orf_exons],
+                    "canonical_orf_exons": [list(e) for e in s.canonical_orf_exons],
+                    "diff_isoform_start": d.isoform_start if d else None,
+                    "diff_isoform_end": d.isoform_end if d else None,
+                    "diff_canonical_start": d.canonical_start if d else None,
+                    "diff_canonical_end": d.canonical_end if d else None,
+                    "diff_confidence": d.confidence if d else None,
+                    "kozak_context": s.kozak_context,
+                    "canonical_kozak_context": s.canonical_kozak_context,
+                    "canonical_start_codon": s.canonical_start_codon,
+                }
+            )
+    return pd.DataFrame(rows, columns=list(ORF_COLUMNS))
+
+
+def protein_frame(genes: list) -> pd.DataFrame:
+    """``proteins.parquet``: every gene canonical, site canonical and isoform, by hash."""
+    seqs: dict[str, str] = {}
+    for gene in genes:
+        for seq in [gene.canonical_protein] + [
+            p for s in gene.tis_sites for p in (s.canonical_protein, s.isoform_protein)
+        ]:
+            if seq:
+                seqs.setdefault(protein_hash(seq), seq.rstrip("*").upper())
+    return pd.DataFrame(
+        [{"protein_hash": h, "sequence": q, "length": len(q)} for h, q in sorted(seqs.items())],
+        columns=["protein_hash", "sequence", "length"],
+    )
+
+
 def write_catalog(
     out: Path,
     prepared: Any,
@@ -104,6 +191,12 @@ def write_catalog(
     shards = _chunks(gene_order, shard_size)
     for k, names in enumerate(shards):
         _write_text(out / "shards" / f"shard_{k}.txt", "".join(f"{n}\n" for n in names))
+
+    for name, frame in (
+        ("orfs.parquet", orf_frame(genes)),
+        ("proteins.parquet", protein_frame(genes)),
+    ):
+        write_table_atomic(pa.Table.from_pandas(frame, preserve_index=False), out / name)
 
     n_gpu = write_proteins_fasta(prepared.all_proteins, out / "proteins.fa")
     proteins = annotated_proteins(genes)
@@ -150,8 +243,13 @@ def write_catalog(
     )
     logger.info(
         "catalog %s: %d genes in %d shards, %d proteins in %d chunks, %d peptides in %d chunks",
-        out, len(genes), len(shards), len(proteins), len(protein_chunks),
-        len(peptides), len(peptide_chunks),
+        out,
+        len(genes),
+        len(shards),
+        len(proteins),
+        len(protein_chunks),
+        len(peptides),
+        len(peptide_chunks),
     )
     return out
 
@@ -225,10 +323,21 @@ class Catalog:
         """The run's ``PipelineConfig``."""
         return build_config(min_cell_lines=self.meta["min_cell_lines"])
 
+    def orfs(self) -> pd.DataFrame:
+        """``orfs.parquet``: one row per ORF."""
+        return pd.read_parquet(self.root / "orfs.parquet")
+
+    def proteins(self) -> pd.DataFrame:
+        """``proteins.parquet``: one row per protein_hash."""
+        return pd.read_parquet(self.root / "proteins.parquet")
+
 
 __all__ = [
     "CATALOG_JSON",
     "Catalog",
+    "ORF_COLUMNS",
     "annotated_proteins",
+    "orf_frame",
+    "protein_frame",
     "write_catalog",
 ]
