@@ -189,7 +189,38 @@ def _plain(v):
     return v.item() if hasattr(v, "item") else v
 
 
-ADAPTERS = {a.MODULE: a for a in (Motifs, Domains, Localization)}
+class Scalars:
+    """A module whose whole output is one flat dict of scalars per protein.
+
+    Stored as one Scalar row; the columns keep the dict's key order, and a null
+    reads back as None (the modules return None, never NaN, for a missing value;
+    the real-data check holds them to that).
+    """
+
+    def __init__(self, module: str, has_value: str) -> None:
+        """*has_value*: the field whose presence means the predictor scored the protein."""
+        self.MODULE = module
+        self._has_value = has_value
+
+    def to_layers(self, key: str, result: dict) -> tuple[dict[str, pd.DataFrame], str]:
+        """Layer rows and the key's status from today's result."""
+        status = OK if result.get(self._has_value) is not None else NO_DATA
+        return {"scalars": pd.DataFrame([{"key": key, **result}])}, status
+
+    def from_layers(self, store: LayerStore, key: str, seq: str) -> dict[str, Any]:
+        """Today's result, read back from the layers."""
+        s = store.scalars(self.MODULE, "scalars", key)
+        return {f: _plain(v) for f, v in s.values.items()}
+
+
+Biophysics = Scalars("biophysics", "length")
+SignalP = Scalars("signalp", "signalp_prediction")
+TargetP = Scalars("targetp", "targetp_prediction")
+
+ADAPTERS = {a.MODULE: a for a in (Motifs, Domains, Localization, Biophysics, SignalP, TargetP)}
+
+#: Pipeline module name -> layer module name, where they differ.
+LAYER_NAME = {"interproscan": "domains"}
 
 
 def write_module_layers(
@@ -205,8 +236,24 @@ def write_module_layers(
             tables.setdefault(name, []).append(df)
             status.append((key, name, st))
     for name, dfs in tables.items():
-        store.write_rows(module, name, part, pd.concat(dfs, ignore_index=True))
+        # Object columns from plain records: pandas would widen an int column to
+        # float where another protein's value is None; pyarrow keeps it int.
+        records = [r for df in dfs for r in df.to_dict("records")]
+        store.write_rows(
+            module, name, part, pd.DataFrame(records, columns=dfs[0].columns, dtype=object)
+        )
     store.write_status(module, part, status)
 
 
-__all__ = ["ADAPTERS", "Domains", "Localization", "Motifs", "write_module_layers"]
+__all__ = [
+    "ADAPTERS",
+    "LAYER_NAME",
+    "Biophysics",
+    "Domains",
+    "Localization",
+    "Motifs",
+    "Scalars",
+    "SignalP",
+    "TargetP",
+    "write_module_layers",
+]

@@ -179,7 +179,9 @@ class LayerStore:
         # Parts are read one by one: a column that is all-null in one unit has the
         # null type there, which a single dataset over every part would refuse.
         tables = [ds.dataset(str(f), format="parquet").to_table(filter=flt) for f in files]
-        df = pa.concat_tables(tables, promote_options="permissive").to_pandas()
+        df = pa.concat_tables(tables, promote_options="permissive").to_pandas(
+            integer_object_nulls=True  # an int column with a null stays int, not float
+        )
         if "attrs" in df.columns:
             df["attrs"] = df["attrs"].map(_unjson)
         return df.sort_values("key", kind="stable").reset_index(drop=True)
@@ -231,7 +233,9 @@ class LayerStore:
                 return ScalarData(pd.Series(dtype=object), module, NOT_RUN, key)
             return ScalarData(pd.Series(got, dtype=object), module, OK, key)
         df = self.rows(module, layer, [key])
-        values = df.drop(columns="key").iloc[0] if not df.empty else pd.Series(dtype=object)
+        # Via a dict, not .iloc: a row of int and float columns would come back all float.
+        row = df.drop(columns="key").to_dict("records")[0] if not df.empty else {}
+        values = pd.Series(row, dtype=object)
         return ScalarData(values, module, self.status(module, layer, key), key)
 
     def track(

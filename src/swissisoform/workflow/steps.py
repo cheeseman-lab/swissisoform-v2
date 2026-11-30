@@ -179,8 +179,27 @@ def run_variants_step(catalog: Catalog, shard: int, out: Path) -> int:
     return sum(len(v) for v in module._variant_cache.values())
 
 
+def write_protein_layers(step: str, catalog: Catalog, chunk: int, out: Path) -> int:
+    """Run a protein step on one chunk and write each module's results as layers."""
+    from swissisoform.layers import LayerStore
+    from swissisoform.layers.protein import LAYER_NAME, write_module_layers
+
+    store = LayerStore(out)
+    Path(out).mkdir(parents=True, exist_ok=True)
+    by_module: dict[str, dict[str, dict]] = {}
+    for module, _side, key, value in run_protein_step(step, catalog, chunk):
+        by_module.setdefault(module, {})[key] = value
+    for module, results in by_module.items():
+        write_module_layers(LAYER_NAME.get(module, module), results, store, f"chunk_{chunk}")
+    return sum(len(r) for r in by_module.values())
+
+
 def run_step(step: str, catalog: Catalog, unit: int, out: Path) -> int:
     """Run one step over one unit (protein chunk or shard) and write its results."""
+    if step in PROTEIN_STEPS:
+        n = write_protein_layers(step, catalog, unit, out)
+        logger.info("step %s chunk %d: %d proteins -> %s", step, unit, n, out)
+        return n
     if step in LAYER_STEPS:
         n = run_variants_step(catalog, unit, out)
         logger.info("step %s unit %d: %d layer rows -> %s", step, unit, n, out)
@@ -213,14 +232,18 @@ class _Lookup:
             raise _Missing(f"no {self.MODULE_NAME} result for {side} {key}") from None
 
 
-class _ProteinLookup(_Lookup):
-    """Replays a protein module: by hash, or by gene and hash for gene-aware modules."""
+class _LayerProtein:
+    """A protein module read back from its layers (``layers.protein.ADAPTERS``)."""
 
-    def annotate(self, protein: str, gene_name: str = "") -> dict[str, Any]:
-        h = protein_hash(protein)
-        if (self.MODULE_NAME, "protein", h) in self._results:
-            return self._results[(self.MODULE_NAME, "protein", h)]
-        return self._get("protein", f"{gene_name}|{h}")
+    def __init__(self, name: str, store: Any) -> None:
+        from swissisoform.layers.protein import ADAPTERS, LAYER_NAME
+
+        self.MODULE_NAME = name
+        self._adapter = ADAPTERS[LAYER_NAME.get(name, name)]
+        self._store = store
+
+    def annotate(self, protein: str) -> dict[str, Any]:
+        return self._adapter.from_layers(self._store, protein_hash(protein), protein)
 
 
 class _SiteLookup(_Lookup):
@@ -309,7 +332,7 @@ def compare_shard(
                 MassSpecModule(cfg, validated_peptides=_massspec_peptides(genes, pepquery_json))
             )
         else:
-            protein_mods.append(_ProteinLookup(results, name))
+            protein_mods.append(_LayerProtein(name, store))
     site_mods = [
         LayerCompare(n, store, cfg, ctx) if n in COMPARE_SITE else _SiteLookup(results, n)
         for n in ALL_SITE_MODULES

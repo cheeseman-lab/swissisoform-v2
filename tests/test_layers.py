@@ -211,3 +211,18 @@ def test_motifs_round_trip_through_layers(tmp_path: Path) -> None:
     store = LayerStore(tmp_path)
     write_module_layers("motifs", {"h": today}, store, "chunk_0")
     assert Motifs.from_layers(store, "h", seq) == today
+
+
+def test_scalar_modules_round_trip_ints_floats_and_nones(tmp_path: Path) -> None:
+    from swissisoform.config import PipelineConfig
+    from swissisoform.layers.protein import Biophysics, write_module_layers
+    from swissisoform.modules.biophysics import BiophysicsModule
+
+    mod = BiophysicsModule(PipelineConfig())
+    today = {"long": mod.annotate("MKRSTLLVAAGRPQDEW"), "short": mod.annotate("MK")}
+    store = LayerStore(tmp_path)
+    write_module_layers("biophysics", today, store, "chunk_0")
+    for key, value in today.items():
+        back = Biophysics.from_layers(store, key, "")
+        assert back == value and list(back) == list(value)
+        assert all(type(back[k]) is type(value[k]) for k in value)
