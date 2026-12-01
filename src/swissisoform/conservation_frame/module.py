@@ -46,8 +46,8 @@ from swissisoform.models import TranslationInitiationSite
 logger = logging.getLogger(__name__)
 
 # The 14 per-region frame metrics (7 primate + 7 mammalian). Each is emitted
-# once for the differential (unique) region and once — as a ``{clade}_canonical_*``
-# twin — for the full canonical ORF, so C1/C2 read as canonical-vs-isoform.
+# once for the unique region and once — as a ``{clade}_shared_*`` twin — for the
+# shared region, its baseline at the same locus.
 _METRIC_FIELDS: tuple[str, ...] = (
     "primate_n_species_aligned",
     "primate_n_species_intact_frame",
@@ -66,10 +66,10 @@ _METRIC_FIELDS: tuple[str, ...] = (
 )
 
 
-def _canonical_key(field: str) -> str:
-    """``primate_frac_intact`` → ``primate_canonical_frac_intact`` (clade-prefixed)."""
+def _shared_key(field: str) -> str:
+    """``primate_frac_intact`` → ``primate_shared_frac_intact`` (clade-prefixed)."""
     clade, rest = field.split("_", 1)
-    return f"{clade}_canonical_{rest}"
+    return f"{clade}_shared_{rest}"
 
 
 def deepest_intact(results: list[Any], depth_map: dict[str, int]) -> tuple[str | None, int | None]:
@@ -119,7 +119,7 @@ def region_metrics(
 def empty_result(status: str) -> dict[str, Any]:
     """Every metric ``None``, with a reason code."""
     out: dict[str, Any] = {f: None for f in _METRIC_FIELDS}
-    out.update({_canonical_key(f): None for f in _METRIC_FIELDS})
+    out.update({_shared_key(f): None for f in _METRIC_FIELDS})
     out["summary"] = {"status": status}
     return out
 
@@ -127,28 +127,31 @@ def empty_result(status: str) -> dict[str, Any]:
 def ok_result(
     site: TranslationInitiationSite,
     unique_metrics: dict[str, Any],
-    canonical_metrics: dict[str, Any] | None,
+    shared_metrics: dict[str, Any] | None,
     hal_path: str,
     tree_loaded: bool,
 ) -> dict[str, Any]:
     """The module's dict for a site whose unique region aligned."""
-    from swissisoform.models import ORFType, region_split
+    from swissisoform.models import ORFType, is_separate_orf, region_split
 
-    unique, _ = region_split(site)
+    unique, shared = region_split(site)
     result: dict[str, Any] = dict(unique_metrics)
     for field in _METRIC_FIELDS:
-        result[_canonical_key(field)] = canonical_metrics.get(field) if canonical_metrics else None
-    canonical_status = (
-        "ok"
-        if canonical_metrics
-        else ("no_skeleton" if not site.canonical_orf_exons else "no_alignment")
-    )
+        result[_shared_key(field)] = shared_metrics.get(field) if shared_metrics else None
+    if shared_metrics:
+        shared_status = "ok"
+    elif shared:
+        shared_status = "no_alignment"
+    elif not site.canonical_orf_exons and not is_separate_orf(site):
+        shared_status = "no_skeleton"
+    else:
+        shared_status = "no_shared_region"  # a separate ORF shares no frame with the canonical
     result["summary"] = {
         "status": "ok",
         "unique_space": "canonical" if site.orf_type == ORFType.TRUNCATED else "isoform",
         "unique_region_nt": sum(e - s for s, e in unique),
-        "canonical_status": canonical_status,
-        "canonical_region_nt": sum(e - s for s, e in site.canonical_orf_exons),
+        "shared_status": shared_status,
+        "shared_region_nt": sum(e - s for s, e in shared),
         "hal_path": hal_path,
         "tree_loaded": tree_loaded,
     }
@@ -159,10 +162,11 @@ class ConservationFrameModule:
     """Path 1/2 SiteModule: primate + mammalian frame integrity per TIS.
 
     Consumes ``site.orf_exons`` and ``site.canonical_orf_exons`` produced by
-    the assembly Layer-2 walker. The *unique* genomic region (isoform minus
-    canonical) feeds primate/mammalian aggregates; the shared region is
-    reported as a baseline so Scope-A enrichment (``unique_frac_intact /
-    shared_frac_intact``) is derivable downstream.
+    the assembly Layer-2 walker. The *unique* genomic region feeds the
+    primate/mammalian aggregates; the *shared* region (``region_split``: the
+    canonical ORF for an extension, the whole truncated ORF for a truncation,
+    none for a separate ORF) is scored the same way into ``{clade}_shared_*``
+    as its baseline at the same locus.
 
     Attributes:
         MODULE_NAME: ``"conservation_frame"``.
@@ -173,7 +177,7 @@ class ConservationFrameModule:
     MODULE_NAME: str = "conservation_frame"
     OUTPUT_COLUMNS: list[str] = [
         *(f"conservation_{f}" for f in _METRIC_FIELDS),
-        *(f"conservation_{_canonical_key(f)}" for f in _METRIC_FIELDS),
+        *(f"conservation_{_shared_key(f)}" for f in _METRIC_FIELDS),
         "conservation_frame_summary",
     ]
     SCOPE: str = "C"
@@ -281,7 +285,7 @@ class ConservationFrameModule:
         # is ``canonical \ isoform`` (the lost intervals); a separate ORF's is its
         # whole ORF, including nucleotides it shares with canonical CDS in
         # another frame.
-        unique, _ = region_split(site)
+        unique, shared = region_split(site)
         if not unique:
             return self._empty_result(status="no_unique_region")
 
@@ -295,22 +299,15 @@ class ConservationFrameModule:
         if unique_metrics is None:
             return self._empty_result(status="no_alignment")
 
-        # Canonical-ORF baseline (flag H): score the full canonical ORF too, so
-        # C1/C2 can be read as canonical-vs-isoform. The canonical ORF is a known
-        # real coding ORF — a positive control for how frame-conserved a genuine
-        # ORF is at this locus. Emitted as ``{clade}_canonical_*`` twins.
-        canonical_metrics: dict[str, Any] | None = None
-        if site.canonical_orf_exons:
-            canonical_metrics = self._score_region(
-                site.chrom,
-                site.canonical_orf_exons,
-                site.strand,
-                log_key=(site.tis_id, "canonical"),
+        # Shared-region baseline: the coding sequence both forms keep, scored the
+        # same way, so the unique region reads against real coding sequence here.
+        shared_metrics: dict[str, Any] | None = None
+        if shared:
+            shared_metrics = self._score_region(
+                site.chrom, shared, site.strand, log_key=(site.tis_id, "shared")
             )
 
-        return ok_result(
-            site, unique_metrics, canonical_metrics, self.hal_path, bool(self._depth_map)
-        )
+        return ok_result(site, unique_metrics, shared_metrics, self.hal_path, bool(self._depth_map))
 
     @property
     def hal_path(self) -> str | None:

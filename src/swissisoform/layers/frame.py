@@ -133,7 +133,7 @@ class FrameLayer:
         return ok_result(
             site,
             unique,
-            self._metrics(site.tis_id, "canonical"),
+            self._metrics(site.tis_id, "shared"),
             self._hal_path,
             bool(self._depth_map),
         )
