@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import ANY
 
+import numpy as np
 import pyBigWig
 import pytest
 
@@ -260,6 +262,55 @@ class TestRegionMeans:
         assert out["summary"]["region_status"] == "ok"
         assert out["summary"]["unique_region_nt"] == 30
         assert out["summary"]["shared_region_nt"] == 30
+
+    def test_region_mean_is_exact_over_bases_with_values(self, tmp_path):
+        """Bases without a value are left out, not averaged in by interval width."""
+        phylop, phastcons = tmp_path / "p.bw", tmp_path / "c.bw"
+        for path in (phylop, phastcons):
+            bw = pyBigWig.open(str(path), "w")
+            bw.addHeader([("chr1", 2000)])
+            # [900, 910) = 1.0, [1000, 1030) = 3.0; nothing in [910, 930).
+            bw.addEntries(["chr1"], [900], ends=[910], values=[1.0])
+            bw.addEntries(["chr1"], [1000], ends=[1030], values=[3.0])
+            bw.close()
+        cfg = PipelineConfig(
+            conservation=ConservationConfig(phylop_bigwig=phylop, phastcons_bigwig=phastcons)
+        )
+        site = _tis("chr1", 1000, "+")
+        site.canonical_orf_exons = [(1000, 1030)]
+        site.orf_exons = [(900, 930), (1000, 1030)]
+        out = ConservationModule(cfg).annotate_site(site)
+        assert out["phylop_unique_region_mean"] == pytest.approx(1.0)
+
+    @pytest.mark.parametrize(("unique", "shared"), [(2.0, -0.5), (-1.0, 2.0), (-1.0, -2.0)])
+    def test_enrichment_is_none_with_a_negative_side(self, unique, shared):
+        site = _tis("chr1", 1000, "+")
+        site.canonical_orf_exons = [(1000, 1030)]
+        site.orf_exons = [(900, 930), (1000, 1030)]
+
+        def bases(track, chrom, intervals):
+            return np.concatenate(
+                [np.empty(0)]
+                + [np.full(b - a, unique if a < 1000 else shared) for a, b in intervals]
+            )
+
+        out = ConservationModule(PipelineConfig(), load_bases=bases).annotate_site(site)
+        assert out["phylop_unique_region_mean"] == pytest.approx(unique)
+        assert out["phylop_enrichment"] is None
+
+    def test_loaded_bases_match_the_bigwigs(self, config_with_bigwigs):
+        """A base loader (compare's per-base layer) gives the BigWig path's values."""
+        site = _tis("chr1", 1000, "+")
+        site.canonical_orf_exons = [(1000, 1030)]
+        site.orf_exons = [(900, 930), (1000, 1030)]
+        from_bw = ConservationModule(config_with_bigwigs)
+
+        def bases(track, chrom, intervals):
+            return from_bw._bigwig_bases(track, chrom, intervals)
+
+        loaded = ConservationModule(PipelineConfig(), load_bases=bases)
+        assert loaded.annotate_site(site) == from_bw.annotate_site(site) | {"summary": ANY}
+        assert loaded.annotate_canonical_site(site) == from_bw.annotate_canonical_site(site)
 
 
 # ---------------------------------------------------------------------------
