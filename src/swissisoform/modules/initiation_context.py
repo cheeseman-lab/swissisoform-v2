@@ -3,8 +3,7 @@
 Computes Kozak sequence context features for each TIS using the kozak_context
 field (a 13-nt string around the start codon).
 
-Implements the ``SiteModule`` protocol: per-site annotation logic lives in
-``annotate_site()`` and ``run()`` is a thin loop wrapper.
+Per-site annotation logic lives in ``annotate_site(site) -> dict``.
 """
 
 from __future__ import annotations
@@ -124,8 +123,7 @@ def kozak_features(context: str | None) -> dict[str, Any]:
 class InitiationContextModule:
     """Annotates each TIS with Kozak context features.
 
-    Implements the ``SiteModule`` protocol: ``annotate_site()`` computes
-    annotations for a single TIS, and ``run()`` loops over all sites.
+    ``annotate_site()`` computes annotations for a single TIS.
 
     Current outputs are derived entirely from ``site.kozak_context`` (a 13-nt
     string around the start codon).  Additional upstream-sequence features
@@ -185,14 +183,13 @@ class InitiationContextModule:
         )
 
     # ------------------------------------------------------------------
-    # Public API (SiteModule protocol)
+    # Public API: annotate_site(site) -> dict
     # ------------------------------------------------------------------
 
     def annotate_site(self, site: TranslationInitiationSite) -> dict[str, Any]:
         """Compute initiation-context annotations for a single TIS.
 
-        This is the core per-site logic required by the ``SiteModule`` protocol.
-        It returns the annotation dict but does **not** write to
+        This is the core per-site logic.  It returns the annotation dict but does **not** write to
         ``site.isoform_annotations``.
 
         Args:
@@ -214,20 +211,3 @@ class InitiationContextModule:
         if not site.canonical_kozak_context:
             return None
         return kozak_features(site.canonical_kozak_context)
-
-    def run(self, tis_sites: list[TranslationInitiationSite]) -> list[TranslationInitiationSite]:
-        """Annotate all TIS sites with Kozak context features.
-
-        Thin wrapper that calls ``annotate_site()`` for each site and stores
-        the result in ``site.isoform_annotations[MODULE_NAME]``.
-
-        Args:
-            tis_sites: Input sites to annotate.
-
-        Returns:
-            The same sites with ``isoform_annotations["initiation_context"]``
-            populated.
-        """
-        for site in tis_sites:
-            site.isoform_annotations[self.MODULE_NAME] = self.annotate_site(site)
-        return tis_sites

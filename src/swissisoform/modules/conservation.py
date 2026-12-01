@@ -66,8 +66,8 @@ BaseLoader = Callable[[str, str, list[tuple[int, int]]], "np.ndarray | None"]
 class ConservationModule:
     """Annotate TIS sites with PhyloP / PhastCons conservation scores.
 
-    Implements the ``SiteModule`` protocol.  Reads genomic coordinates from
-    the TIS and looks up PhyloP and PhastCons means over:
+    ``annotate_site(site)`` reads genomic coordinates from the TIS and looks up
+    PhyloP and PhastCons means over:
 
     - the start codon itself (3 nt window at the TIS)
     - the Kozak window (13 nt: ATG + 9 nt upstream + 1 nt downstream)
@@ -202,7 +202,7 @@ class ConservationModule:
         return max(start, 0), end
 
     # ------------------------------------------------------------------
-    # Public API (SiteModule protocol)
+    # Public API: annotate_site(site) -> dict
     # ------------------------------------------------------------------
 
     def annotate_site(self, site: TranslationInitiationSite) -> dict[str, Any]:
@@ -303,19 +303,6 @@ class ConservationModule:
             "phastcons_at_tis": self._mean("phastcons", site.chrom, codon),
             "phastcons_kozak_mean": self._mean("phastcons", site.chrom, kozak),
         }
-
-    def run(
-        self,
-        tis_sites: list[TranslationInitiationSite],
-    ) -> list[TranslationInitiationSite]:
-        """Annotate every TIS and write results to ``isoform_annotations``.
-
-        Backward-compatible wrapper matching the module contract: never drops
-        sites, always writes ``isoform_annotations[MODULE_NAME]``.
-        """
-        for site in tis_sites:
-            site.isoform_annotations[self.MODULE_NAME] = self.annotate_site(site)
-        return tis_sites
 
     def close(self) -> None:
         """Release BigWig handles.  Safe to call more than once."""

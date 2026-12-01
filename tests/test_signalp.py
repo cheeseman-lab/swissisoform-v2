@@ -30,21 +30,15 @@ class TestSignalPModule:
         assert ann["signalp_probability"] is None
         assert ann["signalp_cleavage_site"] is None
 
-    def test_run_no_sites_lost(self, synthetic_tis, config):
+    def test_annotate_isoforms_keys(self, synthetic_tis, config):
         module = SignalPModule(config)
-        result = module.run(synthetic_tis)
-        assert len(result) == len(synthetic_tis)
-
-    def test_run_populates_annotations(self, synthetic_tis, config):
-        module = SignalPModule(config)
-        result = module.run(synthetic_tis)
         expected = {
             "signalp_prediction",
             "signalp_probability",
             "signalp_cleavage_site",
         }
-        for site in result:
-            assert set(site.isoform_annotations["signalp"].keys()) == expected
+        for site in synthetic_tis:
+            assert set(module.annotate(site.isoform_protein).keys()) == expected
 
     def test_stop_codon_strip_stable_hash(self, config):
         module = SignalPModule(

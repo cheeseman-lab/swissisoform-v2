@@ -255,7 +255,7 @@ class ConservationFrameModule:
             return {}
 
     # ------------------------------------------------------------------
-    # Public API (SiteModule protocol)
+    # Public API: annotate_site(site) -> dict
     # ------------------------------------------------------------------
 
     def annotate_site(self, site: TranslationInitiationSite) -> dict[str, Any]:
@@ -348,15 +348,6 @@ class ConservationFrameModule:
             # Kept for the conservationframe layers (species table, events).
             self.species_log[log_key] = (primate_results, mammalian_results)
         return region_metrics(primate_results, mammalian_results, self._depth_map)
-
-    def run(
-        self,
-        tis_sites: list[TranslationInitiationSite],
-    ) -> list[TranslationInitiationSite]:
-        """Annotate every TIS and attach to ``isoform_annotations``."""
-        for site in tis_sites:
-            site.isoform_annotations[self.MODULE_NAME] = self.annotate_site(site)
-        return tis_sites
 
     # ------------------------------------------------------------------
     # Internals

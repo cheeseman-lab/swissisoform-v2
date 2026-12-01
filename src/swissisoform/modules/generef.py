@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 from swissisoform.config import PipelineConfig
-from swissisoform.models import Gene, TranslationInitiationSite
+from swissisoform.models import Gene
 
 # Annotation keys produced by this module (without the MODULE_NAME prefix).
 # Scoped to the fields we can reliably populate: function / subcellular_location
@@ -51,7 +51,7 @@ class GeneRefModule:
         """Initialize with pipeline configuration and optional gene annotations.
 
         Args:
-            config: Pipeline configuration (unused, kept for protocol compliance).
+            config: Pipeline configuration (unused, kept for a uniform constructor).
             gene_annotations: Mapping of gene_name to a dict whose keys match
                 ``_ANNOTATION_KEYS``. Missing keys default to ``None``.
         """
@@ -83,26 +83,3 @@ class GeneRefModule:
             Same shape as ``annotate_by_gene``.
         """
         return self.annotate_by_gene(gene.gene_name)
-
-    def run(self, tis_sites: list[TranslationInitiationSite]) -> list[TranslationInitiationSite]:
-        """Annotate each TIS site with gene-level reference data.
-
-        Backward-compatible wrapper: for standalone use (outside the pipeline
-        wiring), writes gene-level reference data to each TIS's
-        ``isoform_annotations["generef"]``.  Inside the pipeline wiring, this
-        should NOT be used — register the module as ``gene_modules=[...]``
-        so results land in ``gene.gene_annotations``.
-
-        For each site, writes to ``site.isoform_annotations["generef"]`` with keys
-        matching ``_ANNOTATION_KEYS``. Values come from ``gene_annotations``
-        if the gene is present; otherwise all values are ``None``.
-
-        Args:
-            tis_sites: Input TIS sites.
-
-        Returns:
-            The same sites with ``isoform_annotations["generef"]`` populated.
-        """
-        for site in tis_sites:
-            site.isoform_annotations[self.MODULE_NAME] = self.annotate_by_gene(site.gene_name)
-        return tis_sites

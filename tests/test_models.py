@@ -1,4 +1,4 @@
-"""Tests for domain model, config, and module protocol."""
+"""Tests for domain model and config."""
 
 from __future__ import annotations
 
@@ -21,7 +21,6 @@ from swissisoform.models import (
     VariantAnnotation,
     orf_type_from_ribotish,
 )
-from swissisoform.modules.base import validate_module_output
 
 # --- ORFType enum ---
 
@@ -203,65 +202,6 @@ class TestVariantAnnotation:
         assert va.source == "gnomAD"
         assert va.protein_pos == 50
         assert va.metadata == {}
-
-
-# --- validate_module_output ---
-
-
-def _make_site(tis_id: str = "site1") -> TranslationInitiationSite:
-    return TranslationInitiationSite(
-        tis_id=tis_id,
-        gene_name="G",
-        transcript_id="T",
-        chrom="chr1",
-        position=1,
-        strand="+",
-        start_codon="ATG",
-        orf_type=ORFType.ANNOTATED,
-    )
-
-
-class TestValidateModuleOutput:
-    def test_valid_output(self):
-        site = _make_site()
-        site.isoform_annotations["biophysics"] = {"molecular_weight": 50.0, "pi": 6.5}
-        validate_module_output(
-            input_sites=[_make_site()],
-            output_sites=[site],
-            module_name="biophysics",
-            output_columns=["biophysics_molecular_weight", "biophysics_pi"],
-        )
-
-    def test_dropped_sites_error(self):
-        with pytest.raises(ValueError, match="dropped"):
-            validate_module_output(
-                input_sites=[_make_site(), _make_site("site2")],
-                output_sites=[_make_site()],
-                module_name="biophysics",
-                output_columns=["biophysics_mw"],
-            )
-
-    def test_missing_annotation_key(self):
-        site = _make_site()
-        # No annotations set for this module
-        with pytest.raises(ValueError, match="missing annotations"):
-            validate_module_output(
-                input_sites=[_make_site()],
-                output_sites=[site],
-                module_name="biophysics",
-                output_columns=["biophysics_mw"],
-            )
-
-    def test_missing_column(self):
-        site = _make_site()
-        site.isoform_annotations["biophysics"] = {"molecular_weight": 50.0}
-        with pytest.raises(ValueError, match="missing.*column"):
-            validate_module_output(
-                input_sites=[_make_site()],
-                output_sites=[site],
-                module_name="biophysics",
-                output_columns=["biophysics_molecular_weight", "biophysics_pi"],
-            )
 
 
 # --- Config defaults ---

@@ -45,20 +45,13 @@ class TestLocalizationModule:
         assert ann["deeploc_signals"] is None
         assert ann["deeploc_membrane"] is None
 
-    def test_run_no_sites_lost(self, synthetic_tis, config):
-        """Output length must equal input length."""
-        module = LocalizationModule(config)
-        result = module.run(synthetic_tis)
-        assert len(result) == len(synthetic_tis)
-
-    def test_run_populates_annotations(self, synthetic_tis, config):
-        """Each site has isoform_annotations['localization'] with all keys."""
+    def test_annotate_returns_all_keys(self, synthetic_tis, config):
+        """annotate() returns every output key for each isoform protein."""
         from swissisoform.evidence.l1_localization.localization import (
             _DEEPLOC_COMPARTMENTS,
         )
 
         module = LocalizationModule(config)
-        result = module.run(synthetic_tis)
         expected_keys = {
             "deeploc_prediction",
             "deeploc_signals",
@@ -66,8 +59,8 @@ class TestLocalizationModule:
             "deeploc_top_prob",
             *_DEEPLOC_COMPARTMENTS.values(),
         }
-        for site in result:
-            ann = site.isoform_annotations["localization"]
+        for site in synthetic_tis:
+            ann = module.annotate(site.isoform_protein)
             assert set(ann.keys()) == expected_keys
 
     def test_compartment_probs_threaded(self, synthetic_tis, config):
@@ -84,15 +77,14 @@ class TestLocalizationModule:
             }
         }
         module = LocalizationModule(config, predictions=predictions)
-        module.run(synthetic_tis)
-        ann = synthetic_tis[0].isoform_annotations["localization"]
+        ann = module.annotate_by_key(tis_id)
         assert ann["deeploc_top_prob"] == 0.91
         assert ann["deeploc_prob_nucleus"] == 0.91
         assert ann["deeploc_prob_cytoplasm"] == 0.06
         # A compartment not provided stays None, never KeyErrors.
         assert ann["deeploc_prob_peroxisome"] is None
 
-    def test_run_matches_by_tis_id(self, synthetic_tis, config):
+    def test_annotate_by_key_tis_id(self, synthetic_tis, config):
         """Provide prediction for one tis_id, verify it's found."""
         tis_id = synthetic_tis[0].tis_id
         predictions = {
@@ -103,14 +95,13 @@ class TestLocalizationModule:
             },
         }
         module = LocalizationModule(config, predictions=predictions)
-        result = module.run(synthetic_tis)
-        ann = result[0].isoform_annotations["localization"]
+        ann = module.annotate_by_key(tis_id)
         assert ann["deeploc_prediction"] == "Cytoplasm"
         assert ann["deeploc_signals"] == "Signal peptide"
         assert ann["deeploc_membrane"] == "Soluble"
 
-    def test_run_unmatched_gets_none(self, synthetic_tis, config):
-        """tis_id not in predictions gets None values."""
+    def test_unmatched_protein_gets_none(self, synthetic_tis, config):
+        """A protein with no prediction gets None values."""
         tis_id = synthetic_tis[0].tis_id
         predictions = {
             tis_id: {
@@ -120,9 +111,8 @@ class TestLocalizationModule:
             },
         }
         module = LocalizationModule(config, predictions=predictions)
-        result = module.run(synthetic_tis)
         # Second site has no predictions
-        ann = result[1].isoform_annotations["localization"]
+        ann = module.annotate(synthetic_tis[1].isoform_protein)
         assert ann["deeploc_prediction"] is None
         assert ann["deeploc_signals"] is None
 

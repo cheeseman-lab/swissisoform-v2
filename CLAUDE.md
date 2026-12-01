@@ -58,6 +58,21 @@ All Ribo-TISH filtering (counts, significance, dedup, canonical imputation, star
 
 GPU precomputes run out-of-band and are read as static inputs: `run_plm_embed.sbatch` (ESM-C embed, then the SAE encode in the same job; skip the SAE with `--skip-modules sae`) and `run_fold.sbatch` (structures).
 
+### Workflow and layers
+
+`workflow/main.nf` (Nextflow, driven by `sbatch scripts/slurm/run_workflow.sbatch <campaign> --select 'preset cheeseman_test'`) runs one Slurm process per module:
+
+```
+CATALOG (start list → genes, ORFs, proteins, peptides, generef; protein chunks + gene shards)
+  ├─ per protein chunk: BIOPHYSICS MOTIFS LOCALIZATION SIGNALP TARGETP DOMAINS
+  ├─ GPU: ESMC → SAE, FOLD → SSE
+  ├─ MASSSPEC_SEARCH (dataset × peptide chunk) → PEPQUERY_COLLECT
+  ├─ per gene shard: VARIANTS (+ AlphaMissense) INITIATION CONSERVATION CONSERVATIONFRAME
+  └─ COMPARE (per shard, reads only layers) → MERGE (workflow/merge.py) → all_paired.parquet
+```
+
+Each module writes only its own **layer** (`src/swissisoform/layers/`): `FeatureData` / `TrackData` / `VariantData` / `ScalarData` / `PairData` rows keyed by `protein_hash`, genome position or site, through `LayerStore`, with a status per key (`ok` / `no_data` / `not_run`). COMPARE rebuilds every module's dict from the layers (`compare/layered.py`, `workflow/steps.py:compare_shard`), so no module reads another module's output. `scripts/run.py` still runs the same modules in one process for small runs. Work files live in `data/nextflow/<campaign>/`, outputs in `data/output/<campaign>/`.
+
 ### External start sites and offline export
 
 - **`scripts/run_external_starts.py`** runs the pipeline on start codons from outside our Ribo-TISH calls (a MAF-like position table, e.g. a screen's design library). `io/external_tis.py` derives each start's `GenomePos` / `Start` / `AASeq` on its GENCODE transcript (override → same ENST at the GTF's version → the gene's MANE when retired; kept only if the codon is exonic and matches), imputes the canonicals, and the rows enter `runner.run` as `restricted_df`. The start list is never read. The rows carry no read evidence, so expression criteria are None. Writes `external_tis_rows.csv` + `external_tis_placements.csv` into the run dir; `export_structures.py --run <run>` re-assembles from the former.
@@ -73,7 +88,7 @@ GPU precomputes run out-of-band and are read as static inputs: `run_plm_embed.sb
 Rules the code alone won't teach. Build history lives in `git log`, not here.
 
 **Input (the start list)**
-- `io/starts.py` is the only bridge from ribotish. Nothing else reads `starts.parquet`; anything that needs the start list (exports, `split.py`, generef) calls `load_starts`. Read the release (`<run>/release/`), not `<run>/starts/<selection>/`: ribotish names the release as its downstream interface, and only it carries `release.json` with file md5s.
+- `io/starts.py` is the only bridge from ribotish. Nothing else reads `starts.parquet`; anything that needs the start list (exports, the workflow catalog, generef) calls `load_starts`. Read the release (`<run>/release/`), not `<run>/starts/<selection>/`: ribotish names the release as its downstream interface, and only it carries `release.json` with file md5s.
 - The release's GENCODE must match swissisoform's references (`references.GTF` etc., v50); `load_starts` refuses another release.
 - Initiation efficiency is ribotish's (`{line}_InitiationEfficiency`), never recomputed here, so the two repos cannot define it differently. None where ribotish has none (no gene RNA-seq reads).
 - `references.parquet` rows count as `present_{line}` (`{line}_Role = "reference"`), as imputed canonicals always did. Imputed rows carry no p-values, so they never count toward D1.
@@ -170,7 +185,7 @@ uv pip install -e ".[dev]"
 - **Input:** ribotish's release, `starts.parquet` + `references.parquet` (see "Input")
 - **Pipeline:** Read start list → Assemble → Annotate (canonical + isoform) → Compare → Serialize
 - **Domain objects** in `models.py`: `TranslationInitiationSite`, `Gene`, `DifferentialRegion`, `VariantAnnotation`
-- **Module protocols** in `modules/base.py`: `ProteinModule` (`annotate(protein) -> dict`) and `SiteModule` (`annotate_site(site) -> dict`)
+- **Modules** expose `annotate(protein) -> dict` (protein modules), `annotate_site(site) -> dict` (site modules) or `annotate_by_gene(name) -> dict` (generef); in the workflow each writes a layer (see "Workflow and layers")
 - **Wiring layer** in `pipeline.py`: `AnnotationPipeline` orchestrates ProteinModules on canonical (per-gene) + isoform (per-TIS), SiteModules per TIS, GeneModules per gene
 - **Comparison** in `compare/comparator.py`: `Comparator` computes scalar deltas, categorical changes, and the positional subset of hits in the differential region (`hits_in_diff_region`); `compare/paired.py` holds the static `PairedComparison` helpers
 - **Serialization** in `io/parquet.py`: round-trip TIS ↔ DataFrame ↔ Parquet
@@ -218,48 +233,25 @@ The only persisted artifacts allowed are:
 
 Everything else — PepQuery search, all annotation, scoring, comparison — runs fresh each run.
 
-**Carve-out: intra-campaign shard resume.** The genome-wide harness
-(`scripts/slurm/full_run/`) is the one sanctioned exception. Its annotate array
-skips a shard whose `all_paired.parquet` already exists, which *is* a CPU result
-cache — so the boundary is drawn explicitly:
+**Carve-out: `-resume` within one campaign.** Nextflow's `-resume` reuses a finished task whose inputs and script are unchanged, which *is* a CPU result cache, so the boundary is drawn explicitly:
 
-- **The exception is scoped to one campaign.** A campaign is the unit of
-  freshness, not a single job: `$SWISSISO_CAMPAIGN` namespaces the inputs
-  (`data/output/$CAMPAIGN/`) and every shard output
-  (`data/output/${CAMPAIGN}_shard_<k>/`). Within one campaign, resuming a
-  117-shard multi-day array is resume, not caching — the alternative is losing
-  days of completed work to one preempted task.
-- **A fresh campaign gets a fresh name.** Any code, config, or gene-set change
-  means a new `SWISSISO_CAMPAIGN` (it defaults to `full_catalog_<UTC date>`);
-  never resubmit an old campaign's array after changing what the pipeline
-  computes. The marker is keyed only to shard *contents*
-  (`shard_meta.json`'s `shard_list_sha1`, checked by `merge.py`) — **not** to
-  code version, config, or GPU-cache completeness, so nothing detects a
-  stale-code or evidence-holed shard for you.
-- **The marker means finished, not complete.** `runner.run` writes the per-gene
-  slices and the scoring sidecar first, then renames `all_paired.parquet` into
-  place atomically, and the array revalidates the trailing `PAR1` magic before
-  skipping — so the marker cannot survive a job killed mid-write. But it attests
-  that the *CPU annotation* finished, not that the *GPU precompute it read* was
-  complete: under the `afterany` chain a shard whose embed/fold chunk died still
-  annotates successfully, recording `status="no_cache"` for structure/PLM/SAE. It
-  is then legitimately "done" and will be skipped forever. Those holes surface as
-  `frac_no_cache_*` in `merge_report.tsv`, and clearing them means deleting the
-  marker by hand — see the REFILL block in `00_prepare.sbatch`'s header.
+- **The exception is scoped to one campaign.** `run_workflow.sbatch <campaign>` namespaces the work dir (`data/nextflow/<campaign>/`) and every output. Within one campaign, resuming after a failed or preempted task is resume, not caching.
+- **A fresh campaign gets a fresh name.** Task hashes cover a step's inputs and command line, not the Python code it runs, so any code, config or gene-set change means a new campaign name; never `-resume` an old campaign after changing what the pipeline computes. Launch long campaigns from a detached worktree that is not edited while they run. `--rerun <step>` reruns a step and everything after it within a campaign.
+- **Finished is not complete.** A step that read a missing GPU cache entry still finishes, recording `status="no_cache"` for structure / PLM / SAE; those holes surface as `frac_no_cache_*` in `merge_report.tsv`.
 
-**PepQuery implication:** the only contract-legal prep is **pre-downloading the spectra library** (reference data) — the `pepquery-spectra` setup target mirrors the public PepQueryDB S3 library locally so runs can search it via local `-ms` instead of re-pulling (and deleting) spectra from S3 every search. The search input is already scoped to the differential region: `collect_unique_peptides` submits only isoform-unique peptides (the isoform tryptic digest minus the canonical digest — a sequence set-difference, not a `diff_region` coordinate intersection), so canonical/shared peptides are never searched. There is no caching shortcut: on top of that scoping, a real PepQuery *speedup* still requires **sharding the search**, a fundamental pipeline architecture change (per-protein Snakemake DAG + a fresh, peptide-sharded PepQuery stage over the local library), tracked as its own project — not a quick win. *Local `-ms` wiring (done 2026-07-10):* `precompute_pepquery` now auto-detects the staged mirror (`data/reference/pepquery/spectra/<dataset>/`, via `_pepquery_local_library_dirs`) and searches each dataset from disk with one `-ms <folder>` invocation (PepQuery reads the mass-binned `*.mgf.gz` index directly — verified: no re-index, no S3), aggregating per-dataset outputs exactly like the `-b` layout; it falls back to `-b` (on-demand download) only when a dataset isn't mirrored. This removes the per-shard re-download across the 117-shard annotate array once `setup_databases.py pepquery-spectra` has run. *Known deviation still to address:* `precompute_pepquery`'s on-disk result cache (`data/cache/pepquery/*.json`) is a CPU result cache that violates this contract.
+**PepQuery implication:** the only contract-legal prep is **pre-downloading the spectra library** (reference data): the `pepquery-spectra` setup target mirrors the public PepQueryDB S3 library to `data/reference/pepquery/spectra/<dataset>/`, and `precompute_pepquery` / `MASSSPEC_SEARCH` search each mirrored dataset from disk with `-ms <folder>` (falling back to `-b` on-demand download only when a dataset isn't mirrored). The search input is scoped to the differential region: `collect_unique_peptides` submits only isoform-unique diagnostic peptides (the isoform's diagnostic digest minus its canonical's digest), so canonical and shared peptides are never searched. The workflow shards the search (`MASSSPEC_SEARCH` per dataset × peptide chunk); every search runs fresh.
 
 ## Module Contract
 
 All modules must:
 1. Define `MODULE_NAME`, `OUTPUT_COLUMNS`, `SCOPE` as class attributes
-2. Keep `run(tis_sites)` as a backward-compatible wrapper that writes to `site.isoform_annotations[MODULE_NAME]`
-3. Never drop sites (`len(output) == len(input)`)
+2. Read no other module's output: anything that compares canonical and isoform, or combines modules, belongs in compare
+3. Give every site a result (the pipeline never drops sites)
 4. Use `None` for values that can't be computed
 
 **ProteinModules** additionally:
 - Implement `annotate(protein: str) -> dict[str, Any]` as a pure function
-- The wiring layer calls this on canonical (→ `gene.canonical_annotations[MODULE_NAME]`) and each isoform (→ `tis.isoform_annotations[MODULE_NAME]`)
+- The wiring layer calls this on canonical (→ `gene.canonical_annotations[MODULE_NAME]`) and each isoform (→ `tis.isoform_annotations[MODULE_NAME]`). Mass spec is the exception that still takes the canonical, ORF type and differential region as arguments
 - Output format:
   - **Scalar**: plain values (float, str, bool)
   - **Positional**: `{"hits": [{name, pos, end, ...}, ...], "summary": {...}}`

@@ -299,7 +299,6 @@ def run_precompute(
             unique_peps,
             dataset=",".join(PEPQUERY_DATASETS),
             reference_db=_pepquery_reference_db(),
-            cache_dir=ROOT / "data" / "cache" / "pepquery",
             fix_mods=scoring.pepquery_fix_mods,
             var_mods=scoring.pepquery_var_mods,
             max_var=scoring.pepquery_max_var,

@@ -41,14 +41,8 @@ class TestTargetPModule:
         ):
             assert ann[key] is None
 
-    def test_run_no_sites_lost(self, synthetic_tis, config):
+    def test_annotate_isoforms_keys(self, synthetic_tis, config):
         module = TargetPModule(config)
-        result = module.run(synthetic_tis)
-        assert len(result) == len(synthetic_tis)
-
-    def test_run_populates_annotations(self, synthetic_tis, config):
-        module = TargetPModule(config)
-        result = module.run(synthetic_tis)
         expected = {
             "targetp_prediction",
             "targetp_probability",
@@ -57,5 +51,5 @@ class TestTargetPModule:
             "targetp_ctp_prob",
             "targetp_cleavage_site",
         }
-        for site in result:
-            assert set(site.isoform_annotations["targetp"].keys()) == expected
+        for site in synthetic_tis:
+            assert set(module.annotate(site.isoform_protein).keys()) == expected

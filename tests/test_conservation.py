@@ -341,29 +341,18 @@ class TestNotRun:
 
 
 # ---------------------------------------------------------------------------
-# run() preserves sites + wires through SiteModule surface
+# annotate_site() over the synthetic sites
 # ---------------------------------------------------------------------------
 
 
-class TestRunWrapper:
-    def test_run_preserves_all_sites(self, synthetic_tis, config):
-        mod = ConservationModule(config)
-        try:
-            out = mod.run(synthetic_tis)
-        finally:
-            mod.close()
-        assert len(out) == len(synthetic_tis)
-        for site in out:
-            assert "conservation" in site.isoform_annotations
-
-    def test_run_writes_expected_keys(self, synthetic_tis, config_with_bigwigs):
+class TestAnnotateSynthetic:
+    def test_annotate_site_expected_keys(self, synthetic_tis, config_with_bigwigs):
         mod = ConservationModule(config_with_bigwigs)
         try:
-            mod.run(synthetic_tis)
+            anns = [mod.annotate_site(site) for site in synthetic_tis]
         finally:
             mod.close()
-        for site in synthetic_tis:
-            ann = site.isoform_annotations["conservation"]
+        for ann in anns:
             for key in (
                 "phylop_at_tis",
                 "phylop_kozak_mean",

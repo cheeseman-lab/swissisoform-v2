@@ -279,19 +279,6 @@ class TestMetadata:
         assert "variant_intersection_disease_enrichment_ratio" in cols
 
 
-class TestRunWrapper:
-    def test_populates_isoform_annotations(self):
-        mod = VariantIntersectionModule()
-        site = _site(
-            orf_exons=[(900, 930), (1000, 1030)],
-            canonical_orf_exons=[(1000, 1030)],
-            hits=[_hit(910)],
-        )
-        mod.run([site])
-        out = site.isoform_annotations["variant_intersection"]
-        assert out["n_in_unique_region"] == 1
-
-
 class TestSourceSeparation:
     """§3 — disease (ClinVar+COSMIC) vs tolerance (gnomAD) counts per region."""
 

@@ -1,8 +1,6 @@
 """Module 1: Core Identity — ORF classification, lengths, and in-frame check.
 
-Implements the ``SiteModule`` protocol: per-site annotation logic lives in
-``annotate_site`` and ``run`` is a thin loop that writes results into
-``site.isoform_annotations``.
+Per-site annotation logic lives in ``annotate_site(site) -> dict``.
 """
 
 from __future__ import annotations
@@ -48,11 +46,11 @@ def _is_in_frame(site: TranslationInitiationSite) -> bool:
 
 
 class CoreIdentityModule:
-    """Module 1: Core Identity annotations (``SiteModule`` protocol).
+    """Module 1: Core Identity annotations.
 
     Computes variant IDs, ORF type labels, protein lengths, in-frame status,
     and large truncation warnings for each TIS site.  Per-site logic lives in
-    ``annotate_site``; ``run`` is a thin loop that stores the results.
+    ``annotate_site``.
 
     Attributes:
         MODULE_NAME: Unique module identifier.
@@ -87,9 +85,8 @@ class CoreIdentityModule:
     def annotate_site(self, site: TranslationInitiationSite) -> dict[str, Any]:
         """Compute core identity annotations for a single TIS site.
 
-        This is the ``SiteModule`` protocol method.  It returns the annotation
-        dict without mutating *site* — the caller (``run``) is responsible for
-        storing the result into ``site.isoform_annotations``.
+        Returns the annotation dict without mutating *site*; the caller is
+        responsible for storing the result into ``site.isoform_annotations``.
 
         Args:
             site: A TIS site with proteins and orf_type already set.
@@ -112,20 +109,3 @@ class CoreIdentityModule:
             "in_frame": in_frame,
             "large_truncation_warning": large_trunc,
         }
-
-    def run(self, tis_sites: list[TranslationInitiationSite]) -> list[TranslationInitiationSite]:
-        """Compute core identity annotations for each TIS site.
-
-        Thin wrapper implementing the ``SiteModule`` protocol: iterates over
-        sites, calls ``annotate_site``, and stores the result.
-
-        Args:
-            tis_sites: Input TIS sites with proteins and orf_type already set.
-
-        Returns:
-            The same sites with isoform_annotations["core_identity"] populated.
-        """
-        for site in tis_sites:
-            site.isoform_annotations[self.MODULE_NAME] = self.annotate_site(site)
-
-        return tis_sites

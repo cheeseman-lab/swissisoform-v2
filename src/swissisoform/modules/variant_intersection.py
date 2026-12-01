@@ -288,15 +288,6 @@ class VariantIntersectionModule:
             },
         }
 
-    def run(
-        self,
-        tis_sites: list[TranslationInitiationSite],
-    ) -> list[TranslationInitiationSite]:
-        """Annotate every TIS and attach results to ``isoform_annotations``."""
-        for site in tis_sites:
-            site.isoform_annotations[self.MODULE_NAME] = self.annotate_site(site)
-        return tis_sites
-
     @staticmethod
     def _fallback(raw_hits: list[dict[str, Any]], *, status: str) -> dict[str, Any]:
         """Return a "no-intersection-computed" result with flags set to None."""

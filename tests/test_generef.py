@@ -8,29 +8,21 @@ from swissisoform.modules.generef import _ANNOTATION_KEYS, GeneRefModule
 class TestGeneRefModule:
     """Tests for GeneRefModule."""
 
-    def test_no_sites_lost(self, synthetic_tis, config):
-        """Output length must equal input length."""
-        module = GeneRefModule(config)
-        result = module.run(synthetic_tis)
-        assert len(result) == len(synthetic_tis)
-
     def test_all_output_columns_present(self, synthetic_tis, config):
         """Every site must have all OUTPUT_COLUMNS in annotations."""
         module = GeneRefModule(config)
-        result = module.run(synthetic_tis)
         prefix = f"{module.MODULE_NAME}_"
         expected_keys = [col.removeprefix(prefix) for col in module.OUTPUT_COLUMNS]
-        for site in result:
-            ann = site.isoform_annotations[module.MODULE_NAME]
+        for site in synthetic_tis:
+            ann = module.annotate_by_gene(site.gene_name)
             for key in expected_keys:
                 assert key in ann, f"Missing key '{key}' for site {site.tis_id}"
 
     def test_no_annotations_all_none(self, synthetic_tis, config):
         """When gene_annotations is None/empty, all values are None."""
         module = GeneRefModule(config, gene_annotations=None)
-        result = module.run(synthetic_tis)
-        for site in result:
-            ann = site.isoform_annotations["generef"]
+        for site in synthetic_tis:
+            ann = module.annotate_by_gene(site.gene_name)
             for key in _ANNOTATION_KEYS:
                 assert ann[key] is None, f"Expected None for '{key}' on {site.tis_id}"
 
@@ -48,9 +40,8 @@ class TestGeneRefModule:
             },
         }
         module = GeneRefModule(config, gene_annotations=gene_data)
-        result = module.run(synthetic_tis)
-        for site in result:
-            ann = site.isoform_annotations["generef"]
+        for site in synthetic_tis:
+            ann = module.annotate_by_gene(site.gene_name)
             if site.gene_name == "TESTGENE_POS":
                 assert ann["uniprot_id"] == "P12345"
                 assert ann["function"] == "Transcription factor"
@@ -65,10 +56,9 @@ class TestGeneRefModule:
             },
         }
         module = GeneRefModule(config, gene_annotations=gene_data)
-        result = module.run(synthetic_tis)
-        for site in result:
+        for site in synthetic_tis:
             if site.gene_name != "TESTGENE_POS":
-                ann = site.isoform_annotations["generef"]
+                ann = module.annotate_by_gene(site.gene_name)
                 for key in _ANNOTATION_KEYS:
                     assert ann[key] is None, (
                         f"Expected None for '{key}' on unmatched gene {site.gene_name}"
@@ -82,9 +72,8 @@ class TestGeneRefModule:
             "TESTGENE_MULTI": {"uniprot_id": "P333", "depmap_mean_effect": -0.3},
         }
         module = GeneRefModule(config, gene_annotations=gene_data)
-        result = module.run(synthetic_tis)
-        for site in result:
-            ann = site.isoform_annotations["generef"]
+        for site in synthetic_tis:
+            ann = module.annotate_by_gene(site.gene_name)
             assert ann["uniprot_id"] is not None, (
                 f"Expected non-None uniprot_id for {site.gene_name}"
             )
@@ -102,10 +91,9 @@ class TestGeneRefModule:
             },
         }
         module = GeneRefModule(config, gene_annotations=gene_data)
-        result = module.run(synthetic_tis)
-        for site in result:
+        for site in synthetic_tis:
             if site.gene_name == "TESTGENE_POS":
-                ann = site.isoform_annotations["generef"]
+                ann = module.annotate_by_gene(site.gene_name)
                 assert ann["uniprot_id"] == "P99999"
                 assert ann["function"] is None
                 assert ann["subcellular_location"] is None

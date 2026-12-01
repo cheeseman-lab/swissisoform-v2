@@ -347,7 +347,8 @@ class TestStructureHashColumnsInParquet:
     ``scripts/backfill/backfill_structure_hashes.py`` splices these columns into
     runs that predate ``StructureModule`` emitting them. That backfill is only
     deletable if a normal run produces the columns itself, so this test walks the
-    real serialization path — ``StructureModule.run`` writes into
+    real serialization path — ``AnnotationPipeline`` stores
+    ``StructureModule.annotate_site`` output in
     ``site.isoform_annotations["structure"]``, and ``_flatten_annotations`` turns
     those keys into ``isoform_structure_<key>`` columns.
     """
@@ -381,15 +382,15 @@ class TestStructureHashColumnsInParquet:
 
     def test_hash_columns_emitted_by_a_normal_run(self, tmp_path) -> None:
         from swissisoform.config import PipelineConfig
+        from swissisoform.pipeline import AnnotationPipeline
         from swissisoform.structure.fold import protein_hash
         from swissisoform.structure.module import StructureModule
 
         gene = self._gene()
         # Empty cache dir: the hashes must still be emitted (they come from the
         # sequences), which is exactly the "exists but never folded" case.
-        StructureModule(PipelineConfig(), cache_dir=tmp_path, backend="esmfold2").run(
-            gene.tis_sites
-        )
+        module = StructureModule(PipelineConfig(), cache_dir=tmp_path, backend="esmfold2")
+        AnnotationPipeline(site_modules=[module]).run([gene])
         df = paired_tis_dataframe([gene])
 
         for c in ("isoform_structure_canonical_hash", "isoform_structure_isoform_hash"):

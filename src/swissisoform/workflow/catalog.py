@@ -266,7 +266,7 @@ def write_catalog(
         "n_peptide_chunks": len(peptide_chunks),
     }
     _write_text(out / CATALOG_JSON, json.dumps(meta, indent=2, default=str) + "\n")
-    # What scripts/slurm/full_run/merge.py reads to account for every shard.
+    # What workflow/merge.py reads to account for every shard.
     _write_text(
         out / "split_manifest.txt",
         f"campaign\t{spec.run_name}\nn_shards\t{len(shards)}\nn_genes\t{len(genes)}\n",

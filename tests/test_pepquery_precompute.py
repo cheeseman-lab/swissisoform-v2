@@ -1,15 +1,13 @@
 """Unit tests for PepQuery2 precompute helpers (pure logic only).
 
 The actual ``pepquery`` subprocess is not exercised here.  These tests
-cover the three pure helpers: peptide collection, cache key stability,
-and output parsing.
+cover the pure helpers: peptide collection, output parsing and regrouping.
 """
 
 from __future__ import annotations
 
 from swissisoform.evidence.d3_mass_spec.massspec import (
     _parse_pepquery_output,
-    _pepquery_cache_key,
     _regroup_by_gene,
     collect_unique_peptides,
 )
@@ -107,43 +105,6 @@ class TestCollectUniquePeptides:
         assert "GAAAAAAK" in peps
         # Downstream shared peptide is out of scope.
         assert "VVVVVVVR" not in peps
-
-
-class TestCacheKey:
-    def test_same_inputs_stable(self):
-        k1 = _pepquery_cache_key("w", "gencode:human", ["AAAR", "BBBR"])
-        k2 = _pepquery_cache_key("w", "gencode:human", ["AAAR", "BBBR"])
-        assert k1 == k2
-        assert len(k1) == 16
-
-    def test_dataset_change_changes_key(self):
-        k_w = _pepquery_cache_key("w", "gencode:human", ["AAAR"])
-        k_all = _pepquery_cache_key("all", "gencode:human", ["AAAR"])
-        assert k_w != k_all
-
-    def test_mod_change_changes_key(self):
-        # A different modification signature must bust the cache — otherwise a
-        # varMod change would serve a stale hit from the unmodified search.
-        base = _pepquery_cache_key("w", "swissprot:human", ["AAAR"], "1|2|3|")
-        acetyl = _pepquery_cache_key("w", "swissprot:human", ["AAAR"], "1|2,5|3|")
-        assert base != acetyl
-        # Default empty mods_sig stays backward-stable across calls.
-        assert _pepquery_cache_key("w", "swissprot:human", ["AAAR"]) == _pepquery_cache_key(
-            "w", "swissprot:human", ["AAAR"]
-        )
-
-    def test_a_staged_fasta_keys_on_content_not_path(self, tmp_path):
-        """Two checkouts share results; a refreshed proteome at one path does not."""
-        a, b = tmp_path / "a" / "db.fasta", tmp_path / "b" / "db.fasta"
-        for p in (a, b):
-            p.parent.mkdir()
-            p.write_text(">sp|P1|X\nMAAA\n")
-        assert _pepquery_cache_key("w", str(a), ["AAAR"]) == _pepquery_cache_key(
-            "w", str(b), ["AAAR"]
-        )
-        before = _pepquery_cache_key("w", str(a), ["AAAR"])
-        a.write_text(">sp|P1|X\nMAAA\n>sp|P2|Y\nMCCC\n")
-        assert _pepquery_cache_key("w", str(a), ["AAAR"]) != before
 
 
 def test_proteome_sidecar_does_not_share_the_jar_s_directory():

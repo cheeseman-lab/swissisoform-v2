@@ -7,7 +7,7 @@ modules once per gene.
 Context-aware dispatch: modules whose ``annotate(protein, ...)`` signature
 accepts additional kwargs (``canonical_protein``, ``gene_name``) receive
 them automatically.  Modules with the minimal ``annotate(protein)`` signature
-are called unchanged.  This preserves the simple ProteinModule protocol for
+are called unchanged.  This keeps ``annotate(protein) -> dict`` minimal for
 pure-function modules while letting clinical/massspec get the context they
 need — without silently degrading.
 """
@@ -103,12 +103,12 @@ def _call_annotate(mod: Any, protein: str, **context: Any) -> dict[str, Any]:
     """Call ``mod.annotate(protein, ...)`` passing only kwargs it accepts.
 
     This is how the pipeline gets context (gene_name, canonical_protein) to
-    modules that need it without breaking the ProteinModule protocol for
+    modules that need it without changing ``annotate(protein)`` for
     modules that don't.  Modules opt in by declaring kwargs in their
     ``annotate()`` signature.
 
     Args:
-        mod: A ProteinModule instance with an ``annotate`` method.
+        mod: A module instance with an ``annotate`` method.
         protein: The protein sequence to annotate.
         **context: Optional context kwargs. Only those matching parameter
             names on ``mod.annotate`` are forwarded.

@@ -4,8 +4,7 @@ Scans the differential sequence for Short Linear Motifs (SLiMs) using
 regex patterns derived from the ELM database. Ported from TIAP
 ``tiap.modules.motifs.MotifScanner``.
 
-Implements the ProteinModule protocol: ``annotate(protein)`` returns
-positional hit lists and summary counts; ``run()`` is a convenience wrapper.
+``annotate(protein)`` returns positional hit lists and summary counts.
 """
 
 from __future__ import annotations
@@ -14,7 +13,6 @@ import re
 from typing import Any
 
 from swissisoform.config import PipelineConfig
-from swissisoform.models import TranslationInitiationSite
 
 # ---------------------------------------------------------------------------
 # Motif definitions: (name, regex_pattern, description)
@@ -57,8 +55,7 @@ _RG_RE = re.compile(r"RG")
 class MotifsModule:
     """Scan differential sequences for Short Linear Motifs (SLiMs).
 
-    Implements the ProteinModule protocol with ``annotate()`` returning
-    positional hit lists and summary counts.
+    ``annotate()`` returns positional hit lists and summary counts.
 
     Attributes:
         MODULE_NAME: ``"motifs"``
@@ -83,7 +80,7 @@ class MotifsModule:
         ]
 
     # ------------------------------------------------------------------
-    # Public API — ProteinModule protocol
+    # Public API: annotate(protein) -> dict
     # ------------------------------------------------------------------
 
     def annotate(self, protein: str) -> dict[str, Any]:
@@ -146,18 +143,3 @@ class MotifsModule:
         summary["RG_rich"] = 1 if rg_count >= 3 else 0
 
         return {"hits": hits, "summary": summary}
-
-    def run(self, tis_sites: list[TranslationInitiationSite]) -> list[TranslationInitiationSite]:
-        """Scan differential sequences for SLiMs and annotate each site.
-
-        Args:
-            tis_sites: Input sites to annotate.
-
-        Returns:
-            The same sites with ``isoform_annotations["motifs"]`` populated.
-        """
-        for site in tis_sites:
-            seq = site.diff_region.sequence if site.diff_region else ""
-            site.isoform_annotations[self.MODULE_NAME] = self.annotate(seq)
-
-        return tis_sites
