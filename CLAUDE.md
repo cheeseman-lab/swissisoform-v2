@@ -42,8 +42,8 @@ All Ribo-TISH filtering (counts, significance, dedup, canonical imputation, star
 | Localization | `evidence/l1_localization/localization.py` | ProteinModule | DeepLoc lookup (precomputed) |
 | Clinical | `clinical/module.py` | ProteinModule | gnomAD / ClinVar / COSMIC variants from local DBs, codon-level consequence validation |
 | Mass spec | `evidence/d3_mass_spec/massspec.py` | ProteinModule | Tryptic digest + PepQuery search of isoform-unique peptides |
-| Conservation | `modules/conservation.py` | SiteModule | Zoonomia 241-mammal PhyloP + PhastCons BigWig lookups at the TIS codon (3 nt) and Kozak window (13 nt, strand-aware), plus unique/shared region means and enrichment |
-| Conservation frame | `conservation_frame/` | SiteModule | Primate (25) + mammalian (20) reading-frame integrity over the unique region: MAF parse, per-species start-codon / frameshift / premature-stop / identity, deepest intact species from the HAL species tree (`halStats --tree`). Statuses `not_run` / `no_skeleton` / `no_unique_region` / `no_alignment` / `ok` |
+| Conservation | `modules/conservation.py` | SiteModule | Zoonomia 241-mammal PhyloP + PhastCons exact per-base means at the TIS codon (3 nt) and Kozak window (13 nt, strand-aware), plus unique/shared region means and enrichment (None with a negative side) |
+| Conservation frame | `conservation_frame/` | SiteModule | Primate (25) + mammalian (20) reading-frame integrity over the unique region, with the shared region scored the same way as its baseline (`{clade}_shared_*`): MAF parse, per-species start-codon / frameshift / premature-stop / identity, deepest intact species from the HAL species tree (`halStats --tree`). Statuses `not_run` / `no_skeleton` / `no_unique_region` / `no_alignment` / `ok` |
 | Variant intersection | `modules/variant_intersection.py` | SiteModule | Tags each clinical hit as isoform-unique or shared by genomic membership; emits aggregate + pathogenic-in-unique counts |
 | Variant effect | `modules/varianteffect.py` | SiteModule | Per-variant ESM-C masked-marginal ΔLLR (frame-aware) + AlphaMissense, aggregated over the unique region |
 | PLM VEP | `plm/module.py` | SiteModule | ESM-C per-residue constraint from cached `logP(wt)`, unique vs shared region enrichment |
@@ -96,7 +96,7 @@ Rules the code alone won't teach. Build history lives in `git log`, not here.
 
 **Coordinates and canonicals**
 - Genomic coordinates are **0-based half-open, plus-strand** throughout (`TranscriptCoordinates`, `coords.py`). mRNA-order concerns live in the walker (`orf_exons_from_skeleton`), not in the data.
-- Each TIS's `canonical_protein` comes from **its own transcript's** Annotated row (`_build_canonical_by_tid` in `assembly.py`), not the gene-level longest: Ribo-TISH classifies ORF type relative to each transcript's CDS. `Gene.canonical_protein` stays the gene-level longest.
+- Each TIS's `canonical_protein` comes from **its own transcript's** Annotated row (`_build_canonical_by_tid` in `assembly.py`), not the gene-level longest: Ribo-TISH classifies ORF type relative to each transcript's CDS. `Gene.canonical_protein` stays the gene-level longest. Protein modules run on each TIS's own canonical too (`site.canonical_annotations`), so every `canonical_*` and `cmp_*` column describes the protein the differential region is cut from.
 - Clinical fetchers always return `protein_pos=None`. HGVSp is canonical-frame, which is wrong for alternative TIS, so `ConsequenceValidator` is authoritative.
 
 **Not evaluable ≠ absent**
