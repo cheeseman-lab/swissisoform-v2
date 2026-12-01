@@ -116,44 +116,34 @@ def check_gpu(catalog: Path) -> bool:
 
 
 def check_conservation(catalog: Path, out: Path) -> bool:
-    from swissisoform.layers.conservation import LAYER, MODULE, write_conservation
-    from swissisoform.models import region_split
+    """The module's exact BigWig means vs compare's, read from the per-base layer."""
+    from swissisoform.compare.layered import compare_conservation
+    from swissisoform.layers.conservation import write_conservation
     from swissisoform.modules.conservation import ConservationModule
     from swissisoform.workflow.catalog import Catalog, orf_frame
 
     cat = Catalog.open(catalog)
     ref = cat.load_reference()
-    mod = ConservationModule(cat.config())
-    bws = {"phylop": mod._phylop_bw, "phastcons": mod._phastcons_bw}
-    if None in bws.values():
+    cfg = cat.config()
+    mod = ConservationModule(cfg)
+    if mod._phylop_bw is None or mod._phastcons_bw is None:
         print("conservation: BigWigs not configured")
         return False
     genes = [g for k in range(cat.meta["n_shards"]) for g in cat.assemble_shard(k, ref)]
     store = LayerStore(out)
-    n_bases = write_conservation(orf_frame(genes), bws["phylop"], bws["phastcons"], store)
-
-    n = stats_same = layer_same = 0
-    worst = 0.0
-    for site in (s for g in genes for s in g.tis_sites if s.orf_exons):
-        for intervals in region_split(site):
-            for name, bw in bws.items():
-                today = ConservationModule._mean_over_intervals(bw, site.chrom, intervals)
-                per_base = _per_base_mean(bw, site.chrom, intervals)
-                from_layer = _layer_mean(store, MODULE, LAYER, name, site.chrom, intervals)
-                if today is None and per_base is None:
-                    continue
-                n += 1
-                layer_same += per_base == from_layer
-                stats_same += today == per_base
-                if today is not None and per_base is not None:
-                    worst = max(worst, abs(today - per_base))
-                elif today != per_base:
-                    worst = math.inf
-    print(f"conservation: {n_bases} bases extracted; {n} region means")
-    print(f"  layer == per-base BigWig values: {layer_same}/{n}")
-    print(f"  per-base == today's stats(): {stats_same}/{n}; worst |diff| {worst}")
-    # stats() uses zoom levels, so it differs from per-base means by design (kept for now).
-    return layer_same == n
+    n_bases = write_conservation(orf_frame(genes), mod._phylop_bw, mod._phastcons_bw, store, "all")
+    layered = compare_conservation(store, cfg, {})
+    sites = [s for g in genes for s in g.tis_sites]
+    bad = [
+        s.tis_id
+        for s in sites
+        if not same(layered.annotate_site(s), mod.annotate_site(s))
+        or not same(layered.annotate_canonical_site(s), mod.annotate_canonical_site(s))
+    ]
+    print(f"conservation: {n_bases} bases; {len(sites) - len(bad)}/{len(sites)} sites identical")
+    for t in bad[:3]:
+        print(f"  differs: {t}")
+    return not bad and bool(sites)
 
 
 def _layer_mean(store, module, layer, track, chrom, intervals) -> float | None:
@@ -189,7 +179,6 @@ def _per_base_mean(bw, chrom: str, intervals) -> float | None:
 def check_compare(catalog: Path) -> bool:
     """Each site module vs compare's layer-backed replacement, on every real site."""
     from swissisoform.compare.layered import COMPARE_SITE
-    from swissisoform.modules.conservation import ConservationModule
     from swissisoform.modules.core_identity import CoreIdentityModule
     from swissisoform.modules.initiation_context import InitiationContextModule
     from swissisoform.modules.variant_intersection import VariantIntersectionModule
@@ -221,12 +210,13 @@ def check_compare(catalog: Path) -> bool:
         "plm_vep": PLMVEPModule(cfg),
         "sae": SAEFeatureModule(cfg, **PIPELINE_KWARGS),
         "structure": StructureModule(cfg),
-        "conservation": ConservationModule(cfg),
         "core_identity": CoreIdentityModule(cfg),
         "initiation_context": InitiationContextModule(cfg),
     }
     ok = True
     for name, factory in COMPARE_SITE.items():
+        if name not in modules:
+            continue  # checked on its own layer (--conservation, --frame)
         new, old = factory(store, cfg, ctx), modules[name]
         twin = hasattr(old, "annotate_canonical_site")
         bad = [

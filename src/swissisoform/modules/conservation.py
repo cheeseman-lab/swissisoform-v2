@@ -24,10 +24,14 @@ metrics).  Missing values never silently become zero.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from swissisoform.config import PipelineConfig
+from swissisoform.contract import ratio
 from swissisoform.coords import (
     interval_length,
     normalize_chrom,
@@ -48,6 +52,10 @@ KOZAK_DOWNSTREAM_NT: int = 1
 KOZAK_CODON_LEN: int = 3
 
 START_CODON_LEN: int = 3
+
+#: ``(track, chrom, intervals)`` -> the track's per-base values over the intervals,
+#: concatenated (NaN where the track has none); None when the track is unavailable.
+BaseLoader = Callable[[str, str, list[tuple[int, int]]], "np.ndarray | None"]
 
 
 # ---------------------------------------------------------------------------
@@ -91,13 +99,16 @@ class ConservationModule:
     ]
     SCOPE: str = "C"
 
-    def __init__(self, config: PipelineConfig) -> None:
+    def __init__(self, config: PipelineConfig, load_bases: BaseLoader | None = None) -> None:
         """Resolve BigWig paths and open handles if available.
 
         Args:
             config: Pipeline config.  Reads ``config.conservation.phylop_bigwig``
                 and ``config.conservation.phastcons_bigwig``.  Either or both
                 may be absent — each track is looked up independently.
+            load_bases: Replaces the BigWigs as the source of per-base values
+                (compare passes the ``conservation/bases`` layer); the handles
+                are then not opened.
         """
         self._config = config
         self._phylop_path: Path | None = None
@@ -109,8 +120,11 @@ class ConservationModule:
             self._phylop_path = _resolve_existing(config.conservation.phylop_bigwig)
             self._phastcons_path = _resolve_existing(config.conservation.phastcons_bigwig)
 
-        self._phylop_bw = _open_bigwig(self._phylop_path, "PhyloP")
-        self._phastcons_bw = _open_bigwig(self._phastcons_path, "PhastCons")
+        if load_bases is None:
+            self._phylop_bw = _open_bigwig(self._phylop_path, "PhyloP")
+            self._phastcons_bw = _open_bigwig(self._phastcons_path, "PhastCons")
+            load_bases = self._bigwig_bases
+        self._load_bases = load_bases
 
     # ------------------------------------------------------------------
     # BigWig helpers
@@ -123,59 +137,29 @@ class ConservationModule:
             return chrom
         return normalize_chrom(chrom)
 
-    @staticmethod
-    def _mean_from_bw(bw, chrom: str, start: int, end: int) -> float | None:
-        """Return the mean BigWig value over a half-open interval, or None.
+    def _bigwig_bases(
+        self, track: str, chrom: str, intervals: list[tuple[int, int]]
+    ) -> np.ndarray | None:
+        """Per-base values from the BigWig, read as the per-base layer reads them."""
+        from swissisoform.layers.conservation import _values
 
-        Uses pyBigWig's native ``stats(..., type="mean")``.  Returns ``None``
-        when the interval is empty, the chromosome is absent, or all
-        positions are NaN.  Tries both ``chrN`` and ``N`` naming.
-        """
-        if bw is None or end <= start:
-            return None
-        chroms = bw.chroms()
-        candidates = [chrom, chrom[3:] if chrom.startswith("chr") else f"chr{chrom}"]
-        for name in candidates:
-            if name in chroms and 0 <= start < chroms[name]:
-                end_clamped = min(end, chroms[name])
-                try:
-                    values = bw.stats(name, start, end_clamped, type="mean")
-                except (RuntimeError, OverflowError) as exc:
-                    logger.warning("BigWig stats failed for %s:%d-%d: %s", name, start, end, exc)
-                    return None
-                if values and values[0] is not None:
-                    return float(values[0])
-                return None
-        return None
+        bw = self._phylop_bw if track == "phylop" else self._phastcons_bw
+        return None if bw is None else _values(bw, self._clean_chrom(chrom), intervals)
 
-    @classmethod
-    def _mean_over_intervals(
-        cls,
-        bw,
-        chrom: str,
-        intervals: list[tuple[int, int]],
-    ) -> float | None:
-        """Length-weighted mean BigWig value across a list of intervals.
+    def _status(self, track: str, chrom: str) -> str:
+        return "ok" if self._load_bases(track, chrom, []) is not None else "not_run"
 
-        Returns ``None`` if the intervals list is empty or every interval
-        returned ``None`` (chromosome absent / all-NaN region).
-        """
-        if bw is None or not intervals:
+    def _mean(self, track: str, chrom: str, intervals: list[tuple[int, int]]) -> float | None:
+        """Exact mean over every base of *intervals* that has a value; None if none do."""
+        intervals = [(a, b) for a, b in intervals if b > a]
+        if not intervals:
             return None
-        total_weight = 0
-        weighted_sum = 0.0
-        for start, end in intervals:
-            if end <= start:
-                continue
-            mean = cls._mean_from_bw(bw, chrom, start, end)
-            if mean is None:
-                continue
-            width = end - start
-            weighted_sum += mean * width
-            total_weight += width
-        if total_weight == 0:
+        values = self._load_bases(track, chrom, intervals)
+        if values is None:
             return None
-        return weighted_sum / total_weight
+        values = np.asarray(values, dtype=np.float64)
+        values = values[~np.isnan(values)]
+        return float(values.mean()) if values.size else None
 
     # ------------------------------------------------------------------
     # Coordinate windows around the TIS
@@ -233,17 +217,17 @@ class ConservationModule:
             analysis (stubbed — see module docstring).  Columns with no
             available track return ``None``.
         """
-        chrom = self._clean_chrom(site.chrom)
-        codon_start, codon_end = self._tis_codon_window(site.position, site.strand)
-        kozak_start, kozak_end = self._kozak_window(site.position, site.strand)
+        chrom = site.chrom
+        codon = [self._tis_codon_window(site.position, site.strand)]
+        kozak = [self._kozak_window(site.position, site.strand)]
 
-        phylop_at_tis = self._mean_from_bw(self._phylop_bw, chrom, codon_start, codon_end)
-        phylop_kozak = self._mean_from_bw(self._phylop_bw, chrom, kozak_start, kozak_end)
-        phastcons_at_tis = self._mean_from_bw(self._phastcons_bw, chrom, codon_start, codon_end)
-        phastcons_kozak = self._mean_from_bw(self._phastcons_bw, chrom, kozak_start, kozak_end)
+        phylop_at_tis = self._mean("phylop", chrom, codon)
+        phylop_kozak = self._mean("phylop", chrom, kozak)
+        phastcons_at_tis = self._mean("phastcons", chrom, codon)
+        phastcons_kozak = self._mean("phastcons", chrom, kozak)
 
-        phylop_status = "ok" if self._phylop_bw is not None else "not_run"
-        phastcons_status = "ok" if self._phastcons_bw is not None else "not_run"
+        phylop_status = self._status("phylop", chrom)
+        phastcons_status = self._status("phastcons", chrom)
 
         # ── Region metrics (unique vs shared) from Layer-2 ORF exons ──────
         # Unique region is ORF-type-aware: extensions/uORFs/altORFs contribute
@@ -252,6 +236,7 @@ class ConservationModule:
         # split, truncations would always show unique_region_nt == 0 and the
         # lost canonical N-terminus would silently get no conservation signal.
         from swissisoform.models import ORFType
+
         region_status: str
         unique_space: str
         separate_orf = is_separate_orf(site)
@@ -267,18 +252,13 @@ class ConservationModule:
             unique_space = "canonical" if is_truncation else "isoform"
             region_status = "ok"
 
-        phylop_unique = self._mean_over_intervals(self._phylop_bw, chrom, unique_intervals)
-        phylop_shared = self._mean_over_intervals(self._phylop_bw, chrom, shared_intervals)
-        phastcons_unique = self._mean_over_intervals(self._phastcons_bw, chrom, unique_intervals)
-        phastcons_shared = self._mean_over_intervals(self._phastcons_bw, chrom, shared_intervals)
+        phylop_unique = self._mean("phylop", chrom, unique_intervals)
+        phylop_shared = self._mean("phylop", chrom, shared_intervals)
+        phastcons_unique = self._mean("phastcons", chrom, unique_intervals)
+        phastcons_shared = self._mean("phastcons", chrom, shared_intervals)
 
-        phylop_enrichment: float | None = None
-        if (
-            phylop_unique is not None
-            and phylop_shared is not None
-            and phylop_shared != 0.0
-        ):
-            phylop_enrichment = phylop_unique / phylop_shared
+        # PhyloP is signed: a ratio with a side below zero inverts or loses its meaning.
+        phylop_enrichment = ratio(phylop_unique, phylop_shared)
 
         return {
             "phylop_at_tis": phylop_at_tis,
@@ -315,18 +295,13 @@ class ConservationModule:
         pos = canonical_start_position(site.canonical_orf_exons, site.strand)
         if pos is None:
             return None
-        chrom = self._clean_chrom(site.chrom)
-        codon_start, codon_end = self._tis_codon_window(pos, site.strand)
-        kozak_start, kozak_end = self._kozak_window(pos, site.strand)
+        codon = [self._tis_codon_window(pos, site.strand)]
+        kozak = [self._kozak_window(pos, site.strand)]
         return {
-            "phylop_at_tis": self._mean_from_bw(self._phylop_bw, chrom, codon_start, codon_end),
-            "phylop_kozak_mean": self._mean_from_bw(self._phylop_bw, chrom, kozak_start, kozak_end),
-            "phastcons_at_tis": self._mean_from_bw(
-                self._phastcons_bw, chrom, codon_start, codon_end
-            ),
-            "phastcons_kozak_mean": self._mean_from_bw(
-                self._phastcons_bw, chrom, kozak_start, kozak_end
-            ),
+            "phylop_at_tis": self._mean("phylop", site.chrom, codon),
+            "phylop_kozak_mean": self._mean("phylop", site.chrom, kozak),
+            "phastcons_at_tis": self._mean("phastcons", site.chrom, codon),
+            "phastcons_kozak_mean": self._mean("phastcons", site.chrom, kozak),
         }
 
     def run(
