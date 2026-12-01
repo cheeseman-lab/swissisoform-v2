@@ -31,7 +31,7 @@ cd "${SLURM_SUBMIT_DIR:-.}"
 
 eval "$(conda shell.bash hook)"
 # The GPU stack (esm 3.5: ESM-C, its SAE, ESMFold2): scripts/setup/create_envs.sh --esm.
-source scripts/slurm/full_run/activate_gpu_env.sh
+source scripts/slurm/activate_gpu_env.sh
 activate_gpu_env embed swissisoform-v2-esm esm.models.esmc
 
 FASTA="${1:-data/cache/proteins.fa}"

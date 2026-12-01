@@ -25,7 +25,7 @@ cd "${SLURM_SUBMIT_DIR:-.}"
 eval "$(conda shell.bash hook)"
 # ESMFold2 runs in the esm 3.5 GPU env (create_envs.sh --esm); Boltz-2 / Chai-1
 # keep the -fold env.
-source scripts/slurm/full_run/activate_gpu_env.sh
+source scripts/slurm/activate_gpu_env.sh
 if [[ "${2:-esmfold2}" == "esmfold2" ]]; then
     activate_gpu_env fold swissisoform-v2-esm esm.models.esmfold2
 else

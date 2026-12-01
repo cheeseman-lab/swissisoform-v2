@@ -69,7 +69,7 @@ def gpuEnv(label, module) {
     """\
 set +u  # conda's activate scripts read unset variables
     eval "\$(conda shell.bash hook)"
-    source ${params.repo}/scripts/slurm/full_run/activate_gpu_env.sh
+    source ${params.repo}/scripts/slurm/activate_gpu_env.sh
     activate_gpu_env ${label} swissisoform-v2-esm ${module}
     export PYTHONPATH=${params.repo}/src"""
 }
@@ -242,7 +242,7 @@ process MERGE {
 
     script:
     """
-    python ${params.repo}/scripts/slurm/full_run/merge.py --campaign ${params.campaign} \\
+    python ${params.repo}/workflow/merge.py --campaign ${params.campaign} \\
         --output-root . --dest merged
     """
 }

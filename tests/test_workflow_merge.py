@@ -1,6 +1,6 @@
 """Coverage accounting for the genome-wide campaign merge.
 
-``scripts/slurm/full_run/merge.py`` is the last gate before a genome-wide catalog
+``workflow/merge.py`` is the last gate before a genome-wide catalog
 becomes the substrate everything downstream calibrates on, so the cases that must
 never pass silently — a failed shard, a stale re-split, a GPU precompute hole —
 are pinned here. The script lives outside the package, so it is loaded by path.
@@ -16,11 +16,11 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-MERGE_PY = Path(__file__).resolve().parents[1] / "scripts" / "slurm" / "full_run" / "merge.py"
+MERGE_PY = Path(__file__).resolve().parents[1] / "workflow" / "merge.py"
 
 
 def _load_merge():
-    spec = importlib.util.spec_from_file_location("full_run_merge", MERGE_PY)
+    spec = importlib.util.spec_from_file_location("workflow_merge", MERGE_PY)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
