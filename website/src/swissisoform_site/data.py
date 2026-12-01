@@ -476,9 +476,9 @@ def _build_isoform(
         else {}
     )
 
-    # Pathogenic variants in the unique region — pull from the clinical hits
-    # rather than the variant-intersection module so we get hgvsp + source.
-    variants_all = _to_record_list(row.get("isoform_clinical_hits"))
+    # Pathogenic variants in the unique region: variant_intersection's hits carry
+    # the region tags and every clinical field (hgvsp, source).
+    variants_all = _to_record_list(row.get("isoform_variant_intersection_hits"))
     variants_in_unique = [v for v in variants_all if v.get("in_isoform_unique")]
     pathogenic = [v for v in variants_in_unique if is_pathogenic(v.get("clinical_significance"))]
 
