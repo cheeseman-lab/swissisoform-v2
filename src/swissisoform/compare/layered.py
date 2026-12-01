@@ -15,6 +15,7 @@ from swissisoform.clinical.module import ClinicalModule
 from swissisoform.config import PipelineConfig
 from swissisoform.hashing import protein_hash
 from swissisoform.layers import NOT_RUN, LayerStore
+from swissisoform.layers.frame import FrameLayer
 from swissisoform.layers.initiation import KozakLayer, baseline_start
 from swissisoform.layers.sse import read_sse
 from swissisoform.layers.variants import read_variants
@@ -126,6 +127,11 @@ def compare_initiation_context(store: LayerStore, cfg: PipelineConfig, ctx: dict
     return _Initiation(store)
 
 
+def compare_conservation_frame(store: LayerStore, cfg: PipelineConfig, ctx: dict) -> Any:
+    """``conservation_frame``: clade aggregates rebuilt from the species and site layers."""
+    return FrameLayer(store)
+
+
 def compare_variant_intersection(store: LayerStore, cfg: PipelineConfig, ctx: dict) -> Any:
     """``variant_intersection``: each variant in the isoform's frame, tagged unique/shared."""
     return VariantIntersectionModule(validator=ctx["validator"])
@@ -164,6 +170,7 @@ COMPARE_SITE: dict[str, Callable[[LayerStore, PipelineConfig], Any]] = {
     "sae": compare_sae,
     "structure": compare_structure,
     "conservation": compare_conservation,
+    "conservation_frame": compare_conservation_frame,
     "core_identity": compare_core_identity,
     "initiation_context": compare_initiation_context,
     "variant_intersection": compare_variant_intersection,
@@ -196,6 +203,7 @@ __all__ = [
     "compare_sae",
     "clinical_from_layers",
     "compare_conservation",
+    "compare_conservation_frame",
     "compare_core_identity",
     "compare_initiation_context",
     "compare_structure",

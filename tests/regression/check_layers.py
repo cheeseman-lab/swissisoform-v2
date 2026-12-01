@@ -324,69 +324,29 @@ def check_massspec(catalog: Path, out: Path, validated_json: Path) -> bool:
     return bad == 0 and len(validated) > 0
 
 
-def check_frame(catalog: Path, results: Path, out: Path) -> bool:
-    """conservationframe: today's results unchanged; species/events re-aggregate to them."""
-    from swissisoform.conservation_frame.frame import (
-        SpeciesFrameResult,
-        aggregate_species_results,
-    )
+def check_frame(catalog: Path, out: Path) -> bool:
+    """conservationframe: the dict rebuilt from the layers equals the module's for every ORF."""
+    from swissisoform.conservation_frame.module import ConservationFrameModule
+    from swissisoform.layers.frame import FrameLayer
     from swissisoform.workflow.catalog import Catalog
-    from swissisoform.workflow.steps import RESULTS_IN_DIR, run_step
+    from swissisoform.workflow.steps import frame_layers
 
     cat = Catalog.open(catalog)
-    today = read_results(sorted(results.glob("conservationframe_shard_*.parquet")))
+    ref = cat.load_reference()
     bad = n = 0
+    statuses: dict[str, int] = {}
     for k in range(cat.meta["n_shards"]):
         d = out / f"frame_shard_{k}"
-        run_step("conservationframe", cat, k, d)
-        new = read_results([d / RESULTS_IN_DIR])
-        for key, v in new.items():
+        sites = [s for g in cat.assemble_shard(k, ref) for s in g.tis_sites]
+        want = frame_layers(ConservationFrameModule(cat.config()), sites, d, f"shard_{k}")
+        layer = FrameLayer(LayerStore(d))
+        for site in sites:
             n += 1
-            bad += not same(v, today.get(key))
-        store = LayerStore(d)
-        sp = store.rows("conservationframe", "species")
-        ev = store.rows("conservationframe", "events")
-        for (key, clade), g in sp.groupby(["key", "clade"]):
-            tis, region = key.rsplit("|", 1)
-            res = [
-                SpeciesFrameResult(
-                    species=r["species"],
-                    **{
-                        f: (None if pd.isna(r[f]) else r[f])
-                        for f in (
-                            "aligned",
-                            "start_codon",
-                            "start_codon_conserved",
-                            "frame_intact",
-                            "premature_stop",
-                            "n_frameshifts",
-                            "pident",
-                            "coverage",
-                        )
-                    },
-                )
-                for r in g.to_dict("records")
-            ]
-            agg = aggregate_species_results(res)
-            row = today[("conservation_frame", "site", tis)]
-            prefix = clade if region == "unique" else f"{clade}_canonical"
-            for f in ("n_species_aligned", "n_species_intact_frame", "frac_intact", "mean_pident"):
-                bad += not same(agg[f], row.get(f"{prefix}_{f}"))
-            n_fs = sum(int(x) for x in g["n_frameshifts"] if not pd.isna(x))
-            n_ev = (
-                int(
-                    (
-                        ev[(ev["key"] == key) & ev["type"].str.endswith("frameshift")]["attrs"].map(
-                            lambda a: a["clade"] == clade
-                        )
-                    ).sum()
-                )
-                if not ev.empty
-                else 0
-            )
-            bad += n_fs != n_ev
-    print(f"conservationframe: {n} site results, species/events re-aggregated; {bad} differences")
-    return bad == 0 and n > 0
+            st = want[site.tis_id]["summary"]["status"]
+            statuses[st] = statuses.get(st, 0) + 1
+            bad += not same(layer.annotate_site(site), want[site.tis_id])
+    print(f"conservationframe: {n} ORFs {statuses}; rebuilt from layers, {bad} differences")
+    return bad == 0 and statuses.get("ok", 0) > 0
 
 
 def check_massspec_layers(catalog: Path, search_dirs: list[Path], out: Path) -> bool:
@@ -588,7 +548,7 @@ def main() -> int:
     if a.searches:
         results.append(check_massspec_layers(a.peptide_catalog or a.catalog, a.searches, a.out))
     if a.frame:
-        results.append(check_frame(a.catalog, a.results, a.out))
+        results.append(check_frame(a.catalog, a.out))
     if a.validated:
         results.append(check_massspec(a.catalog, a.out, a.validated))
     print("ALL MATCH" if all(results) else "MISMATCH")

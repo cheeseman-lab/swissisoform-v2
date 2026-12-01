@@ -72,6 +72,89 @@ def _canonical_key(field: str) -> str:
     return f"{clade}_canonical_{rest}"
 
 
+def deepest_intact(results: list[Any], depth_map: dict[str, int]) -> tuple[str | None, int | None]:
+    """``(species, depth)`` of the deepest aligned, intact-frame species in *depth_map*.
+
+    Species without a depth are ignored (their position is unknown). ``(None,
+    None)`` when the map is empty (no tree loaded) or no species qualifies.
+    """
+    if not depth_map:
+        return None, None
+    best_name: str | None = None
+    best_depth: int | None = None
+    for res in results:
+        if not (res.aligned and res.frame_intact):
+            continue
+        depth = depth_map.get(res.species)
+        if depth is None:
+            continue
+        if best_depth is None or depth > best_depth:
+            best_depth = depth
+            best_name = res.species
+    return best_name, best_depth
+
+
+def region_metrics(
+    primate_results: list[Any], mammalian_results: list[Any], depth_map: dict[str, int]
+) -> dict[str, Any]:
+    """The 14 ``primate_*`` / ``mammalian_*`` metrics of one scored region."""
+    out: dict[str, Any] = {}
+    for clade, results in (("primate", primate_results), ("mammalian", mammalian_results)):
+        agg = aggregate_species_results(results)
+        deepest = deepest_intact(results, depth_map)
+        out.update(
+            {
+                f"{clade}_n_species_aligned": agg["n_species_aligned"],
+                f"{clade}_n_species_intact_frame": agg["n_species_intact_frame"],
+                f"{clade}_frac_intact": agg["frac_intact"],
+                f"{clade}_start_codon_conserved": agg["start_codon_conserved"],
+                f"{clade}_mean_pident": agg["mean_pident"],
+                f"{clade}_deepest_species": deepest[0],
+                f"{clade}_max_depth": deepest[1],
+            }
+        )
+    return {f: out[f] for f in _METRIC_FIELDS}
+
+
+def empty_result(status: str) -> dict[str, Any]:
+    """Every metric ``None``, with a reason code."""
+    out: dict[str, Any] = {f: None for f in _METRIC_FIELDS}
+    out.update({_canonical_key(f): None for f in _METRIC_FIELDS})
+    out["summary"] = {"status": status}
+    return out
+
+
+def ok_result(
+    site: TranslationInitiationSite,
+    unique_metrics: dict[str, Any],
+    canonical_metrics: dict[str, Any] | None,
+    hal_path: str,
+    tree_loaded: bool,
+) -> dict[str, Any]:
+    """The module's dict for a site whose unique region aligned."""
+    from swissisoform.models import ORFType, region_split
+
+    unique, _ = region_split(site)
+    result: dict[str, Any] = dict(unique_metrics)
+    for field in _METRIC_FIELDS:
+        result[_canonical_key(field)] = canonical_metrics.get(field) if canonical_metrics else None
+    canonical_status = (
+        "ok"
+        if canonical_metrics
+        else ("no_skeleton" if not site.canonical_orf_exons else "no_alignment")
+    )
+    result["summary"] = {
+        "status": "ok",
+        "unique_space": "canonical" if site.orf_type == ORFType.TRUNCATED else "isoform",
+        "unique_region_nt": sum(e - s for s, e in unique),
+        "canonical_status": canonical_status,
+        "canonical_region_nt": sum(e - s for s, e in site.canonical_orf_exons),
+        "hal_path": hal_path,
+        "tree_loaded": tree_loaded,
+    }
+    return result
+
+
 class ConservationFrameModule:
     """Path 1/2 SiteModule: primate + mammalian frame integrity per TIS.
 
@@ -191,16 +274,14 @@ class ConservationFrameModule:
         if not site.orf_exons:
             return self._empty_result(status="no_skeleton")
 
-        from swissisoform.models import ORFType, region_split
+        from swissisoform.models import region_split
 
         # ORF-type-aware unique region, from the one split every module uses.
         # Truncations lose canonical N-terminal sequence, so their unique region
         # is ``canonical \ isoform`` (the lost intervals); a separate ORF's is its
         # whole ORF, including nucleotides it shares with canonical CDS in
         # another frame.
-        is_truncation = site.orf_type == ORFType.TRUNCATED
         unique, _ = region_split(site)
-        unique_space = "canonical" if is_truncation else "isoform"
         if not unique:
             return self._empty_result(status="no_unique_region")
 
@@ -221,31 +302,25 @@ class ConservationFrameModule:
         canonical_metrics: dict[str, Any] | None = None
         if site.canonical_orf_exons:
             canonical_metrics = self._score_region(
-                site.chrom, site.canonical_orf_exons, site.strand,
+                site.chrom,
+                site.canonical_orf_exons,
+                site.strand,
                 log_key=(site.tis_id, "canonical"),
             )
 
-        result: dict[str, Any] = dict(unique_metrics)
-        for field in _METRIC_FIELDS:
-            result[_canonical_key(field)] = (
-                canonical_metrics.get(field) if canonical_metrics else None
-            )
-        canonical_status = (
-            "ok"
-            if canonical_metrics
-            else ("no_skeleton" if not site.canonical_orf_exons else "no_alignment")
+        return ok_result(
+            site, unique_metrics, canonical_metrics, self.hal_path, bool(self._depth_map)
         )
-        result["summary"] = {
-            "status": "ok",
-            "unique_space": unique_space,
-            "unique_region_nt": sum(e - s for s, e in unique),
-            "canonical_status": canonical_status,
-            "canonical_region_nt": sum(e - s for s, e in site.canonical_orf_exons),
-            # Resolved, so the value does not depend on which checkout ran it.
-            "hal_path": str(Path(self._hal_path).resolve()),
-            "tree_loaded": bool(self._depth_map),
-        }
-        return result
+
+    @property
+    def hal_path(self) -> str | None:
+        """The HAL, resolved so the value does not depend on which checkout ran it."""
+        return str(Path(self._hal_path).resolve()) if self._hal_path is not None else None
+
+    @property
+    def depth_map(self) -> dict[str, int]:
+        """``{species: depth from the reference}`` from the Cactus tree (empty without one)."""
+        return dict(self._depth_map)
 
     def _score_region(
         self,
@@ -273,56 +348,9 @@ class ConservationFrameModule:
         ]
 
         if log_key is not None:
-            # Kept for the conservationframe layers (species table, events); the
-            # returned metrics are unchanged.
+            # Kept for the conservationframe layers (species table, events).
             self.species_log[log_key] = (primate_results, mammalian_results)
-        primate_agg = aggregate_species_results(primate_results)
-        mammalian_agg = aggregate_species_results(mammalian_results)
-        primate_deepest = self._deepest_intact(primate_results)
-        mammalian_deepest = self._deepest_intact(mammalian_results)
-
-        return {
-            "primate_n_species_aligned": primate_agg["n_species_aligned"],
-            "primate_n_species_intact_frame": primate_agg["n_species_intact_frame"],
-            "primate_frac_intact": primate_agg["frac_intact"],
-            "primate_start_codon_conserved": primate_agg["start_codon_conserved"],
-            "primate_mean_pident": primate_agg["mean_pident"],
-            "primate_deepest_species": primate_deepest[0],
-            "primate_max_depth": primate_deepest[1],
-            "mammalian_n_species_aligned": mammalian_agg["n_species_aligned"],
-            "mammalian_n_species_intact_frame": mammalian_agg["n_species_intact_frame"],
-            "mammalian_frac_intact": mammalian_agg["frac_intact"],
-            "mammalian_start_codon_conserved": mammalian_agg["start_codon_conserved"],
-            "mammalian_mean_pident": mammalian_agg["mean_pident"],
-            "mammalian_deepest_species": mammalian_deepest[0],
-            "mammalian_max_depth": mammalian_deepest[1],
-        }
-
-    def _deepest_intact(
-        self, results: list[Any]
-    ) -> tuple[str | None, int | None]:
-        """Return ``(species_name, depth)`` for the deepest intact-frame species.
-
-        Ranks by ``self._depth_map`` (built once from the Cactus tree).
-        Species without a depth entry are ignored — their phylogenetic
-        position is unknown, and ranking them would be misleading. When the
-        depth map is empty (no tree loaded) or no species qualify, returns
-        ``(None, None)``.
-        """
-        if not self._depth_map:
-            return None, None
-        best_name: str | None = None
-        best_depth: int | None = None
-        for res in results:
-            if not (res.aligned and res.frame_intact):
-                continue
-            depth = self._depth_map.get(res.species)
-            if depth is None:
-                continue
-            if best_depth is None or depth > best_depth:
-                best_depth = depth
-                best_name = res.species
-        return best_name, best_depth
+        return region_metrics(primate_results, mammalian_results, self._depth_map)
 
     def run(
         self,
@@ -411,10 +439,7 @@ class ConservationFrameModule:
     @staticmethod
     def _empty_result(*, status: str) -> dict[str, Any]:
         """Shape an output dict with every metric ``None`` and a reason code."""
-        out: dict[str, Any] = {f: None for f in _METRIC_FIELDS}
-        out.update({_canonical_key(f): None for f in _METRIC_FIELDS})
-        out["summary"] = {"status": status}
-        return out
+        return empty_result(status)
 
 
 _COMPLEMENT = str.maketrans("ACGTNacgtn-", "TGCANtgcan-")

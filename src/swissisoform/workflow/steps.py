@@ -119,9 +119,7 @@ def run_protein_step(step: str, catalog: Catalog, chunk: int) -> list[Row]:
     return rows
 
 
-def run_shard_step(
-    step: str, catalog: Catalog, shard: int, layer_dir: Path | None = None
-) -> list[Row]:
+def run_shard_step(step: str, catalog: Catalog, shard: int) -> list[Row]:
     """Run a shard step's modules over one shard's genes, as the full pipeline does."""
     from swissisoform.runner import build_pipeline
 
@@ -134,8 +132,6 @@ def run_shard_step(
         catalog.config(), _empty_preds(), ref, genes, skip=ALL_MODULES - set(names)
     )
     pipeline.run(genes)
-    if layer_dir is not None:
-        _write_shard_layers(pipeline, layer_dir, shard)
 
     rows: list[Row] = []
     for gene in genes:
@@ -162,21 +158,40 @@ def run_shard_step(
 
 
 #: Steps that write layers (a store directory at ``--out``), not stage-1 results.
-LAYER_STEPS = ("variants", "initiation")
+LAYER_STEPS = ("variants", "initiation", "conservationframe")
 
-#: Shard steps whose ``--out`` is a directory holding both their stage-1 results
-#: (``results.parquet``, replayed by compare) and the layers they also write.
-RESULTS_AND_LAYER_STEPS = ("conservationframe",)
+#: A step's results file inside its output directory (generef until it moves to the catalog).
 RESULTS_IN_DIR = "results.parquet"
 
 
-def _write_shard_layers(pipeline: Any, out: Path, shard: int) -> None:
+def frame_layers(module: Any, sites: list, out: Path, part: str) -> dict[str, dict]:
+    """Score each site's frame and write the layers; returns the module's dicts by tis_id."""
     from swissisoform.layers import LayerStore
     from swissisoform.layers.frame import write_frame_layers
 
-    for mod in pipeline.site_modules:
-        if getattr(mod, "species_log", None) is not None:
-            write_frame_layers(mod.species_log, LayerStore(out), f"shard_{shard}")
+    results = {s.tis_id: module.annotate_site(s) for s in sites}
+    write_frame_layers(
+        module.species_log,
+        LayerStore(out),
+        part,
+        site_status={t: r["summary"]["status"] for t, r in results.items()},
+        hal_path=module.hal_path,
+        depth_map=module.depth_map,
+    )
+    return results
+
+
+def run_frame_step(catalog: Catalog, shard: int, out: Path) -> int:
+    """Primate/mammalian frame integrity of the shard's ORFs, written as layers."""
+    from swissisoform.conservation_frame.module import ConservationFrameModule
+
+    Path(out).mkdir(parents=True, exist_ok=True)
+    if "conservation_frame" in catalog.skip:
+        return 0
+    genes = catalog.assemble_shard(shard, catalog.load_reference())
+    sites = [s for g in genes for s in g.tis_sites]
+    module = ConservationFrameModule(catalog.config())
+    return len(frame_layers(module, sites, out, f"shard_{shard}"))
 
 
 def run_variants_step(catalog: Catalog, shard: int, out: Path) -> int:
@@ -291,13 +306,11 @@ def run_step(step: str, catalog: Catalog, unit: int, out: Path) -> int:
         n = write_protein_layers(step, catalog, unit, out)
         logger.info("step %s chunk %d: %d proteins -> %s", step, unit, n, out)
         return n
-    if step in RESULTS_AND_LAYER_STEPS:
-        Path(out).mkdir(parents=True, exist_ok=True)
-        n = write_results(Path(out) / RESULTS_IN_DIR, run_shard_step(step, catalog, unit, out))
-        logger.info("step %s shard %d: %d results + layers -> %s", step, unit, n, out)
-        return n
     if step in LAYER_STEPS:
-        layer_step = run_initiation_step if step == "initiation" else run_variants_step
+        layer_step = {
+            "initiation": run_initiation_step,
+            "conservationframe": run_frame_step,
+        }.get(step, run_variants_step)
         n = layer_step(catalog, unit, out)
         logger.info("step %s unit %d: %d layer rows -> %s", step, unit, n, out)
         return n

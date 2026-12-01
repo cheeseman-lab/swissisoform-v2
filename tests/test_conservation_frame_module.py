@@ -88,11 +88,7 @@ class TestDeepestIntact:
     """End-to-end: tree supplied via config, alignment faked via monkeypatch."""
 
     def test_picks_deepest_intact_species(self, monkeypatch, tmp_path):
-        newick = (
-            "(((hg38,panTro6)hominid,"
-            "(rheMac10,calJac4)simian)primate,"
-            "mm10)euarchontoglires;"
-        )
+        newick = "(((hg38,panTro6)hominid,(rheMac10,calJac4)simian)primate,mm10)euarchontoglires;"
         fake_hal = tmp_path / "fake.hal"
         fake_hal.write_bytes(b"")
         cfg = PipelineConfig(
@@ -143,7 +139,10 @@ class TestDeepestIntact:
         monkeypatch.setattr(
             mod,
             "_fetch_alignment",
-            lambda chrom, intervals, strand: (ref, {sp: ref for sp in ("panTro6", "rheMac10", "mm10")}),
+            lambda chrom, intervals, strand: (
+                ref,
+                {sp: ref for sp in ("panTro6", "rheMac10", "mm10")},
+            ),
         )
         site = _tis()
         site.orf_exons = [(1000, 1030)]
@@ -203,3 +202,63 @@ class TestRevcomp:
 
     def test_lowercase(self):
         assert _revcomp_maf("atGc") == "gCat"
+
+
+def test_frame_from_layers_matches_the_module(monkeypatch, tmp_path):
+    """Compare's dict, rebuilt from the layers, equals the module's for every outcome."""
+    from swissisoform.layers import LayerStore
+    from swissisoform.layers.frame import FrameLayer
+    from swissisoform.workflow.steps import frame_layers
+
+    newick = "(((hg38,panTro6)hominid,(rheMac10,calJac4)simian)primate,mm10)euarchontoglires;"
+    fake_hal = tmp_path / "fake.hal"
+    fake_hal.write_bytes(b"")
+    cfg = PipelineConfig(
+        conservation=ConservationConfig(
+            hal_path=fake_hal,
+            hal_tree_newick=newick,
+            primate_species=["panTro6", "rheMac10", "calJac4"],
+            mammalian_species=["panTro6", "rheMac10", "mm10"],
+        ),
+    )
+    mod = ConservationFrameModule(cfg)
+    monkeypatch.setattr(mod, "_available", True)
+    ref = "ATGAAACCCGGGTAA"
+    aligned = {
+        "panTro6": ref,
+        "rheMac10": "ATGAAAC-CGGGTAA",  # frameshift
+        "calJac4": "ATGAAATAAGGGTAA",  # premature stop
+        "mm10": "---------------",  # unaligned
+    }
+
+    def fake_fetch(chrom, intervals, strand):
+        # The canonical region of site 2 has no alignment.
+        missing = ([(5050, 5080)], [(6000, 6030)])
+        return (None, {}) if intervals in missing else (ref, aligned)
+
+    monkeypatch.setattr(mod, "_fetch_alignment", fake_fetch)
+    sites = []
+    for i, (orf, canon) in enumerate(
+        [
+            ([(1000, 1030)], [(1050, 1080)]),  # ok, canonical ok
+            ([(2000, 2030)], []),  # ok, no canonical skeleton
+            ([(5000, 5030)], [(5050, 5080)]),  # ok, canonical no_alignment
+            ([], [(3050, 3080)]),  # no_skeleton
+            ([(4000, 4030)], [(4000, 4030)]),  # no_unique_region
+            ([(6000, 6030)], [(6050, 6080)]),  # no_alignment
+        ]
+    ):
+        s = _tis()
+        s.tis_id = f"tis{i}"
+        s.orf_exons, s.canonical_orf_exons = orf, canon
+        sites.append(s)
+    want = frame_layers(mod, sites, tmp_path / "layers", "shard_0")
+    layer = FrameLayer(LayerStore(tmp_path / "layers"))
+    for s in sites:
+        assert layer.annotate_site(s) == want[s.tis_id], s.tis_id
+    assert {w["summary"]["status"] for w in want.values()} == {
+        "ok",
+        "no_skeleton",
+        "no_unique_region",
+        "no_alignment",
+    }
