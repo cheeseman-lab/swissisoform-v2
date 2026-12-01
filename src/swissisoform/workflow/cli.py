@@ -6,7 +6,7 @@ selection as a normal run).
     swissiso module run <step> --catalog <dir> --unit <k> --out <file.parquet>
     swissiso pepquery search --peptides <chunk.txt> --dataset <name> --cpu N --out <dir>
     swissiso pepquery collect --searches <dir>... --out <layer dir>
-    swissiso compare --catalog <dir> --shard <k> --results <file>... [--pepquery <dir>] --out <dir>
+    swissiso compare --catalog <dir> --shard <k> --layers <dir>... [--pepquery <dir>] --out <dir>
     swissiso steps [--unit protein|shard]
 """
 
@@ -49,10 +49,11 @@ def _parser() -> argparse.ArgumentParser:
     coll.add_argument("--catalog", type=Path, default=None, help="also write per-protein peptides")
     coll.add_argument("--out", type=Path, required=True)
 
-    cmp_ = sub.add_parser("compare", help="attach step results to a shard; compare, score, write")
+    cmp_ = sub.add_parser("compare", help="read a shard's layers; compare, score, write")
     cmp_.add_argument("--catalog", type=Path, required=True)
     cmp_.add_argument("--shard", type=int, required=True)
-    cmp_.add_argument("--results", type=Path, nargs="+", required=True)
+    cmp_.add_argument("--layers", type=Path, nargs="+", required=True,
+                      help="every step's output directory for this shard")
     cmp_.add_argument("--pepquery", type=Path, default=None)
     cmp_.add_argument("--out", type=Path, required=True)
 
@@ -103,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
         from swissisoform.workflow.catalog import Catalog
         from swissisoform.workflow.steps import compare_shard
 
-        compare_shard(Catalog.open(args.catalog), args.shard, args.results, args.out,
+        compare_shard(Catalog.open(args.catalog), args.shard, args.layers, args.out,
                       pepquery_json=args.pepquery)
         return 0
 

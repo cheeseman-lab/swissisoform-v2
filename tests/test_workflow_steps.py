@@ -1,10 +1,9 @@
-"""The workflow's step plumbing: result round trip, step coverage, PepQuery collect."""
+"""The workflow's step plumbing: step coverage, PepQuery collect, the catalog's tables."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 from swissisoform.evidence.d3_mass_spec.massspec import _parse_pepquery_output
@@ -13,7 +12,6 @@ from swissisoform.layers.massspec import read_validated
 from swissisoform.references import ALL_GENE_MODULES, ALL_PROTEIN_MODULES, ALL_SITE_MODULES
 from swissisoform.workflow import pepquery
 from swissisoform.workflow.catalog import annotated_proteins
-from swissisoform.workflow.results import read_results, write_results
 from swissisoform.workflow.steps import (
     COMPARE_MODULES,
     PROTEIN_STEPS,
@@ -22,27 +20,12 @@ from swissisoform.workflow.steps import (
 )
 
 
-def test_results_round_trip_exactly(tmp_path: Path) -> None:
-    value = {
-        "pI": 6.123456789012345,
-        "hits": [{"name": "x", "pos": 3, "score": np.float32(0.1)}],
-        "arr": np.arange(3.0),
-        "missing": None,
-    }
-    path = tmp_path / "r.parquet"
-    rows = [("biophysics", "protein", "h1", value), ("conservation", "site", "t1", {})]
-    write_results(path, rows)
-    got = read_results([path])
-    back = got[("biophysics", "protein", "h1")]
-    assert back["pI"] == value["pI"] and back["missing"] is None
-    assert back["hits"][0]["score"] == np.float32(0.1)
-    assert np.array_equal(back["arr"], value["arr"])
-    assert read_results([path], keys={"t1"}) == {("conservation", "site", "t1"): {}}
+def test_an_unknown_step_is_refused(tmp_path: Path) -> None:
+    from swissisoform.workflow.catalog import Catalog
+    from swissisoform.workflow.steps import run_step
 
-
-def test_an_unknown_side_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="side"):
-        write_results(tmp_path / "r.parquet", [("m", "isoform", "k", 1)])
+    with pytest.raises(ValueError):
+        run_step("nosuchstep", Catalog(root=tmp_path, meta={"skip": []}), 0, tmp_path / "out")
 
 
 def test_every_module_runs_in_exactly_one_step() -> None:

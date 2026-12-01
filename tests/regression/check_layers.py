@@ -1,12 +1,11 @@
-"""Step 2 gate: the layers reproduce what today's modules return and read, on real data.
+"""Layer gates on real data: each layer reproduces what its module returns.
 
-    python tests/regression/check_layers.py --catalog <dir> --results <dir> --out <dir>
+    python tests/regression/check_layers.py --catalog <dir> --out <dir> [--only] [checks...]
 
-* motifs / domains / localization: today's per-protein dicts (stage-1 results)
-  -> layers -> back, identical;
-* GPU sources: every protein's tracks equal the cache arrays, length L;
-* conservation: today's BigWig ``stats`` mean over each site's unique/shared
-  intervals vs the mean of per-base values over the same intervals.
+Always (unless ``--only``): GPU sources, conservation, compare-from-layers,
+variants. Opt-in: ``--protein-modules`` (reruns them), ``--initiation``,
+``--sse``, ``--conservation-units``, ``--frame`` (HAL), ``--alphamissense``,
+``--searches`` / ``--validated`` (mass spec).
 
 Prints one line per check and exits 1 on any mismatch.
 """
@@ -27,7 +26,6 @@ from swissisoform.layers.sources import gpu_sources
 from swissisoform.plm.embed import load_cache as load_plm
 from swissisoform.plm.sae import load_sae_cache
 from swissisoform.structure.fold import load_cache as load_fold
-from swissisoform.workflow.results import read_results
 
 
 def same(a, b) -> bool:
@@ -54,17 +52,25 @@ def read_fasta(path: Path) -> dict[str, str]:
     return out
 
 
-def check_protein_modules(catalog: Path, results: Path, out: Path) -> bool:
+def check_protein_modules(catalog: Path, out: Path) -> bool:
+    """Each protein module's dict, written as layers and read back, is unchanged."""
+    from swissisoform.workflow.catalog import Catalog
+    from swissisoform.workflow.steps import PROTEIN_STEPS, run_protein_step
+
+    cat = Catalog.open(catalog)
     seqs: dict[str, str] = {}
     for f in sorted((catalog / "protein_chunks").glob("*.fa")):
         seqs.update(read_fasta(f))
+    rows = [
+        r
+        for step in PROTEIN_STEPS
+        for i in range(cat.meta["n_protein_chunks"])
+        for r in run_protein_step(step, cat, i)
+    ]
     store = LayerStore(out)
     ok = True
     for module, adapter in ADAPTERS.items():
-        files = sorted(results.glob(f"{module}_chunk_*.parquet"))
-        today = {
-            k: v for (m, side, k), v in read_results(files).items() if m == _result_module(module)
-        }
+        today = {k: v for m, _side, k, v in rows if m == _result_module(module)}
         write_module_layers(module, today, store, "check", seqs)
         bad = [k for k, v in today.items() if not same(adapter.from_layers(store, k, seqs[k]), v)]
         print(f"{module}: {len(today) - len(bad)}/{len(today)} proteins identical")
@@ -514,7 +520,6 @@ def check_conservation_units(catalog: Path, out: Path) -> bool:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--catalog", type=Path, required=True)
-    ap.add_argument("--results", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--validated", type=Path, help="a PEPQUERY_COLLECT validated.json")
     ap.add_argument("--frame", action="store_true", help="also rerun conservationframe (HAL)")
@@ -527,16 +532,20 @@ def main() -> int:
         "--conservation-units", action="store_true", help="check per-unit conservation layers"
     )
     ap.add_argument("--only", action="store_true", help="skip the checks that always run")
+    ap.add_argument(
+        "--protein-modules", action="store_true", help="rerun the protein modules (slow)"
+    )
     a = ap.parse_args()
     results = []
     if not a.only:
         results += [
-            check_protein_modules(a.catalog, a.results, a.out),
             check_gpu(a.catalog),
             check_conservation(a.catalog, a.out),
             check_compare(a.catalog),
             check_variants(a.catalog, a.out),
         ]
+    if a.protein_modules:
+        results.append(check_protein_modules(a.catalog, a.out))
     if a.initiation:
         results.append(check_initiation(a.catalog, a.out))
     if a.sse:

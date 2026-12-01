@@ -222,7 +222,7 @@ process COMPARE {
     script:
     """
     swissiso compare --catalog ${catalog} --shard ${shard} \\
-        --results shard_results/* protein_results/* \\
+        --layers shard_results/* protein_results/* \\
         --pepquery ${validated} --out ${params.campaign}_shard_${shard}
     """
 }

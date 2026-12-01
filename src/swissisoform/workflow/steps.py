@@ -1,12 +1,11 @@
-"""The steps: which modules each runs, over what unit, and how compare puts them back.
+"""The steps: which modules each runs, over what unit, and how compare reads them back.
 
-Each step builds its modules with ``runner.build_pipeline`` (every other module
-skipped), so a module is constructed exactly as in a single-process run.
-Protein steps call their modules on each protein of a chunk; shard steps run
-the pipeline over the shard's genes. ``compare_shard`` then replays every
-stored result through an :class:`~swissisoform.pipeline.AnnotationPipeline` of
-lookup modules in the original module order, runs the mass-spec module on the
-campaign's PepQuery results, and hands the genes to ``runner.finish``.
+Every step writes layers (a store directory at ``--out``). Protein steps call
+their modules on each protein of a chunk; shard steps write genome- or
+site-keyed layers for the shard's ORFs. ``compare_shard`` builds each module's
+dict from the layers (``compare.layered``), runs the mass-spec module on the
+campaign's PepQuery results, attaches the catalog's generef, and hands the
+genes to ``runner.finish``.
 """
 
 from __future__ import annotations
@@ -25,9 +24,11 @@ from swissisoform.references import (
     ALL_SITE_MODULES,
 )
 from swissisoform.workflow.catalog import Catalog
-from swissisoform.workflow.results import Row, read_results, write_results
 
 logger = logging.getLogger(__name__)
+
+#: (module, side, key, value): one protein module's result for one protein.
+Row = tuple[str, str, str, Any]
 
 ALL_MODULES = set(ALL_PROTEIN_MODULES) | set(ALL_SITE_MODULES) | set(ALL_GENE_MODULES)
 
@@ -90,14 +91,6 @@ def active_modules(step: str, skip: set[str]) -> list[str]:
     return [m for m in modules if m not in skip]
 
 
-def _protein_key(gene_name: str, module: Any, protein: str) -> str:
-    """Key for a protein module's result: gene-qualified if it reads the gene name."""
-    from swissisoform.pipeline import _annotate_param_names
-
-    h = protein_hash(protein)
-    return f"{gene_name}|{h}" if "gene_name" in _annotate_param_names(module.annotate) else h
-
-
 def run_protein_step(step: str, catalog: Catalog, chunk: int) -> list[Row]:
     """Run a protein step's modules on every protein of one chunk."""
     from swissisoform.runner import build_pipeline, precompute_protein_tool
@@ -120,49 +113,8 @@ def run_protein_step(step: str, catalog: Catalog, chunk: int) -> list[Row]:
     return rows
 
 
-def run_shard_step(step: str, catalog: Catalog, shard: int) -> list[Row]:
-    """Run a shard step's modules over one shard's genes, as the full pipeline does."""
-    from swissisoform.runner import build_pipeline
-
-    names = active_modules(step, catalog.skip)
-    if not names:
-        return []
-    ref = catalog.load_reference()
-    genes = catalog.assemble_shard(shard, ref)
-    pipeline = build_pipeline(
-        catalog.config(), _empty_preds(), ref, genes, skip=ALL_MODULES - set(names)
-    )
-    pipeline.run(genes)
-
-    rows: list[Row] = []
-    for gene in genes:
-        for mod in pipeline.protein_modules:
-            name = mod.MODULE_NAME
-            key = _protein_key(gene.gene_name, mod, gene.canonical_protein)
-            rows.append((name, "protein", key, gene.canonical_annotations[name]))
-        for mod in pipeline.gene_modules:
-            name = mod.MODULE_NAME
-            rows.append((name, "gene", gene.gene_name, gene.gene_annotations[name]))
-        for site in gene.tis_sites:
-            for mod in pipeline.protein_modules:
-                name = mod.MODULE_NAME
-                key = _protein_key(site.gene_name, mod, site.isoform_protein)
-                rows.append((name, "protein", key, site.isoform_annotations[name]))
-            for mod in pipeline.site_modules:
-                name = mod.MODULE_NAME
-                rows.append((name, "site", site.tis_id, site.isoform_annotations[name]))
-                if name in site.canonical_annotations:
-                    rows.append(
-                        (name, "site_canonical", site.tis_id, site.canonical_annotations[name])
-                    )
-    return rows
-
-
 #: Steps that write layers (a store directory at ``--out``), not stage-1 results.
 LAYER_STEPS = ("variants", "initiation", "conservationframe")
-
-#: A step's results file inside its output directory (generef until it moves to the catalog).
-RESULTS_IN_DIR = "results.parquet"
 
 
 def frame_layers(module: Any, sites: list, out: Path, part: str) -> dict[str, dict]:
@@ -298,7 +250,7 @@ def write_protein_layers(step: str, catalog: Catalog, chunk: int, out: Path) -> 
 
 
 def run_step(step: str, catalog: Catalog, unit: int, out: Path) -> int:
-    """Run one step over one unit (protein chunk or shard) and write its results."""
+    """Run one step over one unit (protein chunk or shard) and write its layers to *out*."""
     if step == "conservation":
         n = run_conservation_step(catalog, unit, out)
         logger.info("step conservation shard %d: %d bases -> %s", unit, n, out)
@@ -315,32 +267,10 @@ def run_step(step: str, catalog: Catalog, unit: int, out: Path) -> int:
         n = layer_step(catalog, unit, out)
         logger.info("step %s unit %d: %d layer rows -> %s", step, unit, n, out)
         return n
-    if step in PROTEIN_STEPS:
-        rows = run_protein_step(step, catalog, unit)
-    else:
-        rows = run_shard_step(step, catalog, unit)
-    n = write_results(out, rows)
-    logger.info("step %s unit %d: %d results -> %s", step, unit, n, out)
-    return n
+    raise ValueError(f"unknown step {step!r}")
 
 
 # ── Compare ──────────────────────────────────────────────────────────────
-
-
-class _Missing(KeyError):
-    pass
-
-
-class _Lookup:
-    def __init__(self, results: dict, name: str) -> None:
-        self.MODULE_NAME = name
-        self._results = results
-
-    def _get(self, side: str, key: str) -> Any:
-        try:
-            return self._results[(self.MODULE_NAME, side, key)]
-        except KeyError:
-            raise _Missing(f"no {self.MODULE_NAME} result for {side} {key}") from None
 
 
 class _LayerProtein:
@@ -355,33 +285,6 @@ class _LayerProtein:
 
     def annotate(self, protein: str) -> dict[str, Any]:
         return self._adapter.from_layers(self._store, protein_hash(protein), protein)
-
-
-class _SiteLookup(_Lookup):
-    def annotate_site(self, site: Any) -> dict[str, Any]:
-        return self._get("site", site.tis_id)
-
-    def annotate_canonical_site(self, site: Any) -> dict[str, Any] | None:
-        # The pipeline stores a canonical twin only when the module returned one.
-        return self._results.get((self.MODULE_NAME, "site_canonical", site.tis_id))
-
-
-class _GeneLookup(_Lookup):
-    def annotate_gene(self, gene: Any) -> dict[str, Any]:
-        return self._get("gene", gene.gene_name)
-
-
-def _shard_keys(genes: list) -> set[str]:
-    keys: set[str] = set()
-    for gene in genes:
-        keys.add(gene.gene_name)
-        proteins = [(gene.gene_name, gene.canonical_protein)]
-        proteins += [(s.gene_name, s.isoform_protein) for s in gene.tis_sites]
-        for gene_name, seq in proteins:
-            h = protein_hash(seq)
-            keys.update({h, f"{gene_name}|{h}"})
-        keys.update(s.tis_id for s in gene.tis_sites)
-    return keys
 
 
 def _massspec_peptides(genes: list, pepquery: Path | None) -> dict:
@@ -407,12 +310,12 @@ def _massspec_peptides(genes: list, pepquery: Path | None) -> dict:
 def compare_shard(
     catalog: Catalog,
     shard: int,
-    result_files: list[Path],
+    layer_dirs: list[Path],
     out_dir: Path,
     pepquery_json: Path | None = None,
 ) -> Path:
-    """Attach every step's results to the shard's genes, then compare, score, tag, write."""
-    from swissisoform.compare.layered import COMPARE_SITE, LayerCompare, clinical_from_layers
+    """Build the shard's modules from every step's layers, then compare, score, tag, write."""
+    from swissisoform.compare.layered import LayerCompare, clinical_from_layers
     from swissisoform.evidence.d3_mass_spec import MassSpecModule
     from swissisoform.layers import LayerStore
     from swissisoform.layers.sources import gpu_sources
@@ -424,10 +327,6 @@ def compare_shard(
     spec = catalog.spec(out_dir=out_dir)
     ref = catalog.load_reference()
     genes = catalog.assemble_shard(shard, ref)
-    layer_dirs = [Path(f) for f in result_files if Path(f).is_dir()]
-    result_paths = [Path(f) for f in result_files if not Path(f).is_dir()]
-    result_paths += [d / RESULTS_IN_DIR for d in layer_dirs if (d / RESULTS_IN_DIR).exists()]
-    results = read_results(result_paths, keys=_shard_keys(genes))
     store = LayerStore(catalog.root / "layers", extra_roots=layer_dirs, **gpu_sources())
     ctx = {}
     if not {"clinical", "variant_intersection"} <= skip:
@@ -445,11 +344,7 @@ def compare_shard(
             )
         else:
             protein_mods.append(_LayerProtein(name, store))
-    site_mods = [
-        LayerCompare(n, store, cfg, ctx) if n in COMPARE_SITE else _SiteLookup(results, n)
-        for n in ALL_SITE_MODULES
-        if n not in skip
-    ]
+    site_mods = [LayerCompare(n, store, cfg, ctx) for n in ALL_SITE_MODULES if n not in skip]
     # The catalog holds generef only when its reference table existed, as
     # build_pipeline adds the module only then.
     generef = catalog.generef() if "generef" not in skip else None
