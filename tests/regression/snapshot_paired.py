@@ -10,10 +10,12 @@ Usage:
     python tests/regression/snapshot_paired.py compare --paired <path>  # compare a scratch run
     ... --baseline tests/regression/baseline/cheeseman_test.parquet       # another baseline
 """
+
 from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -47,18 +49,18 @@ REL_TOL = 1e-9
 ABS_TOL = {"signalp": 1e-4, "targetp": 1e-4}
 #: Fields holding a file path: compared after resolving symlinks, so two checkouts
 #: reaching one file through their own ``data`` link agree.
-PATH_FIELDS = ("hal_path",)
+PATH_FIELDS = ("hal_path", "phylop_bigwig", "phastcons_bigwig")
+#: PIRSR hits' E-values: InterProScan runs PIRSR with ``hmmsearch`` and no fixed Z,
+#: so the E-value scales with the number of proteins per call (0.83-0.94x seen).
+#: Nothing downstream reads ``score``; names and positions stay exact.
+BATCH_SCORE_RTOL = {"PIRSR": 0.2}
+_NUM = re.compile(r"-?\d+\.\d+")
 
 
 def _close(a, b, atol: float) -> bool:
     """Equal, NaN == NaN, floats within tolerance, recursing into dicts / lists / arrays."""
     if isinstance(a, dict) and isinstance(b, dict):
-        return a.keys() == b.keys() and all(
-            _close(os.path.realpath(a[k]), os.path.realpath(b[k]), atol)
-            if k in PATH_FIELDS and isinstance(a[k], str) and isinstance(b[k], str)
-            else _close(a[k], b[k], atol)
-            for k in a
-        )
+        return a.keys() == b.keys() and all(_close_field(a, b, k, atol) for k in a)
     if isinstance(a, (list, tuple, np.ndarray)) and isinstance(b, (list, tuple, np.ndarray)):
         return len(a) == len(b) and all(_close(x, y, atol) for x, y in zip(a, b))
     if isinstance(a, (float, np.floating)) and isinstance(b, (float, np.floating)):
@@ -67,11 +69,33 @@ def _close(a, b, atol: float) -> bool:
         return bool(np.isclose(a, b, rtol=REL_TOL, atol=atol))
     if a is None or b is None:
         return a is b or (pd.isna(a) and pd.isna(b))
+    if atol and isinstance(a, str) and isinstance(b, str) and a != b:
+        # Probabilities printed inside text, e.g. SignalP's "CS pos: 23-24. Pr: 0.9078".
+        na, nb = _NUM.findall(a), _NUM.findall(b)
+        return (
+            _NUM.split(a) == _NUM.split(b)
+            and len(na) == len(nb)
+            and all(
+                np.isclose(float(x), float(y), rtol=0.0, atol=atol * (1 + 1e-9))
+                for x, y in zip(na, nb)
+            )
+        )
     return bool(a == b)
 
 
+def _close_field(a: dict, b: dict, k, atol: float) -> bool:
+    x, y = a[k], b[k]
+    if k in PATH_FIELDS and isinstance(x, str) and isinstance(y, str):
+        return _close(os.path.realpath(x), os.path.realpath(y), atol)
+    same_db = k == "score" and a.get("db") == b.get("db")
+    rtol = BATCH_SCORE_RTOL.get(a.get("db")) if same_db else None
+    if rtol is not None and isinstance(x, float) and isinstance(y, float):
+        return bool(np.isclose(x, y, rtol=rtol, atol=0.0))
+    return _close(x, y, atol)
+
+
 def compare(paired: Path = PAIRED, baseline: Path = BASELINE) -> bool:
-    """Exact, except floats within ``REL_TOL`` / ``ABS_TOL`` and resolved ``PATH_FIELDS``."""
+    """Exact, except the tolerances above and resolved ``PATH_FIELDS``."""
     if not baseline.exists():
         print(f"no baseline at {baseline} — run `capture` first")
         return False
