@@ -222,6 +222,27 @@ def run_initiation_step(catalog: Catalog, shard: int, out: Path) -> int:
         return write_kozak(orfs, fasta, LayerStore(out), f"shard_{shard}")
 
 
+def run_sse_step(catalog: Catalog, proteins: Path, out: Path) -> int:
+    """Assign P-SEA secondary structure to every folded protein of a FASTA (a FOLD chunk)."""
+    from swissisoform.layers import LayerStore
+    from swissisoform.layers.sse import write_sse
+    from swissisoform.structure.fold import DEFAULT_CACHE_DIR, load_cache
+    from swissisoform.structure.module import DEFAULT_BACKEND
+
+    Path(out).mkdir(parents=True, exist_ok=True)
+    if "structure" in catalog.skip:
+        return 0
+    cfg = catalog.config()
+    backend = cfg.structure.backend if cfg.structure else DEFAULT_BACKEND
+
+    def cif_path(h: str) -> str | None:
+        fold = load_cache(h, DEFAULT_CACHE_DIR, backend)
+        return None if fold is None else (fold.get("cif_path") or "")
+
+    hashes = read_fasta(proteins)
+    return write_sse(hashes, cif_path, LayerStore(out), Path(proteins).stem)
+
+
 def write_protein_layers(step: str, catalog: Catalog, chunk: int, out: Path) -> int:
     """Run a protein step on one chunk and write each module's results as layers."""
     from swissisoform.layers import LayerStore

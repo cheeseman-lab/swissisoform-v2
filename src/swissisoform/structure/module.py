@@ -94,6 +94,7 @@ class StructureModule:
         cache_dir: Path | str = DEFAULT_CACHE_DIR,
         backend: str = DEFAULT_BACKEND,
         load_fold: Callable[[str], dict[str, Any] | None] | None = None,
+        load_sse: Callable[[str], str | None] | None = None,
     ) -> None:
         """Initialize the module.
 
@@ -104,11 +105,21 @@ class StructureModule:
                 ``"boltz"`` or ``"chai"``).
             load_fold: ``protein_hash -> load_cache``-shaped dict; default the
                 fold cache. Compare passes the ``fold`` layers' reader.
+            load_sse: ``protein_hash -> P-SEA string``; default assigns it from
+                the fold's CIF. Compare passes the ``sse`` layer's reader.
         """
         self.config = config
         self.cache_dir = Path(cache_dir)
         self.backend = backend
         self._load_fold = load_fold or (lambda h: load_cache(h, self.cache_dir, self.backend))
+        self._load_sse = load_sse
+
+    def _assign(self, protein: str, entry: dict[str, Any] | None) -> str | None:
+        if not entry:
+            return None
+        if self._load_sse is not None:
+            return self._load_sse(protein_hash(protein))
+        return annotate_sse(entry.get("cif_path"))
 
     def _load(self, protein: str) -> dict[str, Any] | None:
         if not protein:
@@ -161,9 +172,7 @@ class StructureModule:
             "canonical_hash": (
                 protein_hash(site.canonical_protein) if site.canonical_protein else None
             ),
-            "isoform_hash": (
-                protein_hash(site.isoform_protein) if site.isoform_protein else None
-            ),
+            "isoform_hash": (protein_hash(site.isoform_protein) if site.isoform_protein else None),
         }
 
     def annotate_site(self, site: TranslationInitiationSite) -> dict[str, Any]:
@@ -310,8 +319,8 @@ class StructureModule:
             "sse_canonical": None,
             "sse_all_elements": [],
         }
-        sse_iso = annotate_sse((iso or {}).get("cif_path")) if iso else None
-        sse_can = annotate_sse((can or {}).get("cif_path")) if can else None
+        sse_iso = self._assign(site.isoform_protein, iso)
+        sse_can = self._assign(site.canonical_protein, can)
         out["sse_isoform"] = sse_iso
         out["sse_canonical"] = sse_can
 

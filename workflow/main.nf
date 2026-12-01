@@ -7,7 +7,7 @@
  *
  *   CATALOG ─► protein chunks, peptide chunks, gene shards, proteins.fa
  *     ├─► ESMC (GPU) ─► SAE (GPU) ─► VARIANTS (COMPARE reads the esmc/sae layers)
- *     ├─► FOLD (GPU) ─────────────► COMPARE (structure from the fold layers)
+ *     ├─► FOLD (GPU) ─► SSE (per FOLD chunk) ─► COMPARE (structure from the fold, sse layers)
  *     ├─► BIOPHYSICS, MOTIFS, LOCALIZATION, SIGNALP, TARGETP, DOMAINS (per protein chunk) ─┐
  *     ├─► INITIATION, CONSERVATIONFRAME, GENEREF (per shard) ──────────────────────────────┼─► COMPARE (per shard) ─► MERGE
  *     └─► MASSSPEC_SEARCH (peptide chunk × dataset) ─► PEPQUERY_COLLECT ────────────────────┘
@@ -153,6 +153,24 @@ process FOLD {
 }
 
 
+// P-SEA over every protein FOLD folded (proteins.fa, in FOLD's chunks).
+process SSE {
+    tag "${chunk.baseName}"
+    label 'step'
+
+    input:
+    tuple path(chunk), path(catalog), val(rerun), val(ready)
+
+    output:
+    path "sse_${chunk.baseName}"
+
+    script:
+    """
+    swissiso sse --catalog ${catalog} --proteins ${chunk} --out sse_${chunk.baseName}
+    """
+}
+
+
 process MASSSPEC_SEARCH {
     tag "${dataset} chunk ${chunk}"
     label 'massspec'
@@ -256,7 +274,9 @@ workflow {
             LOCALIZATION(proteinUnits(chunks, 'localization')),
             SIGNALP(proteinUnits(chunks, 'signalp')),
             TARGETP(proteinUnits(chunks, 'targetp')),
-            DOMAINS(proteinUnits(chunks, 'domains'))
+            DOMAINS(proteinUnits(chunks, 'domains')),
+            SSE(gpu_chunks.combine(catalog).combine(fold_done)
+                .map { f, c, r -> tuple(f, c, token('sse'), r) })
         )
         .collect()
 

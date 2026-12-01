@@ -96,6 +96,50 @@ def test_structure_from_layers_matches_the_module(tmp_path: Path, synthetic_gene
         assert same(run(s), module.annotate_site(s)), s.tis_id
 
 
+def test_sse_from_layer_matches_the_module(tmp_path: Path, synthetic_genes, monkeypatch) -> None:
+    import swissisoform.layers.sse as sse_layer
+    import swissisoform.structure.module as structure_module
+    from swissisoform.structure.module import StructureModule
+
+    rng = np.random.default_rng(3)
+    proteins = {
+        protein_hash(q): q.rstrip("*")
+        for g in synthetic_genes
+        for s in g.tis_sites
+        for q in (s.isoform_protein, s.canonical_protein)
+        if q
+    }
+    # A P-SEA string per CIF; one unreadable structure (None) and one empty assignment.
+    assigned = {h: "".join(rng.choice(list("aabbccc"), len(q))) for h, q in proteins.items()}
+    hs = sorted(proteins)
+    assigned[hs[0]], assigned[hs[1]] = None, ""
+    fake = lambda cif: assigned[Path(cif).stem] if cif else None  # noqa: E731
+    monkeypatch.setattr(structure_module, "annotate_sse", fake)
+    monkeypatch.setattr(sse_layer, "annotate_sse", fake)
+
+    folds = {
+        h: {
+            "cif_path": f"/nowhere/{h}.cif",
+            "confidence": {"plddt": rng.random(len(q)).round(4).tolist()},
+            "metrics": {"status": "ok", "ptm": 0.5, "length": len(q)},
+        }
+        for h, q in proteins.items()
+        if h != hs[2]  # one protein without a fold: not_run
+    }
+    store = LayerStore(tmp_path)
+    sse_layer.write_sse(hs, lambda h: (folds.get(h) or {}).get("cif_path"), store, "chunk_0")
+    for h in hs:
+        want = assigned[h] if h in folds else None
+        assert sse_layer.read_sse(store, h) == want, h
+
+    module = StructureModule(PipelineConfig(), load_fold=folds.get)
+    layered = StructureModule(
+        PipelineConfig(), load_fold=folds.get, load_sse=lambda h: sse_layer.read_sse(store, h)
+    )
+    for s in (s for g in synthetic_genes for s in g.tis_sites):
+        assert same(layered.annotate_site(s), module.annotate_site(s)), s.tis_id
+
+
 class _Genome:
     """A ``pysam.FastaFile`` stand-in over one random chromosome."""
 

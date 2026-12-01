@@ -32,6 +32,11 @@ def _parser() -> argparse.ArgumentParser:
                      help="protein chunk index (protein steps) or shard index (shard steps)")
     run.add_argument("--out", type=Path, required=True)
 
+    sse = sub.add_parser("sse", help="P-SEA secondary structure of one FOLD chunk's proteins")
+    sse.add_argument("--catalog", type=Path, required=True)
+    sse.add_argument("--proteins", type=Path, required=True, help="the chunk's FASTA")
+    sse.add_argument("--out", type=Path, required=True)
+
     pq = sub.add_parser("pepquery", help="PepQuery search and collect")
     pq_sub = pq.add_subparsers(dest="pepquery_cmd", required=True)
     search = pq_sub.add_parser("search")
@@ -75,6 +80,14 @@ def main(argv: list[str] | None = None) -> int:
         from swissisoform.workflow.steps import run_step
 
         run_step(args.step, Catalog.open(args.catalog), args.unit, args.out)
+        return 0
+
+    if args.cmd == "sse":
+        from swissisoform.workflow.catalog import Catalog
+        from swissisoform.workflow.steps import run_sse_step
+
+        n = run_sse_step(Catalog.open(args.catalog), args.proteins, args.out)
+        logging.getLogger(__name__).info("sse %s: %d folded proteins", args.proteins.name, n)
         return 0
 
     if args.cmd == "pepquery":

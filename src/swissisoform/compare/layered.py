@@ -16,6 +16,7 @@ from swissisoform.config import PipelineConfig
 from swissisoform.hashing import protein_hash
 from swissisoform.layers import NOT_RUN, LayerStore
 from swissisoform.layers.initiation import KozakLayer, baseline_start
+from swissisoform.layers.sse import read_sse
 from swissisoform.layers.variants import read_variants
 from swissisoform.modules.conservation import ConservationModule
 from swissisoform.modules.core_identity import CoreIdentityModule
@@ -83,7 +84,12 @@ def fold_from_layers(store: LayerStore, h: str) -> dict[str, Any] | None:
 def compare_structure(store: LayerStore, cfg: PipelineConfig, ctx: dict) -> Any:
     """``structure``: region pLDDT, TM-score, RMSD, PAE blocks, SSE, from the ``fold`` layers."""
     backend = cfg.structure.backend if cfg.structure else DEFAULT_BACKEND
-    return StructureModule(cfg, backend=backend, load_fold=lambda h: fold_from_layers(store, h))
+    return StructureModule(
+        cfg,
+        backend=backend,
+        load_fold=lambda h: fold_from_layers(store, h),
+        load_sse=lambda h: read_sse(store, h),
+    )
 
 
 def compare_conservation(store: LayerStore, cfg: PipelineConfig, ctx: dict) -> Any:

@@ -489,6 +489,36 @@ def check_initiation(catalog: Path, out: Path) -> bool:
     return bad == 0 and twins > 0
 
 
+def check_sse(catalog: Path, out: Path) -> bool:
+    """The SSE layer gives every ORF's structure dict exactly as P-SEA on the CIFs does."""
+    from swissisoform.compare.layered import compare_structure, fold_from_layers
+    from swissisoform.layers.sources import gpu_sources
+    from swissisoform.structure.module import StructureModule
+    from swissisoform.workflow.catalog import Catalog
+    from swissisoform.workflow.steps import run_sse_step
+
+    cat = Catalog.open(catalog)
+    cfg, ref = cat.config(), cat.load_reference()
+    n_folded = run_sse_step(cat, catalog / "proteins.fa", out / "sse_store")
+    store = LayerStore(out / "sse_store", **gpu_sources())
+    layered = compare_structure(store, cfg, {})
+    module = StructureModule(cfg, load_fold=lambda h: fold_from_layers(store, h))
+    n = ok = bad = 0
+    for k in range(cat.meta["n_shards"]):
+        for gene in cat.assemble_shard(k, ref):
+            for site in gene.tis_sites:
+                got, want = layered.annotate_site(site), module.annotate_site(site)
+                n += 1
+                ok += want.get("sse_status") == "ok"
+                bad += not same(got, want)
+    n_proteins = len(cat.proteins())
+    print(
+        f"sse: {n_folded}/{n_proteins} proteins folded; {n} ORFs, {ok} with sse_status ok; "
+        f"{bad} differences"
+    )
+    return bad == 0 and ok > 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--catalog", type=Path, required=True)
@@ -500,6 +530,7 @@ def main() -> int:
     ap.add_argument("--peptide-catalog", type=Path, help="a catalog with proteins.parquet")
     ap.add_argument("--alphamissense", action="store_true", help="check the AlphaMissense layer")
     ap.add_argument("--initiation", action="store_true", help="check the Kozak layer")
+    ap.add_argument("--sse", action="store_true", help="check the SSE layer")
     ap.add_argument("--only", action="store_true", help="skip the checks that always run")
     a = ap.parse_args()
     results = []
@@ -513,6 +544,8 @@ def main() -> int:
         ]
     if a.initiation:
         results.append(check_initiation(a.catalog, a.out))
+    if a.sse:
+        results.append(check_sse(a.catalog, a.out))
     if a.alphamissense:
         results.append(check_alphamissense(a.catalog, a.out))
     if a.searches:
