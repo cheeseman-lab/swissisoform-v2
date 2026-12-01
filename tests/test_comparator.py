@@ -347,6 +347,20 @@ class TestPositionalSubset:
         assert cmp["hits_in_diff_region"][0]["variant_id"] == "v_in_lost"
         assert cmp["hits_source_pane"] == "canonical"
 
+    def test_deltas_use_the_tis_own_canonical(self):
+        site = _make_site(
+            orf_type=ORFType.EXTENDED,
+            isoform_protein="MXXMAAAAAA",
+            diff_region=None,
+            isoform_annotations={"biophysics": {"pI": 7.0}},
+        )
+        site.canonical_annotations["biophysics"] = {"pI": 6.0}
+        gene = _make_gene(
+            "MAAAAAA", tis_sites=[site], canonical_annotations={"biophysics": {"pI": 5.0}}
+        )
+        Comparator().compare([gene])
+        assert site.comparison["biophysics"]["pI_delta"] == 1.0
+
     def test_clinical_subset_reads_variant_intersection_hits(self):
         """Clinical's own hits are the gene's; the ORF-frame copies are variant_intersection's."""
         gene = _make_gene(

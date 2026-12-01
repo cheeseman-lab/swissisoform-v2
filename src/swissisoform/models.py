@@ -214,10 +214,11 @@ class TranslationInitiationSite:
     # Isoform-level annotations — per-protein modules write here
     isoform_annotations: dict[str, dict[str, Any]] = field(default_factory=dict)
 
-    # Canonical-side per-TIS site annotations — SiteModules that compute a
-    # metric at the canonical start (conservation, initiation_context) write
-    # here via ``annotate_canonical_site``. Serialized as ``canonical_<module>_*``,
-    # mirroring ``isoform_<module>_*``. Symmetric with ``isoform_annotations``.
+    # This TIS's own canonical, symmetric with ``isoform_annotations``: protein
+    # modules on ``canonical_protein`` (the per-Tid canonical its differential
+    # region is cut from), and SiteModules' ``annotate_canonical_site`` at the
+    # canonical start (conservation, initiation_context). Serialized as
+    # ``canonical_<module>_*``, mirroring ``isoform_<module>_*``.
     canonical_annotations: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     # Differential-region annotations — Scope-A baseline. Populated by the

@@ -199,8 +199,20 @@ class AnnotationPipeline:
                 gene_name=gene.gene_name,
             )
 
-        # 2-3. Per-TIS annotations
+        # 2-3. Per-TIS annotations. Each TIS's own canonical (per-Tid, the one its
+        # differential region is cut from) is annotated too, once per distinct protein.
+        by_protein = {gene.canonical_protein: gene.canonical_annotations}
         for site in gene.tis_sites:
+            canonical = by_protein.get(site.canonical_protein)
+            if canonical is None:
+                canonical = {
+                    mod.MODULE_NAME: _call_annotate(
+                        mod, site.canonical_protein, gene_name=gene.gene_name
+                    )
+                    for mod in self.protein_modules
+                }
+                by_protein[site.canonical_protein] = canonical
+            site.canonical_annotations.update(canonical)
             self._annotate_site(site)
 
         # 4. Gene-level modules

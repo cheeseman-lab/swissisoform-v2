@@ -459,7 +459,7 @@ def paired_tis_dataframe(genes: list[Gene]) -> pd.DataFrame:
     """One row per TIS with paired canonical + isoform annotations.
 
     Each row carries both ``canonical_{module}_{key}`` columns (from the
-    gene's canonical protein annotations) and ``isoform_{module}_{key}``
+    TIS's own canonical) and ``isoform_{module}_{key}``
     columns (from the TIS's own isoform annotations), so the comparator
     can diff them without another pass over ``Gene`` objects.
 
@@ -473,7 +473,6 @@ def paired_tis_dataframe(genes: list[Gene]) -> pd.DataFrame:
     """
     rows: list[dict[str, Any]] = []
     for gene in genes:
-        canonical_cols = _flatten_annotations("canonical", gene.canonical_annotations)
         canonical_len = len(gene.canonical_protein.rstrip("*"))
         # Gene-level reference annotations (e.g. generef) repeat on every TIS row.
         gene_annot_cols: dict[str, Any] = {}
@@ -488,11 +487,9 @@ def paired_tis_dataframe(genes: list[Gene]) -> pd.DataFrame:
             diff_start, diff_end, diff_space = _diff_location(diff)
             # Per-Tid canonical can differ from gene-level (the assembly layer
             # picks each TIS's canonical from its own transcript's Annotated row;
-            # gene.canonical_protein is the gene-level representative). When
-            # they differ, cmp_*_length-family deltas (computed against
-            # gene-level) and diff_*_length (computed against per-Tid) describe
-            # different reference proteins in the same row — surface this so
-            # consumers can detect it instead of being silently inconsistent.
+            # gene.canonical_protein is the gene-level representative). The
+            # canonical_* annotations and cmp_* deltas use the per-Tid one;
+            # canonical_len stays the gene's, so flag where the two differ.
             per_tid_len = len(site.canonical_protein.rstrip("*"))
             # Serialize the per-TIS ORF exon intervals + the derived genomic
             # unique / shared sets so downstream codebases (genome language
@@ -552,11 +549,8 @@ def paired_tis_dataframe(genes: list[Gene]) -> pd.DataFrame:
                     expr.initiation_efficiency
                 )
             row.update(gene_annot_cols)
-            row.update(canonical_cols)
-            # Per-TIS canonical-start site annotations (conservation /
-            # initiation_context at the canonical start) → canonical_<module>_*,
-            # the symmetric twin of isoform_<module>_*. Distinct module names
-            # from the gene-level canonical_cols, so no key collision.
+            # The TIS's own canonical: protein modules on its per-Tid canonical,
+            # site modules at its canonical start → canonical_<module>_*.
             row.update(_flatten_annotations("canonical", site.canonical_annotations))
             row.update(_flatten_annotations("isoform", site.isoform_annotations))
             row.update(_flatten_annotations("diff", site.diff_annotations))

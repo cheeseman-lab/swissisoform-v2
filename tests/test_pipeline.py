@@ -69,6 +69,32 @@ class TestAnnotationPipeline:
                     # At least some values should differ
                     assert iso_ann != canonical_ann or iso_ann["length"] != canonical_ann["length"]
 
+    def test_each_tis_canonical_is_its_own(self, synthetic_genes, config):
+        """A TIS whose per-Tid canonical differs from the gene's is compared to its own."""
+        calls: list[str] = []
+
+        class Length:
+            MODULE_NAME = "length"
+
+            def annotate(self, protein: str) -> dict:
+                calls.append(protein)
+                return {"length": len(protein)}
+
+        gene = synthetic_genes[0]
+        own, shared = gene.tis_sites[0], gene.tis_sites[1:]
+        own.canonical_protein = gene.canonical_protein + "AAAA"
+        for site in shared:
+            site.canonical_protein = gene.canonical_protein
+        AnnotationPipeline(protein_modules=[Length()]).run([gene])
+
+        assert own.canonical_annotations["length"] == {"length": len(own.canonical_protein)}
+        for site in shared:
+            assert site.canonical_annotations["length"] is gene.canonical_annotations["length"]
+        # Each canonical once, besides any isoform with the same sequence.
+        isoforms = [s.isoform_protein for s in gene.tis_sites]
+        assert calls.count(own.canonical_protein) == 1 + isoforms.count(own.canonical_protein)
+        assert calls.count(gene.canonical_protein) == 1 + isoforms.count(gene.canonical_protein)
+
     def test_site_module_runs(self, synthetic_genes, config):
         """SiteModule annotates each TIS."""
         core = CoreIdentityModule(config)

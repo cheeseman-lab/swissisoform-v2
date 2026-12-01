@@ -65,19 +65,22 @@ def test_collect_over_split_searches_equals_one_pooled_search(tmp_path: Path) ->
 
 
 class _Site:
-    def __init__(self, protein: str) -> None:
+    def __init__(self, protein: str, canonical: str) -> None:
         self.isoform_protein = protein
+        self.canonical_protein = canonical
 
 
 class _Gene:
-    def __init__(self, canonical: str, isoforms: list[str]) -> None:
+    def __init__(self, canonical: str, isoforms: list[str], own: str | None = None) -> None:
         self.gene_name = "G"
         self.canonical_protein = canonical
-        self.tis_sites = [_Site(p) for p in isoforms]
+        self.tis_sites = [_Site(p, own or canonical) for p in isoforms]
 
 
 def test_annotated_proteins_dedupes_and_refuses_unnormalised() -> None:
     assert len(annotated_proteins([_Gene("MAAA", ["MAAA", "MCC"])])) == 2
+    # Each isoform's own (per-transcript) canonical is annotated too.
+    assert len(annotated_proteins([_Gene("MAAA", ["MCC"], own="MDDD")])) == 3
     with pytest.raises(ValueError, match="normalised"):
         annotated_proteins([_Gene("MAAA*", [])])
 

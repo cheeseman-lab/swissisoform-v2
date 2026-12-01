@@ -64,14 +64,17 @@ def _write_text(path: Path, text: str) -> None:
 def annotated_proteins(genes: list) -> dict[str, str]:
     """``{protein_hash: sequence}`` for every protein a protein module is called on.
 
-    The pipeline calls protein modules on each gene canonical and each isoform
-    (``pipeline.AnnotationPipeline``), with the sequence exactly as assembled.
+    The pipeline calls protein modules on each gene canonical, each isoform and
+    each isoform's own (per-transcript) canonical (``pipeline.AnnotationPipeline``),
+    with the sequence exactly as assembled.
     Results are stored by hash, so the sequence must equal its own normalised
     form, or two spellings of one protein could carry different results.
     """
     out: dict[str, str] = {}
     for gene in genes:
-        seqs = [gene.canonical_protein] + [s.isoform_protein for s in gene.tis_sites]
+        seqs = [gene.canonical_protein] + [
+            p for s in gene.tis_sites for p in (s.isoform_protein, s.canonical_protein)
+        ]
         for seq in seqs:
             if not seq:
                 continue
