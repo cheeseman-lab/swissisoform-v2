@@ -458,6 +458,37 @@ def check_alphamissense(catalog: Path, out: Path) -> bool:
     return bad == 0 and scored > 0
 
 
+def check_initiation(catalog: Path, out: Path) -> bool:
+    """The Kozak layer gives each ORF's initiation_context and twin as the module does."""
+    import pysam
+
+    from swissisoform.compare.layered import compare_initiation_context
+    from swissisoform.layers.initiation import write_kozak
+    from swissisoform.modules.initiation_context import InitiationContextModule
+    from swissisoform.workflow.catalog import Catalog, orf_frame
+
+    cat = Catalog.open(catalog)
+    cfg, ref = cat.config(), cat.load_reference()
+    store = LayerStore(out / "initiation_store")
+    module = InitiationContextModule(cfg)
+    n_rows = n = twins = bad = 0
+    with pysam.FastaFile(cat.meta["genome"]) as fasta:
+        for k in range(cat.meta["n_shards"]):
+            genes = cat.assemble_shard(k, ref)
+            n_rows += write_kozak(orf_frame(genes), fasta, store, f"shard_{k}")
+    impl = compare_initiation_context(LayerStore(out / "initiation_store"), cfg, {})
+    for k in range(cat.meta["n_shards"]):
+        for gene in cat.assemble_shard(k, ref):
+            for site in gene.tis_sites:
+                want_twin = module.annotate_canonical_site(site)
+                n += 1
+                twins += want_twin is not None
+                bad += not same(impl.annotate_site(site), module.annotate_site(site))
+                bad += not same(impl.annotate_canonical_site(site), want_twin)
+    print(f"initiation: {n_rows} starts; {n} ORFs, {twins} with a baseline twin; {bad} differences")
+    return bad == 0 and twins > 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--catalog", type=Path, required=True)
@@ -468,14 +499,20 @@ def main() -> int:
     ap.add_argument("--searches", type=Path, nargs="*", help="PepQuery search dirs to collect")
     ap.add_argument("--peptide-catalog", type=Path, help="a catalog with proteins.parquet")
     ap.add_argument("--alphamissense", action="store_true", help="check the AlphaMissense layer")
+    ap.add_argument("--initiation", action="store_true", help="check the Kozak layer")
+    ap.add_argument("--only", action="store_true", help="skip the checks that always run")
     a = ap.parse_args()
-    results = [
-        check_protein_modules(a.catalog, a.results, a.out),
-        check_gpu(a.catalog),
-        check_conservation(a.catalog, a.out),
-        check_compare(a.catalog),
-        check_variants(a.catalog, a.out),
-    ]
+    results = []
+    if not a.only:
+        results += [
+            check_protein_modules(a.catalog, a.results, a.out),
+            check_gpu(a.catalog),
+            check_conservation(a.catalog, a.out),
+            check_compare(a.catalog),
+            check_variants(a.catalog, a.out),
+        ]
+    if a.initiation:
+        results.append(check_initiation(a.catalog, a.out))
     if a.alphamissense:
         results.append(check_alphamissense(a.catalog, a.out))
     if a.searches:

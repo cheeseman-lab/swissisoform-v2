@@ -102,6 +102,20 @@ def hamming_distance_ambiguous(
     return distance
 
 
+def kozak_features(context: str | None) -> dict[str, Any]:
+    """The module's dict for one 13-nt Kozak window (``None`` values when absent)."""
+    major, partial, full = InitiationContextModule._kozak_hamming(context)
+    return {
+        "kozak_context": context,
+        "kozak_hamming_major": major,
+        "kozak_hamming_partial": partial,
+        "kozak_hamming_full": full,
+        "kozak_window_gc_content": (
+            InitiationContextModule._gc_content(context) if context else None
+        ),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Module
 # ---------------------------------------------------------------------------
@@ -187,16 +201,7 @@ class InitiationContextModule:
         Returns:
             Dict of annotation key-value pairs for this site.
         """
-        major, partial, full = self._kozak_hamming(site.kozak_context)
-        gc = self._gc_content(site.kozak_context) if site.kozak_context else None
-
-        return {
-            "kozak_context": site.kozak_context,
-            "kozak_hamming_major": major,
-            "kozak_hamming_partial": partial,
-            "kozak_hamming_full": full,
-            "kozak_window_gc_content": gc,
-        }
+        return kozak_features(site.kozak_context)
 
     def annotate_canonical_site(self, site: TranslationInitiationSite) -> dict[str, Any] | None:
         """Kozak features at the canonical (Annotated) start.
@@ -208,15 +213,7 @@ class InitiationContextModule:
         """
         if not site.canonical_kozak_context:
             return None
-        major, partial, full = self._kozak_hamming(site.canonical_kozak_context)
-        gc = self._gc_content(site.canonical_kozak_context)
-        return {
-            "kozak_context": site.canonical_kozak_context,
-            "kozak_hamming_major": major,
-            "kozak_hamming_partial": partial,
-            "kozak_hamming_full": full,
-            "kozak_window_gc_content": gc,
-        }
+        return kozak_features(site.canonical_kozak_context)
 
     def run(self, tis_sites: list[TranslationInitiationSite]) -> list[TranslationInitiationSite]:
         """Annotate all TIS sites with Kozak context features.

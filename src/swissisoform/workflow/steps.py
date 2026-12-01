@@ -47,6 +47,7 @@ SHARD_STEPS: dict[str, tuple[str, ...]] = {
     "variants": ("clinical",),
     "conservationframe": ("conservation_frame",),
     "generef": ("generef",),
+    "initiation": ("initiation_context",),
 }
 
 #: Run inside compare. massspec reads the campaign's PepQuery results and needs
@@ -59,7 +60,6 @@ COMPARE_MODULES = (
     "structure",
     "conservation",
     "core_identity",
-    "initiation_context",
     "variant_intersection",
     "varianteffect",
 )
@@ -162,7 +162,7 @@ def run_shard_step(
 
 
 #: Steps that write layers (a store directory at ``--out``), not stage-1 results.
-LAYER_STEPS = ("variants",)
+LAYER_STEPS = ("variants", "initiation")
 
 #: Shard steps whose ``--out`` is a directory holding both their stage-1 results
 #: (``results.parquet``, replayed by compare) and the layers they also write.
@@ -206,6 +206,22 @@ def run_variants_step(catalog: Catalog, shard: int, out: Path) -> int:
     return sum(len(v) for v in module._variant_cache.values())
 
 
+def run_initiation_step(catalog: Catalog, shard: int, out: Path) -> int:
+    """Write the Kozak row of every start the shard's ORFs and baselines use."""
+    import pysam
+
+    from swissisoform.layers import LayerStore
+    from swissisoform.layers.initiation import write_kozak
+
+    Path(out).mkdir(parents=True, exist_ok=True)
+    if "initiation_context" in catalog.skip:
+        return 0
+    orfs = catalog.orfs()
+    orfs = orfs[orfs["gene_name"].isin(catalog.shard_genes(shard))]
+    with pysam.FastaFile(catalog.meta["genome"]) as fasta:
+        return write_kozak(orfs, fasta, LayerStore(out), f"shard_{shard}")
+
+
 def write_protein_layers(step: str, catalog: Catalog, chunk: int, out: Path) -> int:
     """Run a protein step on one chunk and write each module's results as layers."""
     from swissisoform.layers import LayerStore
@@ -236,7 +252,8 @@ def run_step(step: str, catalog: Catalog, unit: int, out: Path) -> int:
         logger.info("step %s shard %d: %d results + layers -> %s", step, unit, n, out)
         return n
     if step in LAYER_STEPS:
-        n = run_variants_step(catalog, unit, out)
+        layer_step = run_initiation_step if step == "initiation" else run_variants_step
+        n = layer_step(catalog, unit, out)
         logger.info("step %s unit %d: %d layer rows -> %s", step, unit, n, out)
         return n
     if step in PROTEIN_STEPS:

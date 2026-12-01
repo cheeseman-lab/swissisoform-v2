@@ -15,10 +15,11 @@ from swissisoform.clinical.module import ClinicalModule
 from swissisoform.config import PipelineConfig
 from swissisoform.hashing import protein_hash
 from swissisoform.layers import NOT_RUN, LayerStore
+from swissisoform.layers.initiation import KozakLayer, baseline_start
 from swissisoform.layers.variants import read_variants
 from swissisoform.modules.conservation import ConservationModule
 from swissisoform.modules.core_identity import CoreIdentityModule
-from swissisoform.modules.initiation_context import InitiationContextModule
+from swissisoform.modules.initiation_context import kozak_features
 from swissisoform.modules.variant_intersection import VariantIntersectionModule
 from swissisoform.modules.varianteffect import VariantEffectModule
 from swissisoform.plm.module import DEFAULT_CONSERVED_THRESHOLD, plm_vep_metrics
@@ -100,13 +101,23 @@ def compare_core_identity(store: LayerStore, cfg: PipelineConfig, ctx: dict) -> 
     return CoreIdentityModule(cfg)
 
 
-def compare_initiation_context(store: LayerStore, cfg: PipelineConfig, ctx: dict) -> Any:
-    """``initiation_context``: Kozak scores of the ORF's start and its baseline's (the twin).
+class _Initiation:
+    def __init__(self, store: LayerStore) -> None:
+        self._kozak = KozakLayer(store)
 
-    Both contexts come with the catalog's ORF row (``kozak_context``,
-    ``canonical_kozak_context``), so no layer is read.
-    """
-    return InitiationContextModule(cfg)
+    def annotate_site(self, site: Any) -> dict[str, Any]:
+        got = self._kozak.get(site.chrom, site.strand, site.position)
+        return dict(got) if got is not None else kozak_features(None)
+
+    def annotate_canonical_site(self, site: Any) -> dict[str, Any] | None:
+        pos = baseline_start(site.canonical_orf_exons, site.strand)
+        got = self._kozak.get(site.chrom, site.strand, pos)
+        return dict(got) if got and got.get("kozak_context") else None
+
+
+def compare_initiation_context(store: LayerStore, cfg: PipelineConfig, ctx: dict) -> Any:
+    """``initiation_context``: Kozak rows of the ORF's start and its baseline's (the twin)."""
+    return _Initiation(store)
 
 
 def compare_variant_intersection(store: LayerStore, cfg: PipelineConfig, ctx: dict) -> Any:

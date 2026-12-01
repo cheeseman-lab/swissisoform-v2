@@ -94,3 +94,61 @@ def test_structure_from_layers_matches_the_module(tmp_path: Path, synthetic_gene
     ).annotate_site
     for s in sites:
         assert same(run(s), module.annotate_site(s)), s.tis_id
+
+
+class _Genome:
+    """A ``pysam.FastaFile`` stand-in over one random chromosome."""
+
+    def __init__(self, seq: str) -> None:
+        self.seq = seq
+
+    def fetch(self, chrom: str, start: int, end: int) -> str:
+        if chrom != "chr1" or end > len(self.seq):
+            raise ValueError("out of range")
+        return self.seq[start:end]
+
+
+def test_initiation_context_from_layers_matches_the_module(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    import pandas as pd
+
+    from swissisoform.assembly import canonical_start_position, extract_kozak_context
+    from swissisoform.compare.layered import compare_initiation_context
+    from swissisoform.layers.initiation import write_kozak
+    from swissisoform.modules.initiation_context import InitiationContextModule
+
+    rng = np.random.default_rng(1)
+    genome = _Genome("".join(rng.choice(list("ACGT"), 400)))
+    # (strand, position, baseline exons): plus and minus, one without a baseline,
+    # one whose start sits at the chromosome's edge (no window).
+    cases = [
+        ("+", 120, [[60, 90], [110, 200]]),
+        ("-", 300, [[200, 260], [280, 330]]),
+        ("+", 150, []),
+        ("+", 5, [[2, 40]]),
+    ]
+    orfs = pd.DataFrame(
+        [
+            {"chrom": "chr1", "strand": st, "position": p, "canonical_orf_exons": ex}
+            for st, p, ex in cases
+        ]
+    )
+    store = LayerStore(tmp_path)
+    write_kozak(orfs, genome, store, "shard_0")
+    impl = compare_initiation_context(LayerStore(tmp_path), PipelineConfig(), {})
+    module = InitiationContextModule(PipelineConfig())
+    for st, p, ex in cases:
+        canon = canonical_start_position([tuple(e) for e in ex], st)
+        site = SimpleNamespace(
+            chrom="chr1",
+            strand=st,
+            position=p,
+            canonical_orf_exons=ex,
+            kozak_context=extract_kozak_context(genome, "chr1", p, st),
+            canonical_kozak_context=(
+                extract_kozak_context(genome, "chr1", canon, st) if canon is not None else None
+            ),
+        )
+        assert same(impl.annotate_site(site), module.annotate_site(site))
+        assert same(impl.annotate_canonical_site(site), module.annotate_canonical_site(site))
