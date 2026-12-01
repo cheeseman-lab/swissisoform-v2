@@ -325,7 +325,10 @@ class Comparator:
         # scoring, ...) live only on the TIS pane — they have no canonical
         # counterpart, and comparing them against an empty dict would emit
         # spurious ``cmp_<module>_<field>_canonical = None`` columns.
-        for module_name, canonical_ann in gene.canonical_annotations.items():
+        # Protein modules: against this TIS's own canonical (the per-Tid protein its
+        # differential region is cut from), the gene's where none was annotated.
+        for module_name, gene_ann in gene.canonical_annotations.items():
+            canonical_ann = site.canonical_annotations.get(module_name, gene_ann)
             if not canonical_ann:
                 continue
             isoform_ann = site.isoform_annotations.get(module_name, {})
