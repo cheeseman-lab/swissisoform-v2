@@ -552,7 +552,11 @@ def paired_tis_dataframe(genes: list[Gene]) -> pd.DataFrame:
             # The TIS's own canonical: protein modules on its per-Tid canonical,
             # site modules at its canonical start → canonical_<module>_*.
             row.update(_flatten_annotations("canonical", site.canonical_annotations))
-            row.update(_flatten_annotations("isoform", site.isoform_annotations))
+            isoform_cols = _flatten_annotations("isoform", site.isoform_annotations)
+            # Clinical's hits are the gene's list (canonical_clinical_hits); this
+            # ORF's view of them is isoform_variant_intersection_hits.
+            isoform_cols.pop("isoform_clinical_hits", None)
+            row.update(isoform_cols)
             row.update(_flatten_annotations("diff", site.diff_annotations))
             row.update(_flatten_annotations("cmp", site.comparison))
             rows.append(row)
