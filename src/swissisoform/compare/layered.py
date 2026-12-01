@@ -160,8 +160,7 @@ def clinical_from_layers(store: LayerStore, cfg: PipelineConfig, genes: list, va
     """``ClinicalModule`` with its per-gene cache read from the ``variants`` layer.
 
     One list of records per gene, shared by the gene's canonical and its ORFs,
-    as ``run.py``'s fetch leaves it: variant_intersection revalidates those
-    records in place, and compare must see the same sharing.
+    as ``run.py``'s fetch leaves it.
     """
     module = ClinicalModule(cfg, validator=validator)
     module._variant_cache.update(read_variants(store, [g.gene_name for g in genes]))

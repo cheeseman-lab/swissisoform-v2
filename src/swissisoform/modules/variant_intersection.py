@@ -7,7 +7,8 @@ Post-processes the raw variant list attached to a TIS by
    TIS's ``orf_exons`` (via
    :meth:`ConsequenceValidator.validate_variants_against_orf`). Writes
    ``isoform_protein_pos`` / ``isoform_aa_ref`` / ``isoform_aa_alt`` /
-   ``isoform_consequence`` onto each hit in place. This is what makes
+   ``isoform_consequence`` onto its own copy of each hit; clinical's records
+   are left as fetched. This is what makes
    extension-unique-region variants (canonical 5'UTR / intron) actually
    callable as isoform missense / nonsense / frameshift — they are dropped
    by the canonical-CDS-only pass.
@@ -124,8 +125,9 @@ class VariantIntersectionModule:
         """
         clinical = site.isoform_annotations.get("clinical") or {}
         raw_hits = clinical.get("hits") if isinstance(clinical, dict) else None
-        if not isinstance(raw_hits, list):
-            raw_hits = []
+        # A copy: the per-site revalidation below must not reach clinical's records,
+        # which the gene's canonical and its other ORFs share.
+        raw_hits = deepcopy(raw_hits) if isinstance(raw_hits, list) else []
 
         if not site.orf_exons:
             return self._fallback(raw_hits, status="no_skeleton")
@@ -142,7 +144,7 @@ class VariantIntersectionModule:
         unique, shared = region_split(site)
 
         # Re-validate every variant in the isoform's reading frame, writing
-        # isoform_* fields onto each dict in place. Caches by tis_id so calls
+        # isoform_* fields onto each copied dict. Caches by tis_id so calls
         # for multiple variants on the same TIS reuse the position map and
         # coding sequence.
         if self._validator is not None:
@@ -195,7 +197,7 @@ class VariantIntersectionModule:
         n_unscored = 0
 
         for hit in raw_hits:
-            tagged = deepcopy(hit)
+            tagged = hit
             pos = hit.get("genomic_pos")
             if not isinstance(pos, int):
                 tagged["in_isoform_unique"] = None
@@ -242,14 +244,6 @@ class VariantIntersectionModule:
                 if is_gnomad:
                     n_gnomad_shared += 1
             hits_out.append(tagged)
-
-        # Share the augmented + filtered hits back to clinical's annotation so
-        # downstream consumers (notably the comparator's positional subset)
-        # see the isoform-frame fields without having to know about
-        # variant_intersection. Per-TIS lists are independent (deepcopy above),
-        # so this doesn't introduce cross-TIS shared state.
-        if isinstance(clinical, dict):
-            clinical["hits"] = hits_out
 
         unique_nt = sum(e - s for s, e in unique)
         shared_nt = sum(e - s for s, e in shared)
@@ -304,13 +298,11 @@ class VariantIntersectionModule:
         return tis_sites
 
     @staticmethod
-    def _fallback(
-        raw_hits: list[dict[str, Any]], *, status: str
-    ) -> dict[str, Any]:
+    def _fallback(raw_hits: list[dict[str, Any]], *, status: str) -> dict[str, Any]:
         """Return a "no-intersection-computed" result with flags set to None."""
         hits_out: list[dict[str, Any]] = []
         for hit in raw_hits:
-            tagged = deepcopy(hit)
+            tagged = hit
             tagged["in_isoform_unique"] = None
             tagged["in_isoform_shared"] = None
             tagged["in_isoform"] = None
