@@ -699,18 +699,18 @@ CRITERIA: dict[str, dict[str, Any]] = {
             "isoform_conservation_frame_primate_n_species_intact_frame",
             "isoform_conservation_frame_primate_deepest_species",
             "isoform_conservation_frame_primate_max_depth",
-            "isoform_conservation_frame_primate_canonical_mean_pident",
-            "isoform_conservation_frame_primate_canonical_n_species_aligned",
+            "isoform_conservation_frame_primate_shared_mean_pident",
+            "isoform_conservation_frame_primate_shared_n_species_aligned",
         ],
         "headline_col": _PRIMATE_SIMILARITY,
         "interpretation_hint": (
             "Is the alternative reading frame conserved across primates? Score on "
             "mean_pident (mean amino-acid % identity to primate orthologs); "
             "frac_intact and start_codon_conserved are context. For a within-gene "
-            "baseline compare mean_pident to canonical_mean_pident ONLY — like for "
+            "baseline compare mean_pident to shared_mean_pident ONLY — like for "
             "like. frac_intact is the fraction of species whose reading frame "
             "survives intact across the WHOLE queried span, so it is confounded by "
-            "span length (a short unique region reads high, a long canonical ORF "
+            "span length (a short unique region reads high, a long shared region "
             "reads low for that reason alone). Never compare frac_intact between "
             "regions of different length, and never read such a gap as a "
             "conservation difference."
@@ -728,15 +728,15 @@ CRITERIA: dict[str, dict[str, Any]] = {
             "isoform_conservation_frame_mammalian_n_species_intact_frame",
             "isoform_conservation_frame_mammalian_deepest_species",
             "isoform_conservation_frame_mammalian_max_depth",
-            "isoform_conservation_frame_mammalian_canonical_mean_pident",
-            "isoform_conservation_frame_mammalian_canonical_n_species_aligned",
+            "isoform_conservation_frame_mammalian_shared_mean_pident",
+            "isoform_conservation_frame_mammalian_shared_n_species_aligned",
         ],
         "headline_col": _MAMMALIAN_SIMILARITY,
         "interpretation_hint": (
             "Is the alternative reading frame conserved deeper in mammals? Score on "
             "mean_pident (mean amino-acid % identity to mammalian orthologs); "
             "frac_intact is context. For a within-gene baseline compare mean_pident "
-            "to canonical_mean_pident ONLY — like for like. frac_intact is the "
+            "to shared_mean_pident ONLY — like for like. frac_intact is the "
             "fraction of species whose reading frame survives intact across the "
             "WHOLE queried span, so it is confounded by span length (a short unique "
             "region reads high, a long canonical ORF reads low for that reason "
@@ -1324,29 +1324,29 @@ CRITERIA_METRIC_LABELS: dict[str, dict[str, str]] = {
         "label": "Max evolutionary depth (mammals)",
         "format": "int",
     },
-    # C1/C2 — canonical (within-gene baseline) twins
-    "isoform_conservation_frame_primate_canonical_mean_pident": {
-        "label": "Canonical mean % identity to primate orthologs",
+    # C1/C2 — shared-region (within-gene baseline) twins
+    "isoform_conservation_frame_primate_shared_mean_pident": {
+        "label": "Shared-region mean % identity to primate orthologs",
         "format": "percent",
     },
-    "isoform_conservation_frame_primate_canonical_frac_intact": {
-        "label": "Canonical fraction of primates with intact ORF",
+    "isoform_conservation_frame_primate_shared_frac_intact": {
+        "label": "Shared-region fraction of primates with intact ORF",
         "format": "percent",
     },
-    "isoform_conservation_frame_primate_canonical_n_species_aligned": {
-        "label": "Canonical primate species aligned",
+    "isoform_conservation_frame_primate_shared_n_species_aligned": {
+        "label": "Shared-region primate species aligned",
         "format": "int",
     },
-    "isoform_conservation_frame_mammalian_canonical_mean_pident": {
-        "label": "Canonical mean % identity to mammalian orthologs",
+    "isoform_conservation_frame_mammalian_shared_mean_pident": {
+        "label": "Shared-region mean % identity to mammalian orthologs",
         "format": "percent",
     },
-    "isoform_conservation_frame_mammalian_canonical_frac_intact": {
-        "label": "Canonical fraction of mammals with intact ORF",
+    "isoform_conservation_frame_mammalian_shared_frac_intact": {
+        "label": "Shared-region fraction of mammals with intact ORF",
         "format": "percent",
     },
-    "isoform_conservation_frame_mammalian_canonical_n_species_aligned": {
-        "label": "Canonical mammalian species aligned",
+    "isoform_conservation_frame_mammalian_shared_n_species_aligned": {
+        "label": "Shared-region mammalian species aligned",
         "format": "int",
     },
     # C3 — phyloP / phastCons

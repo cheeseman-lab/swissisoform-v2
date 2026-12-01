@@ -1158,7 +1158,7 @@ def biophysics_card_for_isoform(iso: "Isoform") -> dict[str, Any] | None:
 
 _CMP_COL_CLASSES = ["dm-shared", "", "dm-ratio"]  # reference (muted) | subject | ratio
 _PROTEIN_SIDES = ("Canonical", "Isoform")
-_CANONICAL_ORF = "Canonical ORF"  # reference side of the C1/C2 frame tables
+_SHARED_REGION = "Shared region"  # reference side of the C1/C2 frame tables
 _AUTO = object()  # sentinel: compute the ratio from the two sides
 
 
@@ -1560,7 +1560,7 @@ def criterion_evidence_for(iso) -> dict:
     cfg = _active_scoring()
     region = _region_noun(iso)  # "extension" / "lost region" / "ORF"
     REGION_SIDES = ("Shared", _region_noun(iso, cap=True))
-    FRAME_SIDES = (_CANONICAL_ORF, _region_noun(iso, cap=True))  # C1/C2 frame scans
+    FRAME_SIDES = (_SHARED_REGION, _region_noun(iso, cap=True))  # C1/C2 frame scans
 
     def row(
         label: str, reference: Any, subject: Any, ratio: Any = _AUTO, **kw: Any
@@ -1595,9 +1595,9 @@ def criterion_evidence_for(iso) -> dict:
     # ---- modality section builders (each → section dict or None) ----------
 
     def sec_frame(clade):
-        # Canonical-ORF frame vs differential-ORF frame across the clade. The
-        # canonical twin columns (``..._canonical_*``) score the full canonical
-        # ORF; the bare columns score the isoform-unique region only.
+        # Shared-region frame vs unique-region frame across the clade. The twin
+        # columns (``..._shared_*``) score the region both forms keep; the bare
+        # columns score the unique region only.
         pre = f"isoform_conservation_frame_{clade}"
         specs = [
             # (label, suffix, percent, ratio meaningful, drives)
@@ -1612,7 +1612,7 @@ def criterion_evidence_for(iso) -> dict:
         rows = [
             keyed(
                 label,
-                f"{pre}_canonical_{suf}",
+                f"{pre}_shared_{suf}",
                 f"{pre}_{suf}",
                 _AUTO if has_ratio else None,
                 fmt=pct if is_pct else None,
@@ -1628,7 +1628,7 @@ def criterion_evidence_for(iso) -> dict:
             FRAME_SIDES,
             rows,
             subtitle=(
-                f"the whole canonical ORF vs the {region} — mean AA identity is the score "
+                f"the shared region vs the {region} — mean AA identity is the score "
                 "basis; frame intactness across the clade is context"
             ),
         )
