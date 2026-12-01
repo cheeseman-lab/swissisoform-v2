@@ -112,7 +112,7 @@ _stamp "run: args='${RUN_ARGS[*]}'  clear_cache=$clear_cache  annotate_only=$ann
 # ── (optional) clear caches for a clean, confident rebuild ──────────────────
 if (( clear_cache )); then
     run_stage clear-cache bash -c '
-        rm -rf data/cache/plm_esmc data/cache/structure data/cache/pepquery data/cache/tmp
+        rm -rf data/cache/plm_esmc data/cache/structure data/cache/tmp
         echo "  wiped data/cache/{plm_esmc,structure,pepquery,tmp}"'
 fi
 

@@ -15,7 +15,6 @@ init.
 
 from __future__ import annotations
 
-import json
 import logging
 import shutil
 import subprocess
@@ -513,13 +512,6 @@ def collect_unique_peptides(
     return out
 
 
-# Cache-schema version for the pepquery result JSON. Bumped from the legacy
-# bare-list format (schema-less) to the per-peptide PSM-metric dict — old
-# bare-list caches are treated as a MISS (re-run) so they don't serve without
-# the new confidence fields.
-_PEPQUERY_CACHE_SCHEMA = 2
-
-
 def _to_float(value: Any) -> float | None:
     """Best-effort float; ``None`` for missing/NaN/unparseable."""
     try:
@@ -663,7 +655,6 @@ def precompute_pepquery(
     reference_db: str = "gencode:human",
     jar_path: Path | None = None,
     java_bin: str = "java",
-    cache_dir: Path | None = None,
     fix_mods: str | None = None,
     var_mods: str | None = None,
     max_var: int | None = None,
@@ -703,11 +694,6 @@ def precompute_pepquery(
             location staged by ``scripts/setup/setup_databases.py pepquery``
             (``data/reference/pepquery/pepquery-2.0.2/``).
         java_bin: ``java`` binary (>= 11).  Defaults to system PATH.
-        cache_dir: Optional ``data/cache/pepquery/`` for result JSON.
-            Keyed by sha1 of ``(dataset, reference_db, modification flags,
-            sorted peptide list)`` — re-runs with the same inputs skip the
-            Java step. The modification flags are part of the key so a mod
-            change does not serve a stale hit.
         fix_mods: PepQuery2 ``-fixMod`` UNIMOD ids (comma-separated), e.g.
             ``"1"`` (Carbamidomethyl C). ``None`` omits the flag (PepQuery
             default).
@@ -745,27 +731,6 @@ def precompute_pepquery(
         dataset,
         reference_db,
     )
-
-    # ── Cache check ────────────────────────────────────────────────
-    mods_sig = (
-        f"{fix_mods or ''}|{var_mods or ''}|"
-        f"{max_var if max_var is not None else ''}|"
-        f"{','.join(extra_args) if extra_args else ''}"
-    )
-    cache_key = _pepquery_cache_key(dataset, reference_db, peptides_sorted, mods_sig)
-    cache_path = (Path(cache_dir) / f"{cache_key}.json") if cache_dir else None
-    if cache_path and cache_path.exists():
-        with open(cache_path) as fh:
-            cached = json.load(fh)
-        validated_peptides = _load_pepquery_cache(cached)
-        if validated_peptides is not None:
-            logger.info("precompute_pepquery: cache hit %s", cache_path)
-            return _regroup_by_gene(validated_peptides, peptide_to_genes)
-        logger.info(
-            "precompute_pepquery: legacy/mismatched cache at %s — re-running "
-            "to capture per-PSM confidence",
-            cache_path,
-        )
 
     jar = Path(jar_path) if jar_path else DEFAULT_PEPQUERY_JAR
     if not jar.exists():
@@ -843,57 +808,12 @@ def precompute_pepquery(
             len(peptides_sorted),
         )
 
-        if cache_path:
-            cache_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(cache_path, "w") as fh:
-                json.dump(
-                    {"schema": _PEPQUERY_CACHE_SCHEMA, "peptides": validated_peptides},
-                    fh,
-                )
-            logger.info("precompute_pepquery: cached → %s", cache_path)
-
-        # On a zero-hit run, preserve only the small text reports
-        # (psm_rank.txt / detail.txt — a few KB) next to the cache so the run
-        # stays debuggable. Never the multi-hundred-MB spectra tree.
-        if not validated_peptides and cache_path:
-            _save_pepquery_reports(outdir, cache_path.with_name(f"{cache_key}_reports"))
-
         return _regroup_by_gene(validated_peptides, peptide_to_genes)
     finally:
         # Always remove the scratch tree — even on exception or early return.
         # Leaving it (especially under the old ``dir="."`` repo root) is how
         # orphaned multi-hundred-MB ``pepquery_*`` dirs accumulated.
         shutil.rmtree(tmpdir, ignore_errors=True)
-
-
-def _save_pepquery_reports(outdir: Path, dest: Path) -> None:
-    """Copy PepQuery's small text reports to ``dest`` for post-hoc inspection.
-
-    Only the rank/detail tables (a few KB each) — never the spectra tree.
-    """
-    reports = list(outdir.rglob("psm_rank.txt")) + list(outdir.rglob("detail.txt"))
-    if not reports:
-        return
-    dest.mkdir(parents=True, exist_ok=True)
-    for f in reports:
-        try:
-            shutil.copy2(f, dest / f.name)
-        except OSError:
-            pass
-    logger.info("precompute_pepquery: 0 validated — saved reports to %s", dest)
-
-
-def _load_pepquery_cache(cached: Any) -> dict[str, dict[str, Any]] | None:
-    """Return the peptide→PSM-metrics map from a cache payload, or ``None``.
-
-    ``None`` signals a cache MISS: either the legacy bare-list format (a JSON
-    ``list`` of peptide strings, which lacks the per-PSM confidence fields) or a
-    schema mismatch. The caller then re-runs PepQuery to capture the metrics.
-    """
-    if isinstance(cached, dict) and cached.get("schema") == _PEPQUERY_CACHE_SCHEMA:
-        peptides = cached.get("peptides")
-        return peptides if isinstance(peptides, dict) else {}
-    return None
 
 
 def _regroup_by_gene(
@@ -919,26 +839,5 @@ def _regroup_by_gene(
         for gene in peptide_to_genes.get(pep, ()):
             out[gene][pep] = metrics
     return out
-
-
-def _pepquery_cache_key(
-    dataset: str, reference_db: str, peptides: list[str], mods_sig: str = ""
-) -> str:
-    """Stable hash over ``(dataset, db, modification flags, peptide list)``.
-
-    A ``reference_db`` that is a file (the staged proteome) enters as its
-    content sha256, not its path: an absolute path differs per checkout, and a
-    ``--refresh`` that pulls a newer ``current_release`` proteome to the same
-    path would otherwise hit results searched against the old one.
-    """
-    import hashlib
-
-    db_path = Path(reference_db)
-    if db_path.is_file():
-        from swissisoform.setup._common import sha256_file
-
-        reference_db = f"sha256:{sha256_file(db_path)}"
-    payload = "\n".join([dataset, reference_db, mods_sig, *peptides]).encode("ascii")
-    return hashlib.sha1(payload, usedforsecurity=False).hexdigest()[:16]
 
 
