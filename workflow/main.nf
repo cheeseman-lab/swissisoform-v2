@@ -9,7 +9,7 @@
  *     ├─► ESMC (GPU) ─► SAE (GPU) ─► VARIANTS (COMPARE reads the esmc/sae layers)
  *     ├─► FOLD (GPU) ─► SSE (per FOLD chunk) ─► COMPARE (structure from the fold, sse layers)
  *     ├─► BIOPHYSICS, MOTIFS, LOCALIZATION, SIGNALP, TARGETP, DOMAINS (per protein chunk) ─┐
- *     ├─► INITIATION, CONSERVATIONFRAME, GENEREF (per shard) ──────────────────────────────┼─► COMPARE (per shard) ─► MERGE
+ *     ├─► INITIATION, CONSERVATION, CONSERVATIONFRAME, GENEREF (per shard) ────────────────┼─► COMPARE (per shard) ─► MERGE
  *     └─► MASSSPEC_SEARCH (peptide chunk × dataset) ─► PEPQUERY_COLLECT ────────────────────┘
  *
  * One process per module (modules/steps.nf, included under each module's name).
@@ -28,7 +28,7 @@ import groovy.json.JsonSlurper
 include { PROTEIN_MODULE as BIOPHYSICS; PROTEIN_MODULE as MOTIFS;
           PROTEIN_MODULE as LOCALIZATION; PROTEIN_MODULE as SIGNALP;
           PROTEIN_MODULE as TARGETP; PROTEIN_MODULE as DOMAINS } from './modules/steps.nf'
-include { SHARD_MODULE as VARIANTS; SHARD_MODULE as INITIATION;
+include { SHARD_MODULE as VARIANTS; SHARD_MODULE as INITIATION; SHARD_MODULE as CONSERVATION;
           SHARD_MODULE as CONSERVATIONFRAME; SHARD_MODULE as GENEREF } from './modules/steps.nf'
 
 params.campaign      = null
@@ -287,10 +287,11 @@ workflow {
     shard_results = VARIANTS(shardUnits(shards, 'variants', sae_done))
         .mix(
             INITIATION(shardUnits(shards, 'initiation', now)),
+            CONSERVATION(shardUnits(shards, 'conservation', now)),
             CONSERVATIONFRAME(shardUnits(shards, 'conservationframe', now)),
             GENEREF(shardUnits(shards, 'generef', now))
         )
-        .groupTuple(size: 4)  // one result per shard module
+        .groupTuple(size: 5)  // one result per shard module
 
     // ── PepQuery: peptide chunk × dataset on its own partition ──
     datasets = params.datasets.tokenize(',')

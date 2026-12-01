@@ -190,6 +190,22 @@ def test_genome_track_reads_across_intervals_with_gaps(tmp_path: Path) -> None:
         store.write_genome_track("c", "b", "chr1", [(0, 5), (3, 8)], np.zeros((10, 1)), ["x"])
 
 
+def test_genome_track_reads_every_root(tmp_path: Path) -> None:
+    # Two shards wrote overlapping stretches of one chromosome: a read spans both.
+    a, b = LayerStore(tmp_path / "shard_0"), LayerStore(tmp_path / "shard_1")
+    a.write_genome_track(
+        "conservation", "bases", "chr1", [(10, 15)], np.arange(10, 15.0)[:, None], ["x"]
+    )
+    b.write_genome_track(
+        "conservation", "bases", "chr1", [(13, 18)], np.arange(13, 18.0)[:, None], ["x"]
+    )
+    store = LayerStore(tmp_path / "shard_0", extra_roots=[tmp_path / "shard_1"])
+    td = store.genome_track("conservation", "bases", "chr1", 9, 19)
+    got = td.column("x")
+    assert np.isnan(got[0]) and np.isnan(got[-1])
+    assert list(got[1:-1]) == list(np.arange(10, 18.0))
+
+
 def test_scalar_source_reads_in_place(tmp_path: Path) -> None:
     store = LayerStore(
         tmp_path,

@@ -13,6 +13,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from swissisoform.layers.shapes import OK
 from swissisoform.layers.store import LayerStore
 
 MODULE = "conservation"
@@ -66,15 +67,23 @@ def _values(bw, chrom: str, intervals: list[tuple[int, int]]) -> np.ndarray:
     return np.concatenate(parts) if parts else np.empty(0, dtype=np.float32)
 
 
-def write_conservation(orfs: pd.DataFrame, phylop_bw, phastcons_bw, store: LayerStore) -> int:
-    """Extract and write every chromosome's bases; returns the number of bases."""
-    total = 0
+def write_conservation(
+    orfs: pd.DataFrame, phylop_bw, phastcons_bw, store: LayerStore, part: str | None = None
+) -> int:
+    """Extract and write every chromosome's bases; returns the number of bases.
+
+    With *part*, also records each chromosome as ``ok`` in the status table.
+    """
+    total, chroms = 0, []
     for chrom, ivs in sorted(catalog_regions(orfs).items()):
         values = np.column_stack(
             [_values(phylop_bw, chrom, ivs), _values(phastcons_bw, chrom, ivs)]
         )
         store.write_genome_track(MODULE, LAYER, chrom, ivs, values, TRACKS)
         total += len(values)
+        chroms.append(chrom)
+    if part is not None:
+        store.write_status(MODULE, part, [(c, LAYER, OK) for c in chroms])
     return total
 
 

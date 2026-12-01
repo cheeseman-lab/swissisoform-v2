@@ -270,30 +270,36 @@ class LayerStore:
             return z["values"], [str(n) for n in z["names"]]
 
     @cache  # noqa: B019 -- a chromosome's track is read once per store
-    def _genome(self, module: str, layer: str, chrom: str):
-        path = self.root / module / layer / f"{chrom}.npz"
-        if not path.exists():
-            return None
-        with np.load(path, allow_pickle=False) as z:
-            return {k: z[k] for k in ("starts", "ends", "offsets", "values", "names")}
+    def _genome(self, module: str, layer: str, chrom: str) -> list[dict]:
+        """The chromosome's file in every root (each unit writes the bases it needed)."""
+        out = []
+        for r in self.roots:
+            path = r / module / layer / f"{chrom}.npz"
+            if path.exists():
+                with np.load(path, allow_pickle=False) as z:
+                    out.append({k: z[k] for k in ("starts", "ends", "offsets", "values", "names")})
+        return out
 
     def genome_track(
         self, module: str, layer: str, chrom: str, start: int, end: int, strand=None
     ) -> TrackData | None:
         """Per-base values over ``[start, end)`` of *chrom*, NaN where not extracted."""
-        g = self._genome(module, layer, chrom)
-        if g is None:
+        parts = self._genome(module, layer, chrom)
+        if not parts:
             return None
-        n = g["values"].shape[1]
-        out = np.full((end - start, n), np.nan)
-        i = max(int(np.searchsorted(g["ends"], start, side="right")), 0)
-        while i < len(g["starts"]) and g["starts"][i] < end:
-            a, b = max(int(g["starts"][i]), start), min(int(g["ends"][i]), end)
-            if a < b:
-                o = int(g["offsets"][i]) + a - int(g["starts"][i])
-                out[a - start : b - start] = g["values"][o : o + b - a]
-            i += 1
-        names = [str(x) for x in g["names"]]
+        names = [str(x) for x in parts[0]["names"]]
+        out = np.full((end - start, len(names)), np.nan)
+        # Units may cover the same bases; their values agree, so later ones just overwrite.
+        for g in parts:
+            if [str(x) for x in g["names"]] != names:
+                raise ValueError(f"{module}/{layer}/{chrom}: track names differ between units")
+            i = max(int(np.searchsorted(g["ends"], start, side="right")), 0)
+            while i < len(g["starts"]) and g["starts"][i] < end:
+                a, b = max(int(g["starts"][i]), start), min(int(g["ends"][i]), end)
+                if a < b:
+                    o = int(g["offsets"][i]) + a - int(g["starts"][i])
+                    out[a - start : b - start] = g["values"][o : o + b - a]
+                i += 1
         tracks = pd.DataFrame({"name": names, "module": module, "units": None, "status": OK})
         return TrackData(out, tracks, Interval("genome", chrom, start, end, strand))
 

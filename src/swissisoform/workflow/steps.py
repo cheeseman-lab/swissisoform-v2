@@ -222,6 +222,26 @@ def run_initiation_step(catalog: Catalog, shard: int, out: Path) -> int:
         return write_kozak(orfs, fasta, LayerStore(out), f"shard_{shard}")
 
 
+def run_conservation_step(catalog: Catalog, shard: int, out: Path) -> int:
+    """Write per-base PhyloP and PhastCons over the bases the shard's ORFs touch."""
+    from swissisoform.layers import LayerStore
+    from swissisoform.layers.conservation import write_conservation
+    from swissisoform.modules.conservation import ConservationModule
+
+    Path(out).mkdir(parents=True, exist_ok=True)
+    if "conservation" in catalog.skip:
+        return 0
+    mod = ConservationModule(catalog.config())
+    if mod._phylop_bw is None or mod._phastcons_bw is None:
+        logger.warning("conservation: BigWigs not configured; layer not written")
+        return 0
+    orfs = catalog.orfs()
+    orfs = orfs[orfs["gene_name"].isin(catalog.shard_genes(shard))]
+    return write_conservation(
+        orfs, mod._phylop_bw, mod._phastcons_bw, LayerStore(out), f"shard_{shard}"
+    )
+
+
 def run_sse_step(catalog: Catalog, proteins: Path, out: Path) -> int:
     """Assign P-SEA secondary structure to every folded protein of a FASTA (a FOLD chunk)."""
     from swissisoform.layers import LayerStore
@@ -263,6 +283,10 @@ def write_protein_layers(step: str, catalog: Catalog, chunk: int, out: Path) -> 
 
 def run_step(step: str, catalog: Catalog, unit: int, out: Path) -> int:
     """Run one step over one unit (protein chunk or shard) and write its results."""
+    if step == "conservation":
+        n = run_conservation_step(catalog, unit, out)
+        logger.info("step conservation shard %d: %d bases -> %s", unit, n, out)
+        return n
     if step in PROTEIN_STEPS:
         n = write_protein_layers(step, catalog, unit, out)
         logger.info("step %s chunk %d: %d proteins -> %s", step, unit, n, out)

@@ -519,6 +519,38 @@ def check_sse(catalog: Path, out: Path) -> bool:
     return bad == 0 and ok > 0
 
 
+def check_conservation_units(catalog: Path, out: Path) -> bool:
+    """Per-gene units read back as one layer: region means equal per-base BigWig means."""
+    from swissisoform.layers.conservation import LAYER, MODULE, write_conservation
+    from swissisoform.models import region_split
+    from swissisoform.modules.conservation import ConservationModule
+    from swissisoform.workflow.catalog import Catalog
+
+    cat = Catalog.open(catalog)
+    mod = ConservationModule(cat.config())
+    bws = {"phylop": mod._phylop_bw, "phastcons": mod._phastcons_bw}
+    orfs = cat.orfs()
+    roots = []
+    for i, (gene, rows) in enumerate(orfs.groupby("gene_name", sort=True)):
+        roots.append(out / "conservation_units" / f"gene_{i}")
+        write_conservation(rows, bws["phylop"], bws["phastcons"], LayerStore(roots[-1]), gene)
+    store = LayerStore(roots[0], extra_roots=roots[1:])
+    ref = cat.load_reference()
+    genes = [g for k in range(cat.meta["n_shards"]) for g in cat.assemble_shard(k, ref)]
+    n = same_ = 0
+    for site in (s for g in genes for s in g.tis_sites if s.orf_exons):
+        for intervals in region_split(site):
+            for name, bw in bws.items():
+                want = _per_base_mean(bw, site.chrom, intervals)
+                got = _layer_mean(store, MODULE, LAYER, name, site.chrom, intervals)
+                if want is None and got is None:
+                    continue
+                n += 1
+                same_ += want == got
+    print(f"conservation units: {len(roots)} per-gene units; {same_}/{n} region means equal")
+    return n > 0 and same_ == n
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--catalog", type=Path, required=True)
@@ -531,6 +563,9 @@ def main() -> int:
     ap.add_argument("--alphamissense", action="store_true", help="check the AlphaMissense layer")
     ap.add_argument("--initiation", action="store_true", help="check the Kozak layer")
     ap.add_argument("--sse", action="store_true", help="check the SSE layer")
+    ap.add_argument(
+        "--conservation-units", action="store_true", help="check per-unit conservation layers"
+    )
     ap.add_argument("--only", action="store_true", help="skip the checks that always run")
     a = ap.parse_args()
     results = []
@@ -546,6 +581,8 @@ def main() -> int:
         results.append(check_initiation(a.catalog, a.out))
     if a.sse:
         results.append(check_sse(a.catalog, a.out))
+    if a.conservation_units:
+        results.append(check_conservation_units(a.catalog, a.out))
     if a.alphamissense:
         results.append(check_alphamissense(a.catalog, a.out))
     if a.searches:
