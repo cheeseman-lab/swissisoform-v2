@@ -343,9 +343,3 @@ class StructureModule:
             ),
         )
         return out
-
-    def run(self, tis_sites: list[TranslationInitiationSite]) -> list[TranslationInitiationSite]:
-        """Attach structure annotations to each TIS."""
-        for site in tis_sites:
-            site.isoform_annotations[self.MODULE_NAME] = self.annotate_site(site)
-        return tis_sites

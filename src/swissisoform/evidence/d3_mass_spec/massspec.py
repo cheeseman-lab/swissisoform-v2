@@ -24,7 +24,7 @@ from typing import Any
 
 from swissisoform.config import PipelineConfig
 from swissisoform.contract import ORFType, diff_region_rule
-from swissisoform.models import DifferentialRegion, TranslationInitiationSite
+from swissisoform.models import DifferentialRegion
 
 logger = logging.getLogger(__name__)
 
@@ -223,7 +223,7 @@ def diagnostic_peptides(
 
 
 class MassSpecModule:
-    """Mass spectrometry validation module (``ProteinModule`` protocol).
+    """Mass spectrometry validation module (``annotate(protein, ...) -> dict``).
 
     Performs in-silico tryptic digestion to find peptides with their positions
     in the protein, marks peptides unique to the isoform (not found in canonical
@@ -441,25 +441,6 @@ class MassSpecModule:
         }
 
         return {"hits": hits, "summary": summary}
-
-    def run(self, tis_sites: list[TranslationInitiationSite]) -> list[TranslationInitiationSite]:
-        """Compute mass spec annotations for each TIS site.
-
-        Args:
-            tis_sites: Input TIS sites with proteins set.
-
-        Returns:
-            The same sites with isoform_annotations["massspec"] populated.
-        """
-        for site in tis_sites:
-            site.isoform_annotations[self.MODULE_NAME] = self.annotate(
-                site.isoform_protein,
-                canonical_protein=site.canonical_protein,
-                gene_name=site.gene_name,
-                orf_type=site.orf_type,
-                diff_region=site.diff_region,
-            )
-        return tis_sites
 
 
 # ---------------------------------------------------------------------------

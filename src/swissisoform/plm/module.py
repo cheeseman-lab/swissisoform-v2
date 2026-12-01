@@ -197,9 +197,3 @@ class PLMVEPModule:
             self._load_llr(site.canonical_protein),
             self.conserved_threshold,
         )
-
-    def run(self, tis_sites: list[TranslationInitiationSite]) -> list[TranslationInitiationSite]:
-        """Attach LLR-derived constraint annotations to each TIS."""
-        for site in tis_sites:
-            site.isoform_annotations[self.MODULE_NAME] = self.annotate_site(site)
-        return tis_sites

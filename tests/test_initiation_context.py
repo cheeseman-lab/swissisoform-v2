@@ -63,24 +63,17 @@ class TestInitiationContextModule:
 
     def test_all_output_columns_present(self, synthetic_tis, config):
         mod = InitiationContextModule(config)
-        result = mod.run(synthetic_tis)
-        for site in result:
-            ann = site.isoform_annotations[mod.MODULE_NAME]
+        for site in synthetic_tis:
+            ann = mod.annotate_site(site)
             prefix = f"{mod.MODULE_NAME}_"
             for col in mod.OUTPUT_COLUMNS:
                 key = col[len(prefix) :] if col.startswith(prefix) else col
                 assert key in ann, f"Missing column {key} for {site.tis_id}"
 
-    def test_no_sites_lost(self, synthetic_tis, config):
-        mod = InitiationContextModule(config)
-        result = mod.run(synthetic_tis)
-        assert len(result) == len(synthetic_tis)
-
     def test_kozak_context_stored(self, synthetic_tis, config):
         mod = InitiationContextModule(config)
-        result = mod.run(synthetic_tis)
-        for site in result:
-            ann = site.isoform_annotations["initiation_context"]
+        for site in synthetic_tis:
+            ann = mod.annotate_site(site)
             assert ann["kozak_context"] == site.kozak_context
 
     def test_perfect_kozak_hamming_zero(self, config):
@@ -89,8 +82,7 @@ class TestInitiationContextModule:
 
         site = copy.deepcopy(SYNTHETIC_TIS[0])
         site.kozak_context = "gccgccAccATGG"  # A matches R in consensus
-        result = InitiationContextModule(config).run([site])
-        ann = result[0].isoform_annotations["initiation_context"]
+        ann = InitiationContextModule(config).annotate_site(site)
         assert ann["kozak_hamming_full"] == 0
         assert ann["kozak_hamming_major"] == 0
         assert ann["kozak_hamming_partial"] == 0
@@ -102,8 +94,7 @@ class TestInitiationContextModule:
         site = copy.deepcopy(SYNTHETIC_TIS[0])
         # Position 6 is the R position; change it to T (not in {A,G})
         site.kozak_context = "gccgccTccATGG"
-        result = InitiationContextModule(config).run([site])
-        ann = result[0].isoform_annotations["initiation_context"]
+        ann = InitiationContextModule(config).annotate_site(site)
         assert ann["kozak_hamming_major"] == 1
 
     def test_none_kozak_context(self, config):
@@ -112,8 +103,7 @@ class TestInitiationContextModule:
 
         site = copy.deepcopy(SYNTHETIC_TIS[0])
         site.kozak_context = None
-        result = InitiationContextModule(config).run([site])
-        ann = result[0].isoform_annotations["initiation_context"]
+        ann = InitiationContextModule(config).annotate_site(site)
         assert ann["kozak_hamming_full"] is None
         assert ann["kozak_hamming_major"] is None
         assert ann["kozak_hamming_partial"] is None
@@ -124,8 +114,7 @@ class TestInitiationContextModule:
 
         site = copy.deepcopy(SYNTHETIC_TIS[0])
         site.kozak_context = "ATGCCC"  # too short
-        result = InitiationContextModule(config).run([site])
-        ann = result[0].isoform_annotations["initiation_context"]
+        ann = InitiationContextModule(config).annotate_site(site)
         assert ann["kozak_hamming_full"] is None
         assert ann["kozak_hamming_major"] is None
         assert ann["kozak_hamming_partial"] is None
@@ -136,8 +125,8 @@ class TestInitiationContextModule:
 
         site = copy.deepcopy(SYNTHETIC_TIS[0])  # Annotated type
         assert site.diff_region.sequence == ""
-        result = InitiationContextModule(config).run([site])
-        assert len(result) == 1
+        ann = InitiationContextModule(config).annotate_site(site)
+        assert isinstance(ann, dict)
 
     def test_gc_content(self, config):
         """GC content of 'GGGCCCAAATTT' (6 G/C out of 12) → 0.5."""
@@ -145,13 +134,12 @@ class TestInitiationContextModule:
 
         site = copy.deepcopy(SYNTHETIC_TIS[0])
         site.kozak_context = "GGGCCCAAATTT"
-        result = InitiationContextModule(config).run([site])
-        ann = result[0].isoform_annotations["initiation_context"]
+        ann = InitiationContextModule(config).annotate_site(site)
         assert ann["kozak_window_gc_content"] == pytest.approx(0.5)
 
 
 # ---------------------------------------------------------------------------
-# annotate_site() tests (SiteModule protocol)
+# annotate_site() tests
 # ---------------------------------------------------------------------------
 
 

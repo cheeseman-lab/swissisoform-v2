@@ -296,7 +296,7 @@ class VariantEffectModule:
         )
 
     # ------------------------------------------------------------------
-    # SiteModule protocol
+    # annotate_site(site) -> dict
     # ------------------------------------------------------------------
 
     def annotate_site(self, site: TranslationInitiationSite) -> dict[str, Any]:
@@ -495,9 +495,3 @@ class VariantEffectModule:
             "llr_damaging_threshold": self.llr_damaging_threshold,
         }
         return result
-
-    def run(self, tis_sites: list[TranslationInitiationSite]) -> list[TranslationInitiationSite]:
-        """Annotate every TIS and attach results to ``isoform_annotations``."""
-        for site in tis_sites:
-            site.isoform_annotations[self.MODULE_NAME] = self.annotate_site(site)
-        return tis_sites

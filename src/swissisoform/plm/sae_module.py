@@ -349,11 +349,3 @@ class SAEFeatureModule:
             "n_unique_region_features": n_unique_region,
             "unique_region_top_features": unique_region_top,
         }
-
-    def run(
-        self, tis_sites: list[TranslationInitiationSite]
-    ) -> list[TranslationInitiationSite]:
-        """Attach SAE isoform↔canonical comparison annotations to each TIS."""
-        for site in tis_sites:
-            site.isoform_annotations[self.MODULE_NAME] = self.annotate_site(site)
-        return tis_sites

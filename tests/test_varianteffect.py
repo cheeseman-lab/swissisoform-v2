@@ -400,12 +400,10 @@ class TestSeparateOrfStartCodon:
 
 
 class TestSiteModuleContract:
-    def test_run_does_not_drop_sites(self, synthetic_tis, tmp_path):
+    def test_annotate_site_on_every_synthetic_site(self, synthetic_tis, tmp_path):
         mod = VariantEffectModule(PipelineConfig(), plm_cache_dir=tmp_path)
-        out = mod.run(synthetic_tis)
-        assert len(out) == len(synthetic_tis)
-        for s in out:
-            assert "varianteffect" in s.isoform_annotations
+        for s in synthetic_tis:
+            assert "summary" in mod.annotate_site(s)
 
     def test_no_intersection_status(self, tmp_path):
         # No variant_intersection and no clinical → empty hits, no_intersection.

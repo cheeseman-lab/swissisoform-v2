@@ -148,29 +148,11 @@ class TestMotifsModule:
         r2 = mod.annotate("AAASPMMM")
         assert r1 == r2
 
-    # ------------------------------------------------------------------
-    # run() wrapper tests
-    # ------------------------------------------------------------------
-
-    def test_run_no_sites_lost(self, synthetic_tis, config):
-        """len(output) == len(input)."""
+    def test_diff_region_output_has_hits_and_summary(self, synthetic_tis, config):
+        """Each site's diff-region annotation has 'hits' and 'summary' keys."""
         mod = MotifsModule(config)
-        result = mod.run(synthetic_tis)
-        assert len(result) == len(synthetic_tis)
-
-    def test_run_populates_isoform_annotations(self, synthetic_tis, config):
-        """Each site has isoform_annotations['motifs']."""
-        mod = MotifsModule(config)
-        mod.run(synthetic_tis)
         for site in synthetic_tis:
-            assert "motifs" in site.isoform_annotations
-
-    def test_run_output_has_hits_and_summary(self, synthetic_tis, config):
-        """Each annotation has 'hits' and 'summary' keys."""
-        mod = MotifsModule(config)
-        mod.run(synthetic_tis)
-        for site in synthetic_tis:
-            ann = site.isoform_annotations["motifs"]
+            ann = mod.annotate(site.diff_region.sequence if site.diff_region else "")
             assert "hits" in ann
             assert "summary" in ann
             assert isinstance(ann["hits"], list)

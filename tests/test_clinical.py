@@ -172,28 +172,16 @@ class TestClinicalModule:
         assert len(by_key["hits"]) == 1
         assert by_key["hits"][0]["source"] == "COSMIC"
 
-    def test_run_wrapper(
+    def test_annotate_isoforms_shape(
         self,
         synthetic_tis: list[TranslationInitiationSite],
         clinical_module: ClinicalModule,
     ) -> None:
-        """run() populates isoform_annotations for each site."""
-        result = clinical_module.run(synthetic_tis)
-        for site in result:
-            assert "clinical" in site.isoform_annotations
-            ann = site.isoform_annotations["clinical"]
+        """annotate() returns hits + summary for each site's isoform."""
+        for site in synthetic_tis:
+            ann = clinical_module.annotate(site.isoform_protein, site.gene_name)
             assert "hits" in ann
             assert "summary" in ann
-
-    def test_no_sites_lost(
-        self,
-        synthetic_tis: list[TranslationInitiationSite],
-        clinical_module: ClinicalModule,
-    ) -> None:
-        """run() doesn't drop sites."""
-        n_before = len(synthetic_tis)
-        result = clinical_module.run(synthetic_tis)
-        assert len(result) == n_before
 
     def test_module_scope(self, clinical_module: ClinicalModule) -> None:
         """SCOPE == 'C'."""
