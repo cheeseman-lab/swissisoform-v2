@@ -46,15 +46,16 @@ PROTEIN_STEPS: dict[str, tuple[str, ...]] = {
 SHARD_STEPS: dict[str, tuple[str, ...]] = {
     "variants": ("clinical",),
     "conservationframe": ("conservation_frame",),
-    "generef": ("generef",),
     "initiation": ("initiation_context",),
 }
 
 #: Run inside compare. massspec reads the campaign's PepQuery results and needs
-#: the isoform's canonical, ORF type and differential region; the rest are
-#: computed from layers (``compare.layered.COMPARE_SITE``).
+#: the isoform's canonical, ORF type and differential region; generef is the
+#: catalog's gene table; the rest are computed from layers
+#: (``compare.layered.COMPARE_SITE``).
 COMPARE_MODULES = (
     "massspec",
+    "generef",
     "plm_vep",
     "sae",
     "structure",
@@ -415,6 +416,7 @@ def compare_shard(
     from swissisoform.evidence.d3_mass_spec import MassSpecModule
     from swissisoform.layers import LayerStore
     from swissisoform.layers.sources import gpu_sources
+    from swissisoform.modules.generef import GeneRefModule
     from swissisoform.runner import finish, variant_validator, write_outputs
 
     skip = catalog.skip
@@ -448,13 +450,10 @@ def compare_shard(
         for n in ALL_SITE_MODULES
         if n not in skip
     ]
-    # build_pipeline adds generef only when its reference table exists, so the
-    # step stores rows only then; replay it only where it ran.
-    gene_mods = [
-        _GeneLookup(results, n)
-        for n in ALL_GENE_MODULES
-        if n not in skip and any(k[0] == n and k[1] == "gene" for k in results)
-    ]
+    # The catalog holds generef only when its reference table existed, as
+    # build_pipeline adds the module only then.
+    generef = catalog.generef() if "generef" not in skip else None
+    gene_mods = [GeneRefModule(cfg, gene_annotations=generef)] if generef is not None else []
     AnnotationPipeline(
         protein_modules=protein_mods, site_modules=site_mods, gene_modules=gene_mods
     ).run(genes)

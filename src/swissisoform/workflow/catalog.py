@@ -44,6 +44,7 @@ from swissisoform.references import build_config
 logger = logging.getLogger(__name__)
 
 CATALOG_JSON = "catalog.json"
+GENEREF_PARQUET = "generef.parquet"
 STARTS_PARQUET = "starts.parquet"
 
 DEFAULT_SHARD_SIZE = 100
@@ -149,6 +150,26 @@ def orf_frame(genes: list) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=list(ORF_COLUMNS))
 
 
+def generef_frame(genes: list) -> pd.DataFrame | None:
+    """``generef.parquet``: each gene's reference annotation (JSON), None without the table.
+
+    Gene-level context, not a module: compare attaches it as ``generef_*``.
+    """
+    from swissisoform.config import PipelineConfig
+    from swissisoform.modules.generef import GeneRefModule
+    from swissisoform.runner import _load_generef
+
+    table = _load_generef()
+    if not table:
+        return None
+    mod = GeneRefModule(PipelineConfig(), gene_annotations=table)
+    rows = [
+        {"gene_name": g.gene_name, "generef": json.dumps(mod.annotate_by_gene(g.gene_name))}
+        for g in genes
+    ]
+    return pd.DataFrame(rows, columns=["gene_name", "generef"])
+
+
 def protein_frame(genes: list) -> pd.DataFrame:
     """``proteins.parquet``: every gene canonical, site canonical and isoform, by hash."""
     seqs: dict[str, str] = {}
@@ -197,6 +218,12 @@ def write_catalog(
         ("proteins.parquet", protein_frame(genes)),
     ):
         write_table_atomic(pa.Table.from_pandas(frame, preserve_index=False), out / name)
+
+    generef = generef_frame(genes) if "generef" not in spec.skip else None
+    if generef is not None:
+        write_table_atomic(
+            pa.Table.from_pandas(generef, preserve_index=False), out / GENEREF_PARQUET
+        )
 
     n_gpu = write_proteins_fasta(prepared.all_proteins, out / "proteins.fa")
     proteins = annotated_proteins(genes)
@@ -330,6 +357,14 @@ class Catalog:
     def proteins(self) -> pd.DataFrame:
         """``proteins.parquet``: one row per protein_hash."""
         return pd.read_parquet(self.root / "proteins.parquet")
+
+    def generef(self) -> dict[str, dict] | None:
+        """``gene_name -> generef dict``; None when the catalog has no generef table."""
+        path = self.root / GENEREF_PARQUET
+        if not path.exists():
+            return None
+        df = pd.read_parquet(path)
+        return {g: json.loads(v) for g, v in zip(df["gene_name"], df["generef"])}
 
 
 __all__ = [

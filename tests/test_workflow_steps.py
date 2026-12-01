@@ -97,3 +97,27 @@ def test_annotated_proteins_dedupes_and_refuses_unnormalised() -> None:
     assert len(annotated_proteins([_Gene("MAAA", ["MAAA", "MCC"])])) == 2
     with pytest.raises(ValueError, match="normalised"):
         annotated_proteins([_Gene("MAAA*", [])])
+
+
+def test_catalog_generef_round_trips_the_module(
+    tmp_path: Path, synthetic_genes, monkeypatch
+) -> None:
+    import pandas as pd
+
+    import swissisoform.runner as runner
+    from swissisoform.config import PipelineConfig
+    from swissisoform.modules.generef import GeneRefModule
+    from swissisoform.workflow.catalog import GENEREF_PARQUET, Catalog, generef_frame
+
+    first = synthetic_genes[0].gene_name
+    table = {first: {"uniprot_id": "P1", "keywords": ["Kinase", "ATP-binding"], "function": None}}
+    monkeypatch.setattr(runner, "_load_generef", lambda: table)
+    generef_frame(synthetic_genes).to_parquet(tmp_path / GENEREF_PARQUET)
+    got = Catalog(root=tmp_path, meta={}).generef()
+    module = GeneRefModule(PipelineConfig(), gene_annotations=table)
+    for g in synthetic_genes:
+        assert got[g.gene_name] == module.annotate_gene(g)
+    monkeypatch.setattr(runner, "_load_generef", lambda: None)
+    assert generef_frame(synthetic_genes) is None
+    assert Catalog(root=tmp_path / "none", meta={}).generef() is None
+    assert isinstance(pd.read_parquet(tmp_path / GENEREF_PARQUET), pd.DataFrame)
