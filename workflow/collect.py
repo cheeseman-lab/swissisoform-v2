@@ -1,5 +1,10 @@
 #!/usr/bin/env python
-"""Merge one campaign's per-shard annotate outputs into data/output/<campaign>/.
+"""Collect one campaign into data/output/<campaign>/: prot_annot.parquet and all_paired.parquet.
+
+``prot_annot.parquet`` is the protein chunks' tables concatenated, checked to hold
+every catalog protein exactly once (``--prot-annot``). ``all_paired.parquet``
+merges the per-shard annotate outputs, as below; a campaign with no shards (a
+FASTA-only run) has none.
 
 Concatenates ``<campaign>_shard_<k>/all_paired.parquet`` for **exactly** the
 shards ``0..n_shards-1`` named by the campaign's ``split_manifest.txt`` — never a
@@ -378,6 +383,32 @@ def merge_campaign(
     return 1, report
 
 
+def collect_prot_annot(paths: list[Path], catalog_dir: Path, dest: Path) -> int:
+    """Concatenate the chunks' prot_annot into ``dest/prot_annot.parquet``; 0 when complete.
+
+    Every protein of the catalog's ``proteins.parquet`` must appear exactly once.
+    """
+    frames = [pd.read_parquet(p) for p in sorted(paths)]
+    df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=["protein_hash"])
+    want = set(pd.read_parquet(catalog_dir / "proteins.parquet")["protein_hash"])
+    have = df["protein_hash"]
+    dup = sorted(set(have[have.duplicated()]))
+    missing, extra = sorted(want - set(have)), sorted(set(have) - want)
+    if dup or missing or extra:
+        print(
+            f"ERROR: prot_annot: {len(dup)} proteins listed twice, {len(missing)} missing, "
+            f"{len(extra)} not in the catalog (e.g. {(dup + missing + extra)[:3]})"
+        )
+        return 1
+    df = df.sort_values("protein_hash", kind="stable").reset_index(drop=True)
+    dest.mkdir(parents=True, exist_ok=True)
+    tmp = dest / "prot_annot.parquet.tmp"
+    df.to_parquet(tmp, index=False)
+    os.replace(tmp, dest / "prot_annot.parquet")
+    print(f"prot_annot: {len(df)} proteins from {len(frames)} chunks")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
@@ -396,12 +427,23 @@ def main() -> int:
         "--dest", type=Path, default=None,
         help="Write the merged outputs here instead of <output-root>/<campaign>/.",
     )
+    ap.add_argument(
+        "--prot-annot", type=Path, nargs="*", default=None,
+        help="Every protein chunk's prot_annot table, concatenated into prot_annot.parquet.",
+    )
     a = ap.parse_args()
     if not a.campaign:
         print("ERROR: --campaign (or SWISSISO_CAMPAIGN) is required")
         return 2
-    code, _ = merge_campaign(a.campaign, a.output_root, a.allow_partial, a.dest)
-    return code
+    src = a.output_root / a.campaign
+    dest = a.dest if a.dest is not None else src
+    code = 0
+    if a.prot_annot is not None:
+        code = collect_prot_annot(a.prot_annot, src, dest)
+    if int(read_manifest(src / "split_manifest.txt")["n_shards"]) == 0:
+        return code  # FASTA-only: no start sites, no all_paired
+    merged, _ = merge_campaign(a.campaign, a.output_root, a.allow_partial, a.dest)
+    return max(code, merged)
 
 
 if __name__ == "__main__":

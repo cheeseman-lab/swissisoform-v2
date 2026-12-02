@@ -68,10 +68,10 @@ def _identity(orfs: pd.DataFrame | None) -> dict[str, dict[str, list]]:
     return {h: {k: sorted(v) for k, v in d.items()} for h, d in out.items()}
 
 
-def _massspec(store: LayerStore, h: str) -> dict[str, Any]:
-    if store.status(MS_MODULE, "peptides", h) != OK:
+def _massspec(store: LayerStore, h: str, df: pd.DataFrame | None) -> dict[str, Any]:
+    """*df*: the protein's ``peptides`` rows (read once for the chunk)."""
+    if store.status(MS_MODULE, "peptides", h) != OK or df is None:
         return {"massspec_status": NOT_RUN, "massspec_peptides": None}
-    df = store.rows(MS_MODULE, "peptides", [h])
     peps = []
     for name, a, b, score, attrs in zip(
         df["name"], df["start"], df["end"], df["score"], df["attrs"]
@@ -125,14 +125,30 @@ def _gpu(store: LayerStore, h: str) -> dict[str, Any]:
 
 
 def build_prot_annot(
-    store: LayerStore, proteins: dict[str, str], orfs: pd.DataFrame | None = None
+    store: LayerStore,
+    proteins: dict[str, str],
+    orfs: pd.DataFrame | None = None,
+    inputs: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
-    """One row per protein of *proteins* (``{protein_hash: sequence}``), sorted by hash."""
+    """One row per protein of *proteins* (``{protein_hash: sequence}``), sorted by hash.
+
+    *inputs* (a FASTA catalog's ``label``, ``protein_hash``) adds ``input_labels``.
+    """
     ident = _identity(orfs)
+    labels: dict[str, list[str]] = {}
+    for label, h in (
+        zip(*(inputs[c] for c in ("label", "protein_hash"))) if inputs is not None else ()
+    ):
+        labels.setdefault(h, []).append(label)
+    # One read of the (campaign-wide) peptides layer for the chunk, not one per protein.
+    peptides = store.rows(MS_MODULE, "peptides", sorted(proteins))
+    by_protein = dict(tuple(peptides.groupby("key", sort=False))) if not peptides.empty else {}
     rows = []
     for h, seq in sorted(proteins.items()):
         row: dict[str, Any] = {"protein_hash": h, "sequence": seq, "length": len(seq)}
         row |= ident.get(h, {"gene_names": [], "tis_ids": [], "roles": ["input"]})
+        if inputs is not None:
+            row["input_labels"] = sorted(labels.get(h, []))
         for m in MODULES:
             lm = LAYER_NAME.get(m, m)
             status = store.status(lm, _STATUS_LAYER.get(lm, "scalars"), h)
@@ -146,7 +162,7 @@ def build_prot_annot(
                     row[f"{m}_n_hits"] = len(v)
                 elif not isinstance(v, (dict, list)):
                     row[f"{m}_{k}"] = _plain(v) if isinstance(v, np.generic) else v
-        row |= _massspec(store, h)
+        row |= _massspec(store, h, by_protein.get(h, peptides.iloc[:0]))
         row |= _gpu(store, h)
         rows.append(row)
     return pd.DataFrame(rows)
