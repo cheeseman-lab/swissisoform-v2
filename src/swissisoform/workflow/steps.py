@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -307,6 +308,29 @@ def _massspec_peptides(genes: list, pepquery: Path | None) -> dict:
     return _regroup_by_gene(validated, peptide_to_genes)
 
 
+def _massspec_digest(pepquery: Path | None) -> Callable[[str], list[dict]]:
+    """Each protein's tryptic digest from the ``massspec/peptides`` layer at *pepquery*.
+
+    Without a PepQuery stage (massspec searched nothing) the digest is computed inline.
+    """
+    from swissisoform.evidence.d3_mass_spec.massspec import tryptic_digest
+
+    if pepquery is None:
+        return tryptic_digest
+    from swissisoform.layers import LayerStore
+    from swissisoform.layers.massspec import read_digest
+
+    store = LayerStore(pepquery)
+
+    def digest(protein: str) -> list[dict]:
+        got = read_digest(store, protein_hash(protein))
+        if got is None:
+            raise ValueError(f"no massspec/peptides digest for {protein_hash(protein)}")
+        return got
+
+    return digest
+
+
 def compare_shard(
     catalog: Catalog,
     shard: int,
@@ -316,7 +340,7 @@ def compare_shard(
 ) -> Path:
     """Build the shard's modules from every step's layers, then compare, score, tag, write."""
     from swissisoform.compare.layered import LayerCompare, clinical_from_layers
-    from swissisoform.evidence.d3_mass_spec import MassSpecModule
+    from swissisoform.compare.massspec import MassSpecCompare
     from swissisoform.layers import LayerStore
     from swissisoform.layers.sources import gpu_sources
     from swissisoform.modules.generef import GeneRefModule
@@ -340,7 +364,10 @@ def compare_shard(
             protein_mods.append(clinical_from_layers(store, cfg, genes, ctx["validator"]))
         elif name == "massspec":
             protein_mods.append(
-                MassSpecModule(cfg, validated_peptides=_massspec_peptides(genes, pepquery_json))
+                MassSpecCompare(
+                    validated_peptides=_massspec_peptides(genes, pepquery_json),
+                    digest=_massspec_digest(pepquery_json),
+                )
             )
         else:
             protein_mods.append(_LayerProtein(name, store))
