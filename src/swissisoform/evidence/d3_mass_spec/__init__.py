@@ -5,7 +5,6 @@ from __future__ import annotations
 from swissisoform.config import ScoringConfig
 from swissisoform.evidence.common import CriterionResult, _annotation
 from swissisoform.evidence.d3_mass_spec.massspec import (
-    MassSpecModule,
     collect_unique_peptides,
     precompute_pepquery,
 )
@@ -13,7 +12,6 @@ from swissisoform.models import TranslationInitiationSite
 
 __all__ = [
     "score",
-    "MassSpecModule",
     "collect_unique_peptides",
     "precompute_pepquery",
 ]

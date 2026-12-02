@@ -278,21 +278,25 @@ def check_variants(catalog: Path, out: Path) -> bool:
 
 
 def check_massspec(catalog: Path, out: Path, validated_json: Path) -> bool:
-    """MassSpecModule fed from validated.json (stage 1) vs from the PSM layer."""
+    """Mass spec from validated.json and inline digests vs from the psms + peptides layers."""
     import json
 
-    from swissisoform.evidence.d3_mass_spec import MassSpecModule, collect_unique_peptides
+    from swissisoform.compare.massspec import MassSpecCompare
+    from swissisoform.evidence.d3_mass_spec import collect_unique_peptides
     from swissisoform.evidence.d3_mass_spec.massspec import _regroup_by_gene
-    from swissisoform.layers.massspec import write_psms
+    from swissisoform.layers.massspec import write_peptides, write_psms
     from swissisoform.pipeline import AnnotationPipeline
     from swissisoform.workflow.catalog import Catalog
-    from swissisoform.workflow.steps import _massspec_peptides
+    from swissisoform.workflow.steps import _massspec_digest, _massspec_peptides
 
     validated = json.loads(validated_json.read_text())
     layer_dir = out / "pepquery"
     write_psms(validated, LayerStore(layer_dir), "collect")
+    prots = pd.read_parquet(catalog / "proteins.parquet")
+    proteins = dict(zip(prots["protein_hash"], prots["sequence"]))
+    write_peptides(proteins, {}, LayerStore(layer_dir), "collect")
     cat = Catalog.open(catalog)
-    cfg, ref = cat.config(), cat.load_reference()
+    ref = cat.load_reference()
     n = bad = 0
     for k in range(cat.meta["n_shards"]):
         old, new = cat.assemble_shard(k, ref), cat.assemble_shard(k, ref)
@@ -303,8 +307,9 @@ def check_massspec(catalog: Path, out: Path, validated_json: Path) -> bool:
         by_gene_old = _regroup_by_gene(validated, p2g)
         by_gene_new = _massspec_peptides(new, layer_dir)
         bad += not same(by_gene_old, by_gene_new)
-        for genes, by_gene in ((old, by_gene_old), (new, by_gene_new)):
-            mod = MassSpecModule(cfg, validated_peptides=by_gene)
+        inline = MassSpecCompare(validated_peptides=by_gene_old)
+        layered = MassSpecCompare(by_gene_new, digest=_massspec_digest(layer_dir))
+        for genes, mod in ((old, inline), (new, layered)):
             AnnotationPipeline(protein_modules=[mod], site_modules=[]).run(genes)
         for a, b in zip(old, new):
             n += 1
@@ -313,9 +318,8 @@ def check_massspec(catalog: Path, out: Path, validated_json: Path) -> bool:
             )
             for sa, sb in zip(a.tis_sites, b.tis_sites):
                 n += 1
-                bad += not same(
-                    sa.isoform_annotations["massspec"], sb.isoform_annotations["massspec"]
-                )
+                for side in ("isoform_annotations", "canonical_annotations"):
+                    bad += not same(getattr(sa, side)["massspec"], getattr(sb, side)["massspec"])
     print(f"massspec: {len(validated)} validated peptides; {n} proteins, {bad} differences")
     return bad == 0 and len(validated) > 0
 
@@ -366,14 +370,32 @@ def check_massspec_layers(catalog: Path, search_dirs: list[Path], out: Path) -> 
         p: {k: v[k] for k in ("hyperscore", "n_psms", "pvalue")} for p, v in psms.items()
     }
     pep = store.rows("massspec", "peptides")
-    n_prot = pd.read_parquet(catalog / "proteins.parquet")["protein_hash"].nunique()
+    prots = pd.read_parquet(catalog / "proteins.parquet")
+    n_prot = prots["protein_hash"].nunique()
+    from swissisoform.evidence.d3_mass_spec.massspec import tryptic_digest
+    from swissisoform.layers.massspec import read_digest
+
+    bad_digest = [
+        h
+        for h, seq in zip(prots["protein_hash"], prots["sequence"])
+        if read_digest(store, h) != tryptic_digest(seq)
+    ]
+    searched = set((catalog / "peptides.txt").read_text().split())
+    flagged = {n for n, a in zip(pep["name"], pep["attrs"]) if a.get("searched")}
     seen = pep[pep["score"].notna()]["name"].nunique() if not pep.empty else 0
     print(
         f"massspec layers: {n_valid} validated peptides, {by_ds['dataset'].nunique()} datasets; "
         f"re-merged == psms: {ok}; peptides over {pep['key'].nunique()}/{n_prot} proteins, "
-        f"{seen} with PSMs; metrics {METRICS}"
+        f"{seen} with PSMs; metrics {METRICS}; digest != tryptic_digest for "
+        f"{len(bad_digest)}; searched flags {len(flagged)} == catalog peptides in a digest "
+        f"{len(searched & set(pep['name']))}"
     )
-    return ok and pep["key"].nunique() == n_prot
+    return (
+        ok
+        and pep["key"].nunique() == n_prot
+        and not bad_digest
+        and flagged == searched & set(pep["name"])
+    )
 
 
 def check_alphamissense(catalog: Path, out: Path) -> bool:
