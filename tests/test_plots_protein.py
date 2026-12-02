@@ -66,8 +66,12 @@ def test_gene_protein_figure_one_canonical_plus_isoform_bars():
     legend = [t["name"] for t in fig["data"] if t.get("showlegend")]
     assert len(legend) == len(set(legend))
     assert {"Canonical", "Isoform", "Extension", "Lost region"} <= set(legend)
-    # Every isoform row is labelled, uniquely.
-    labels = [a["text"] for a in fig["layout"]["annotations"] if a.get("name")]
+    # Every isoform row is labelled, uniquely (variant-row labels are named too).
+    labels = [
+        a["text"]
+        for a in fig["layout"]["annotations"]
+        if a.get("name") and not a["name"].startswith("variant-row:")
+    ]
     assert labels == ["extended · CTG · 225 aa", "truncated · AAG · 142 aa"]
     # Deduped domain band + a variant trace present.
     assert "Domain (InterPro)" in names
