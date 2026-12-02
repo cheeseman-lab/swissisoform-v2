@@ -180,13 +180,11 @@ def check_compare(catalog: Path) -> bool:
     """Each site module vs compare's layer-backed replacement, on every real site."""
     from swissisoform.compare.layered import COMPARE_SITE
     from swissisoform.modules.core_identity import CoreIdentityModule
-    from swissisoform.modules.initiation_context import InitiationContextModule
     from swissisoform.modules.variant_intersection import VariantIntersectionModule
     from swissisoform.modules.varianteffect import VariantEffectModule
     from swissisoform.plm.module import PLMVEPModule
     from swissisoform.plm.sae_module import PIPELINE_KWARGS, SAEFeatureModule
     from swissisoform.runner import variant_validator
-    from swissisoform.structure.module import StructureModule
     from swissisoform.workflow.catalog import Catalog
 
     cat = Catalog.open(catalog)
@@ -209,14 +207,12 @@ def check_compare(catalog: Path) -> bool:
         ),
         "plm_vep": PLMVEPModule(cfg),
         "sae": SAEFeatureModule(cfg, **PIPELINE_KWARGS),
-        "structure": StructureModule(cfg),
         "core_identity": CoreIdentityModule(cfg),
-        "initiation_context": InitiationContextModule(cfg),
     }
     ok = True
     for name, factory in COMPARE_SITE.items():
         if name not in modules:
-            continue  # checked on its own layer (--conservation, --frame)
+            continue  # layers in step dirs: --sse, --initiation, --frame, conservation check
         new, old = factory(store, cfg, ctx), modules[name]
         twin = hasattr(old, "annotate_canonical_site")
         bad = [

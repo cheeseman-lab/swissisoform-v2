@@ -8,7 +8,7 @@ Layout of ``<dir>/``:
 * ``starts.parquet``: the start frame the genes were assembled from, already
   restricted to the run's genes or isoforms;
 * ``shards/shard_<k>.txt``: gene symbols, in assembly order, and
-  ``split_manifest.txt`` (campaign, n_shards), which ``merge.py`` reads;
+  ``split_manifest.txt`` (campaign, n_shards), which ``collect.py`` reads;
 * ``proteins.fa``: every protein (gene and site canonicals, isoforms), deduplicated
   by ``protein_hash``, for the GPU steps;
 * ``protein_chunks/chunk_<i>.fa``: the proteins the protein modules annotate
@@ -266,7 +266,7 @@ def write_catalog(
         "n_peptide_chunks": len(peptide_chunks),
     }
     _write_text(out / CATALOG_JSON, json.dumps(meta, indent=2, default=str) + "\n")
-    # What workflow/merge.py reads to account for every shard.
+    # What workflow/collect.py reads to account for every shard.
     _write_text(
         out / "split_manifest.txt",
         f"campaign\t{spec.run_name}\nn_shards\t{len(shards)}\nn_genes\t{len(genes)}\n",
@@ -280,6 +280,71 @@ def write_catalog(
         len(protein_chunks),
         len(peptides),
         len(peptide_chunks),
+    )
+    return out
+
+
+def write_fasta_catalog(
+    fasta: Path,
+    out: Path,
+    run_name: str,
+    skip: set[str],
+    *,
+    protein_chunk_size: int = DEFAULT_PROTEIN_CHUNK_SIZE,
+) -> Path:
+    """A catalog of proteins only, from *fasta*: no starts, ORFs, shards or peptides.
+
+    The workflow then runs the protein modules, GPU steps and PROT_ANNOT, and COLLECT
+    publishes ``prot_annot.parquet`` alone. ``inputs.parquet`` maps each FASTA label to
+    its protein; identical sequences are annotated once.
+    """
+    import pyarrow as pa
+
+    from swissisoform.io.canonical import read_fasta
+    from swissisoform.io.parquet import write_table_atomic
+
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    labels = {label: seq.rstrip("*").upper() for label, seq in read_fasta(Path(fasta)).items()}
+    labels = {label: seq for label, seq in labels.items() if seq}
+    proteins = {protein_hash(seq): seq for seq in labels.values()}
+    frame = pd.DataFrame(
+        [{"protein_hash": h, "sequence": s, "length": len(s)} for h, s in sorted(proteins.items())],
+        columns=["protein_hash", "sequence", "length"],
+    )
+    inputs = pd.DataFrame(
+        [{"label": label, "protein_hash": protein_hash(s)} for label, s in labels.items()],
+        columns=["label", "protein_hash"],
+    )
+    for name, table in (("proteins.parquet", frame), ("inputs.parquet", inputs)):
+        write_table_atomic(pa.Table.from_pandas(table, preserve_index=False), out / name)
+    _write_text(out / "proteins.fa", "".join(f">{h}\n{s}\n" for h, s in sorted(proteins.items())))
+    protein_chunks = _chunks(sorted(proteins.items()), protein_chunk_size)
+    for i, chunk in enumerate(protein_chunks):
+        _write_text(
+            out / "protein_chunks" / f"chunk_{i}.fa",
+            "".join(f">{h}\n{seq}\n" for h, seq in chunk),
+        )
+    _write_text(out / "peptides.txt", "")
+    meta = {
+        "run_name": run_name,
+        "input_fasta": str(Path(fasta).resolve()),
+        "cell_lines": [],
+        "min_cell_lines": 1,
+        "skip": sorted(skip),
+        "n_genes": 0,
+        "n_tis": 0,
+        "n_shards": 0,
+        "n_proteins_gpu": len(proteins),
+        "n_proteins_annotated": len(proteins),
+        "n_protein_chunks": len(protein_chunks),
+        "n_peptides": 0,
+        "n_peptide_chunks": 0,
+    }
+    _write_text(out / CATALOG_JSON, json.dumps(meta, indent=2, default=str) + "\n")
+    _write_text(out / "split_manifest.txt", f"campaign\t{run_name}\nn_shards\t0\nn_genes\t0\n")
+    logger.info(
+        "catalog %s: %d FASTA proteins in %d chunks", out, len(proteins), len(protein_chunks)
     )
     return out
 
@@ -375,6 +440,7 @@ __all__ = [
     "Catalog",
     "ORF_COLUMNS",
     "annotated_proteins",
+    "write_fasta_catalog",
     "orf_frame",
     "protein_frame",
     "write_catalog",

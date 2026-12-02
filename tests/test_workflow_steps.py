@@ -107,3 +107,25 @@ def test_catalog_generef_round_trips_the_module(
     assert generef_frame(synthetic_genes) is None
     assert Catalog(root=tmp_path / "none", meta={}).generef() is None
     assert isinstance(pd.read_parquet(tmp_path / GENEREF_PARQUET), pd.DataFrame)
+
+
+def test_fasta_catalog_holds_proteins_only(tmp_path: Path) -> None:
+    import pandas as pd
+
+    from swissisoform.workflow.catalog import Catalog, write_fasta_catalog
+
+    fasta = tmp_path / "in.fa"
+    fasta.write_text(">a\nMKAAAAAAAR*\n>b desc\nmkaaaaaaar\n>c\nMQQQQQQQQK\n>empty\n*\n")
+    cat = Catalog.open(
+        write_fasta_catalog(fasta, tmp_path / "cat", "run", set(), protein_chunk_size=1)
+    )
+    assert cat.meta["n_shards"] == 0 and cat.meta["n_peptides"] == 0
+    assert cat.meta["n_protein_chunks"] == 2  # a and b are one protein
+    inputs = pd.read_parquet(cat.root / "inputs.parquet")
+    assert sorted(inputs["label"]) == ["a", "b", "c"]
+    assert (
+        inputs.set_index("label").loc["a", "protein_hash"]
+        == inputs.set_index("label").loc["b", "protein_hash"]
+    )
+    assert (cat.root / "peptides.txt").read_text() == ""
+    assert "n_shards\t0" in (cat.root / "split_manifest.txt").read_text()

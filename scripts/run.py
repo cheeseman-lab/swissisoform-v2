@@ -85,6 +85,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Parquet/CSV with specific isoforms (join keys: Tid, GenomePos, StartCodon)",
     )
     mode.add_argument("--all", action="store_true", help="Run on the full catalog (every gene)")
+    mode.add_argument(
+        "--fasta", type=Path,
+        help="Proteins only, no start sites (needs --catalog-out): the workflow writes "
+             "prot_annot.parquet and no all_paired",
+    )
 
     p.add_argument(
         "--cell-lines", default=",".join(ALL_CELL_LINES),
@@ -220,6 +225,18 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if skip:
         logger.info("Skipping modules: %s", sorted(skip))
+
+    if args.fasta is not None:
+        if args.catalog_out is None:
+            logger.error("--fasta needs --catalog-out (it runs through the workflow)")
+            return 2
+        from swissisoform.workflow.catalog import write_fasta_catalog
+
+        write_fasta_catalog(
+            args.fasta, args.catalog_out, args.run_name or args.fasta.stem, skip,
+            protein_chunk_size=args.protein_chunk_size,
+        )
+        return 0
 
     preset = PRESETS[args.preset] if args.preset else None
     preset_is_isoform = preset is not None and "isoforms" in preset

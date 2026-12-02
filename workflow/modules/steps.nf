@@ -14,7 +14,7 @@ process PROTEIN_MODULE {
     tuple val(step), path(catalog), val(chunk), val(rerun)
 
     output:
-    path "${step}_chunk_${chunk}.parquet"
+    tuple val(chunk), path("${step}_chunk_${chunk}.parquet")
 
     script:
     """
