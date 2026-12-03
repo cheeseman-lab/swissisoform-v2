@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -109,7 +110,7 @@ def test_variants_by_genome_interval(tmp_path: Path) -> None:
 def test_tracks_round_trip_select_slice_and_summarize(tmp_path: Path) -> None:
     store = LayerStore(tmp_path)
     values = np.array([[1.0, 10.0], [2.0, np.nan], [3.0, 30.0], [np.nan, 40.0]])
-    store.write_track("biophysics", "residue", "h1", values, ["hydropathy", "charge"])
+    store.write_tracks("biophysics", "residue", "chunk_0", {"h1": values}, ["hydropathy", "charge"])
 
     td = store.track("biophysics", "residue", "h1")
     assert td.names == ["hydropathy", "charge"]
@@ -317,3 +318,146 @@ def test_frameshift_events_agree_with_the_count() -> None:
     types = {e["type"]: e for e in r.events}
     assert types["del_frameshift"]["start"] == 4 and types["del_frameshift"]["end"] == 5
     assert r.n_frameshifts == 1
+
+
+def test_tracks_and_pairs_read_from_every_root(tmp_path: Path) -> None:
+    unit = LayerStore(tmp_path / "biophysics_chunk_0")
+    unit.write_tracks(
+        "biophysics", "residue", "chunk_0", {"h1": np.arange(6.0).reshape(3, 2)}, ["a", "b"]
+    )
+    unit.write_pair("fold", "pae", "h1", np.eye(3))
+
+    store = LayerStore(tmp_path / "layers", extra_roots=[tmp_path / "biophysics_chunk_0"])
+    np.testing.assert_array_equal(
+        store.track("biophysics", "residue", "h1").values, np.arange(6.0).reshape(3, 2)
+    )
+    np.testing.assert_array_equal(store.pair("fold", "pae", "h1").values, np.eye(3))
+
+
+def test_tracks_keep_integer_columns_and_one_file_per_unit(tmp_path: Path) -> None:
+    store = LayerStore(tmp_path)
+    tracks = {f"h{i}": np.full((i + 1, 1), i, dtype=np.int32) for i in range(5)}
+    store.write_tracks("sae", "feature_idx", "chunk_0", tracks, ["k0"])
+    assert [f.name for f in (tmp_path / "sae" / "feature_idx").iterdir()] == ["chunk_0.parquet"]
+    td = store.track("sae", "feature_idx", "h3")
+    assert td.values.dtype == np.int32 and td.values.tolist() == [[3]] * 4
+
+
+def test_rows_for_a_key_keep_the_columns_of_parts_without_it(tmp_path: Path) -> None:
+    a, b = LayerStore(tmp_path / "a"), LayerStore(tmp_path / "b")
+    a.write_rows("m", "scalars", "chunk_0", pd.DataFrame([{"key": "h1", "x": 1}]))
+    b.write_rows("m", "scalars", "chunk_1", pd.DataFrame([{"key": "h2", "x": 2, "y": 0.5}]))
+    store = LayerStore(tmp_path / "a", extra_roots=[tmp_path / "b"])
+    got = store.rows("m", "scalars", ["h1"])
+    assert list(got.columns) == ["key", "x", "y"] and got["x"].tolist() == [1]
+    assert pd.isna(store.scalars("m", "scalars", "h1").get("y"))
+
+
+def _units(tmp_path: Path) -> list[Path]:
+    """Two units' roots holding every shape: features, scalars, status, tracks, genome, pair."""
+    roots = []
+    for i, key in enumerate(["h2", "h1"]):
+        root = tmp_path / f"unit_{i}"
+        u = LayerStore(root)
+        u.write_rows(
+            "motifs",
+            "hits",
+            f"chunk_{i}",
+            pd.DataFrame(
+                [
+                    {
+                        "key": key,
+                        "start": 5,
+                        "end": 9,
+                        "type": "motif",
+                        "name": "b",
+                        "score": None,
+                        "attrs": {"n": i},
+                    },
+                    {
+                        "key": key,
+                        "start": 1,
+                        "end": 4,
+                        "type": "motif",
+                        "name": "a",
+                        "score": 0.5,
+                        "attrs": {},
+                    },
+                ]
+            ),
+        )
+        u.write_rows("motifs", "flags", f"chunk_{i}", pd.DataFrame([{"key": key, "RG_rich": i}]))
+        u.write_status("motifs", f"chunk_{i}", [(key, "hits", OK), (key, "flags", OK)])
+        u.write_tracks(
+            "biophysics", "residue", f"chunk_{i}", {key: np.arange(4.0 + i)}, ["hydropathy"]
+        )
+        u.write_genome_track(
+            "conservation",
+            "bases",
+            "chr1",
+            [(10 * i, 10 * i + 6)],
+            np.arange(6.0)[:, None] + i,
+            ["phylop"],
+        )
+        u.write_status("conservation", f"shard_{i}", [("chr1", "bases", OK)])
+        u.write_pair("fold", "pae", key, np.full((2, 2), float(i)))
+        roots.append(root)
+    return roots
+
+
+def test_consolidated_store_reads_what_the_unit_roots_read(tmp_path: Path) -> None:
+    roots = _units(tmp_path)
+    units = LayerStore(roots[0], extra_roots=roots[1:])
+    manifest = units.consolidate(tmp_path / "layers")
+    one = LayerStore(tmp_path / "layers")
+
+    for key in ("h1", "h2", "missing"):
+        pd.testing.assert_frame_equal(
+            one.features("motifs", "hits", key).features,
+            units.features("motifs", "hits", key).features,
+        )
+        assert (
+            one.scalars("motifs", "flags", key).values.to_dict()
+            == units.scalars("motifs", "flags", key).values.to_dict()
+        )
+        assert one.status("motifs", "hits", key) == units.status("motifs", "hits", key)
+        a, b = one.track("biophysics", "residue", key), units.track("biophysics", "residue", key)
+        assert (a is None) == (b is None)
+        if a is not None:
+            np.testing.assert_array_equal(a.values, b.values)
+            np.testing.assert_array_equal(
+                one.pair("fold", "pae", key).values, units.pair("fold", "pae", key).values
+            )
+    np.testing.assert_array_equal(
+        one.genome_track("conservation", "bases", "chr1", 0, 20).values,
+        units.genome_track("conservation", "bases", "chr1", 0, 20).values,
+    )
+    assert [f.name for f in (tmp_path / "layers" / "motifs" / "hits").iterdir()] == ["all.parquet"]
+    assert manifest == json.loads((tmp_path / "layers" / "layers.json").read_text())
+    assert manifest["motifs/hits"] == {
+        "shape": "feature",
+        "columns": ["start", "end", "type", "name", "score", "attrs"],
+        "n_rows": 4,
+        "n_keys": 2,
+    }
+    assert {k: v["shape"] for k, v in manifest.items()} == {
+        "biophysics/residue": "track",
+        "conservation/bases": "genome_track",
+        "fold/pae": "pair",
+        "motifs/flags": "scalar",
+        "motifs/hits": "feature",
+    }
+
+
+def test_consolidating_overlapping_genome_units_gives_their_union(tmp_path: Path) -> None:
+    a, b = LayerStore(tmp_path / "s0"), LayerStore(tmp_path / "s1")
+    a.write_genome_track("c", "bases", "chr1", [(0, 5), (20, 23)], np.arange(8.0)[:, None], ["x"])
+    b.write_genome_track("c", "bases", "chr1", [(3, 9)], np.arange(3.0, 9.0)[:, None], ["x"])
+    units = LayerStore(tmp_path / "s0", extra_roots=[tmp_path / "s1"])
+    units.consolidate(tmp_path / "layers")
+    one = LayerStore(tmp_path / "layers").genome_track("c", "bases", "chr1", 0, 25)
+    np.testing.assert_array_equal(
+        one.values, units.genome_track("c", "bases", "chr1", 0, 25).values
+    )
+    with np.load(tmp_path / "layers" / "c" / "bases" / "chr1.npz") as z:
+        assert z["starts"].tolist() == [0, 20] and z["ends"].tolist() == [9, 23]

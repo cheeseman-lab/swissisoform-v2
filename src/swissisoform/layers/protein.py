@@ -311,11 +311,12 @@ def write_module_layers(
     """Write ``{protein_hash: today's dict}`` for one unit as layers."""
     adapter = ADAPTERS[module]
     tables: dict[str, list[pd.DataFrame]] = {}
+    tracks: dict[str, tuple[dict, list[str]]] = {}
     status = []
     for key, result in results.items():
         layers, st = adapter.to_layers(key, result, (seqs or {}).get(key, ""))
         for name, (values, names) in layers.pop("_tracks", {}).items():
-            store.write_track(module, name, key, values, names)
+            tracks.setdefault(name, ({}, names))[0][key] = values
             status.append((key, name, st))
         for name, df in layers.items():
             tables.setdefault(name, []).append(df)
@@ -327,6 +328,8 @@ def write_module_layers(
         store.write_rows(
             module, name, part, pd.DataFrame(records, columns=dfs[0].columns, dtype=object)
         )
+    for name, (by_key, names) in tracks.items():
+        store.write_tracks(module, name, part, by_key, names)
     store.write_status(module, part, status)
 
 
