@@ -98,7 +98,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "layers":
         from swissisoform.layers import LayerStore
         store = LayerStore(args.roots[0], extra_roots=args.roots[1:])
-        manifest = store.consolidate(args.out)
+        manifest = store.consolidate(args.out, strict=True)
         logging.getLogger(__name__).info("layers: %d roots -> %d layers in %s",
                                          len(args.roots), len(manifest), args.out)
         return 0

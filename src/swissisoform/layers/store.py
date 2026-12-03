@@ -37,6 +37,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from swissisoform.io.atomic import atomic_write
+from swissisoform.layers.module import SPECS, check_manifest
 from swissisoform.layers.shapes import (
     FEATURE_COLUMNS,
     NOT_RUN,
@@ -429,14 +430,16 @@ class LayerStore:
         }
         return sorted(found)
 
-    def consolidate(self, out: Path) -> dict:
+    def consolidate(self, out: Path, *, strict: bool = False) -> dict:
         """Write every root's layers as one root at *out*; returns its manifest.
 
         A table or track layer becomes one part sorted by key, in the row order a
         store over these roots reads, with small row groups so one key reads one
         group. A chromosome's per-unit genome tracks become one track over the
         union of their intervals. Pairs are copied. ``layers.json`` lists each
-        layer's shape, columns and key count.
+        layer's shape, columns and key count, with its declared key space,
+        description and units. *strict* refuses a layer ``layers.module`` does not
+        declare, or declares with another shape.
         """
         dest = LayerStore(out)
         manifest: dict[str, dict] = {}
@@ -478,8 +481,18 @@ class LayerStore:
                 atomic_write(target, lambda tmp, f=f: shutil.copyfile(f, tmp))
                 entry = {"shape": "pair", "columns": [], "n_keys": len({p.name for p in pairs})}
             if entry and layer != STATUS_DIR:
+                spec = SPECS.get(f"{module}/{layer}")
+                if spec is not None:
+                    entry |= {
+                        "key_space": spec.key_space,
+                        "description": spec.description,
+                        "units": spec.units,
+                    }
                 manifest[f"{module}/{layer}"] = entry
             self._tables.clear()  # one layer in memory at a time
+        problems = check_manifest(manifest) if strict else []
+        if problems:
+            raise ValueError("layers not as declared in layers.module: " + "; ".join(problems))
         Path(out).mkdir(parents=True, exist_ok=True)
         text = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
         atomic_write(Path(out) / MANIFEST, lambda tmp: tmp.write_text(text))
