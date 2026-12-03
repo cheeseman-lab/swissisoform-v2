@@ -160,13 +160,15 @@ def run_variants_step(catalog: Catalog, shard: int, out: Path) -> int:
         return 0
     cfg = catalog.config()
     module = ClinicalModule(cfg, validator=variant_validator(catalog.load_cds()))
+    chroms = {}
     for g in catalog.shard_genes_table(shard).itertuples(index=False):
         locus = None
         if not pd.isna(g.locus_chrom):  # a gene without exons has no locus
             locus = (g.locus_chrom, int(g.locus_start), int(g.locus_end))
+            chroms[g.gene_name] = g.locus_chrom
         fetch_gene_clinical(module, g.gene_name, g.canonical_transcript_id, locus)
     store = LayerStore(out)
-    write_variants(module._variant_cache, store, f"shard_{shard}")
+    write_variants(module._variant_cache, store, f"shard_{shard}", chroms)
     am_db = cfg.clinical.alphamissense_db if cfg.clinical else None
     if am_db is not None and "varianteffect" not in catalog.skip:
         from swissisoform.clinical.alphamissense import AlphaMissenseLookup
