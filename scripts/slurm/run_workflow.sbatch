@@ -21,7 +21,8 @@
 # A campaign name is fresh per code/config/gene-set change (Execution Contract);
 # -resume is only ever used within one campaign. Work files live under
 # data/nextflow/<campaign>/ (delete after the merge); outputs land in
-# data/output/<campaign>/ and data/output/<campaign>_shard_<k>/.
+# data/output/<campaign>/ and data/output/<campaign>_shard_<k>/. With SWISSISO_DATA
+# set, that directory stands in for data/ (reference, cache, output, nextflow).
 set -euo pipefail
 CAMPAIGN="${1:?usage: run_workflow.sbatch <campaign> [nextflow args...]}"
 shift
@@ -29,7 +30,8 @@ cd "${SLURM_SUBMIT_DIR:-$PWD}"
 eval "$(conda shell.bash hook)"
 conda activate swissisoform-v2
 
-RUN_DIR="data/nextflow/${CAMPAIGN}"
+DATA_DIR="$(realpath "${SWISSISO_DATA:-data}")"
+RUN_DIR="${DATA_DIR}/nextflow/${CAMPAIGN}"
 mkdir -p "$RUN_DIR"
 export NXF_HOME="$PWD/.nextflow"
 nextflow -log "$RUN_DIR/nextflow.log" run workflow/main.nf \
@@ -40,4 +42,5 @@ nextflow -log "$RUN_DIR/nextflow.log" run workflow/main.nf \
     -with-timeline "$RUN_DIR/timeline.html" \
     -with-dag "$RUN_DIR/dag.html" \
     --campaign "$CAMPAIGN" \
+    --data "$DATA_DIR" \
     "$@"

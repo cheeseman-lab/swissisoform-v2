@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from swissisoform.io.atomic import atomic_write
+from swissisoform.paths import CACHE
 from swissisoform.plm.embed import (
     DEFAULT_MODEL_SIZE,
     append_manifest,
@@ -49,7 +50,7 @@ logger = logging.getLogger(__name__)
 # k=64, codebook 16384, and load identically (d_model is read from config).
 SAE_WEIGHTS: dict[str, Weights] = {"600m": ESMC_600M_SAE, "6b": ESMC_6B_SAE}
 SAE_REPOS: dict[str, str] = {size: w.repo for size, w in SAE_WEIGHTS.items()}
-_SAE_CACHE_ROOT = Path(__file__).resolve().parents[3] / "data" / "cache" / "sae_esmc"
+_SAE_CACHE_ROOT = CACHE / "sae_esmc"
 
 
 def sae_cache_dir(model_size: str = DEFAULT_MODEL_SIZE) -> Path:

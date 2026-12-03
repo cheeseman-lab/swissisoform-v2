@@ -31,6 +31,7 @@ from typing import Any
 
 from swissisoform.config import PipelineConfig
 from swissisoform.hashing import protein_hash
+from swissisoform.paths import REFERENCE, SCRATCH
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +41,7 @@ logger = logging.getLogger(__name__)
 # Default install location used by scripts/setup/setup_databases.py targetp.
 # Callers can override via ``install_dir`` below.
 DEFAULT_TARGETP_DIR = (
-    Path(__file__).resolve().parents[4] / "data" / "reference" / "targetp" / "targetp-2.0"
+    REFERENCE / "targetp" / "targetp-2.0"
 )
 
 
@@ -99,7 +100,7 @@ def precompute_targetp(
     )
 
     # One cache root for all transient scratch (never the repo root or /tmp).
-    _scratch = _P(__file__).resolve().parents[4] / "data" / "cache" / "tmp"
+    _scratch = SCRATCH
     _scratch.mkdir(parents=True, exist_ok=True)
     tmpdir = _P(tempfile.mkdtemp(prefix="targetp_", dir=_scratch)).resolve()
     fasta = tmpdir / "input.fa"

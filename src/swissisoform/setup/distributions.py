@@ -57,6 +57,7 @@ from swissisoform.distributions import (
     SUMMARY_FILE,
 )
 from swissisoform.io.parquet import flat_files
+from swissisoform.paths import REFERENCE
 from swissisoform.setup._common import ROOT, rel_to_root, resolve_parquet, sha256_file
 
 DEFAULT_CATALOG = ROOT / "figures" / "clustering_dims" / "feature_space" / "feature_catalog.csv"
@@ -581,7 +582,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     args = p.parse_args(list(argv) if argv is not None else None)
 
     files, label = resolve_parquet(args.run, args.parquet)
-    out_dir = args.out or (ROOT / "data" / "reference" / "distributions" / args.version)
+    out_dir = args.out or (REFERENCE / "distributions" / args.version)
     if (out_dir / NUMERIC_FILE).exists() and not args.force:
         raise SystemExit(
             f"{out_dir} already holds a built version. The distributions are frozen on "

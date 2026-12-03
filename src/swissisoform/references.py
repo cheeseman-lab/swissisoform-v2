@@ -6,6 +6,7 @@ front-ends (runner.py, CLI) can import them without duplicating logic.
 
 from __future__ import annotations
 
+import os
 import tomllib
 from pathlib import Path
 
@@ -17,12 +18,12 @@ from swissisoform.config import (
     ScoringConfig,
     StructureConfig,
 )
+from swissisoform.paths import OUTPUT, REFERENCE, ROOT
 
 # ── Paths ────────────────────────────────────────────────────────────────
 
-ROOT = Path(__file__).resolve().parents[2]
-DATA = ROOT / "data" / "reference"
-OUT = ROOT / "data" / "output"
+DATA = REFERENCE
+OUT = OUTPUT
 
 GTF = DATA / "gencode.v50.primary_assembly.annotation.gtf"
 GENOME = DATA / "Gencode_v50_GRCh38.primary_assembly.genome.fa"
@@ -30,7 +31,9 @@ PROTEIN = DATA / "gencode.v50.pc_translations.fa"
 
 # The start list: ribotish's release (io/starts.py). Read in place, never copied, so
 # the release swissisoform reads is the one ribotish recorded in release.json.
-STARTS_DIR = Path("/lab/barcheese01/ating/ribotish/results/v50/release")
+STARTS_DIR = Path(
+    os.environ.get("SWISSISO_STARTS_DIR") or "/lab/barcheese01/ating/ribotish/results/v50/release"
+)
 
 # Reference DBs (optional — modules degrade gracefully when absent)
 GNOMAD_DB = DATA / "gnomad" / "gnomad_v4.1_exome.parquet"

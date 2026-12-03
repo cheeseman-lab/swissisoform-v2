@@ -24,6 +24,7 @@ from typing import Any
 
 from swissisoform.contract import ORFType, diff_region_rule
 from swissisoform.models import DifferentialRegion
+from swissisoform.paths import REFERENCE, SCRATCH
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +36,7 @@ NME_SUBSTRATES: frozenset[str] = frozenset("ACGPSTV")
 
 
 DEFAULT_PEPQUERY_JAR = (
-    Path(__file__).resolve().parents[4]
-    / "data" / "reference" / "pepquery" / "pepquery-2.0.2" / "pepquery-2.0.2.jar"
+    REFERENCE / "pepquery" / "pepquery-2.0.2" / "pepquery-2.0.2.jar"
 )
 
 # Local mirror of the PepQueryDB indexed MS/MS libraries (one folder of mass-binned
@@ -44,13 +44,13 @@ DEFAULT_PEPQUERY_JAR = (
 # dataset's folder is present, precompute_pepquery searches it via ``-ms`` (local,
 # zero S3) instead of downloading on demand via ``-b``.
 _PEPQUERY_SPECTRA_DIR = (
-    Path(__file__).resolve().parents[4] / "data" / "reference" / "pepquery" / "spectra"
+    REFERENCE / "pepquery" / "spectra"
 )
 
 # All transient pipeline scratch lives under one cache root (never the repo root
 # or system /tmp — shared HPC). With ``-b`` PepQuery downloads spectra here; with a
 # local ``-ms`` mirror it only writes small result tables.
-_SCRATCH_ROOT = Path(__file__).resolve().parents[4] / "data" / "cache" / "tmp"
+_SCRATCH_ROOT = SCRATCH
 
 
 def _pepquery_local_library_dirs(dataset: str) -> list[Path] | None:
