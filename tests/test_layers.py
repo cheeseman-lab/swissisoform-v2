@@ -131,6 +131,24 @@ def test_clinical_variants_are_keyed_by_genome_and_read_back_per_gene(tmp_path: 
     assert sorted(store.rows("variants", "fetched")["gene"]) == ["A", "B", "EMPTY", "LOST"]
 
 
+def test_consolidate_refuses_a_layer_that_is_not_declared(tmp_path: Path) -> None:
+    from swissisoform.layers.module import LAYERS, SPECS, check_manifest
+
+    assert len(SPECS) == len(LAYERS)  # no layer declared twice
+    ok = {"key": ["h1"], "start": [0], "end": [5], "type": ["motif"], "name": ["m"]}
+    store = LayerStore(tmp_path / "unit")
+    store.write_rows("motifs", "hits", "chunk_0", pd.DataFrame(ok))
+    manifest = store.consolidate(tmp_path / "ok", strict=True)
+    assert manifest["motifs/hits"]["key_space"] == "protein"
+
+    store.write_rows("motifs", "extra", "chunk_0", pd.DataFrame(ok))  # undeclared
+    store.write_rows("motifs", "flags", "chunk_0", pd.DataFrame(ok))  # declared scalar
+    with pytest.raises(ValueError, match="motifs/extra: written but not declared"):
+        store.consolidate(tmp_path / "bad", strict=True)
+    problems = check_manifest(store.consolidate(tmp_path / "loose"))
+    assert "motifs/flags: written as feature, declared scalar" in problems
+
+
 def test_rows_where_filters_before_loading(tmp_path: Path) -> None:
     store = LayerStore(tmp_path)
     df = pd.DataFrame({"key": ["k", "k", "j"], "gene": ["A", "B", "A"], "n": [1, 2, 3]})
@@ -472,6 +490,9 @@ def test_consolidated_store_reads_what_the_unit_roots_read(tmp_path: Path) -> No
         "columns": ["start", "end", "type", "name", "score", "attrs"],
         "n_rows": 4,
         "n_keys": 2,
+        "key_space": "protein",
+        "description": "regex motif matches",
+        "units": None,
     }
     assert {k: v["shape"] for k, v in manifest.items()} == {
         "biophysics/residue": "track",
