@@ -18,12 +18,29 @@ from typing import Any
 
 import numpy as np
 
+from swissisoform.layers.module import LayerSpec
 from swissisoform.plm.embed import DEFAULT_CACHE_DIR as PLM_CACHE_DIR
 from swissisoform.plm.embed import STANDARD_AA
 from swissisoform.plm.embed import load_cache as load_plm
 from swissisoform.plm.sae import DEFAULT_SAE_CACHE_DIR, load_sae_cache
 from swissisoform.structure.fold import DEFAULT_CACHE_DIR as FOLD_CACHE_DIR
 from swissisoform.structure.fold import load_cache as load_fold
+
+
+def _gpu(module: str, name: str, shape: str, description: str) -> LayerSpec:
+    return LayerSpec(module, name, shape, "protein", description, stored=False)
+
+
+#: Layers read in place from the GPU caches: ESMC / SAE / FOLD write them, no layer module does.
+GPU_LAYERS = (
+    _gpu("esmc", "logp_wt", "track", "ESM-C log P of the wild-type residue"),
+    _gpu("esmc", "aa_logprobs", "track", "ESM-C log P of each amino acid"),
+    _gpu("sae", "feature_idx", "track", "top-k SAE feature indices"),
+    _gpu("sae", "feature_val", "track", "top-k SAE feature activations"),
+    _gpu("fold", "plddt", "track", "per-residue pLDDT"),
+    _gpu("fold", "pae", "pair", "predicted aligned error"),
+    _gpu("fold", "scalars", "scalar", "fold metrics and file paths"),
+)
 
 
 def gpu_sources(
@@ -91,4 +108,4 @@ def fold_scalars(
     return {**c.get("metrics", {}), "cif_path": c.get("cif_path"), "pae_path": c.get("pae_path")}
 
 
-__all__ = ["fold_scalars", "gpu_sources"]
+__all__ = ["GPU_LAYERS", "fold_scalars", "gpu_sources"]

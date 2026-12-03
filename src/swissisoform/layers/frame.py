@@ -26,6 +26,7 @@ from typing import Any
 
 import pandas as pd
 
+from swissisoform.layers.module import LayerModule, LayerSpec
 from swissisoform.layers.shapes import FEATURE_COLUMNS, OK
 from swissisoform.layers.store import LayerStore
 
@@ -139,4 +140,45 @@ class FrameLayer:
         )
 
 
-__all__ = ["MODULE", "SPECIES_FIELDS", "FrameLayer", "write_frame_layers"]
+def frame_layers(module: Any, sites: list, store: LayerStore, part: str) -> dict[str, dict]:
+    """Score each site's frame and write the layers; returns the module's dicts by tis_id."""
+    results = {s.tis_id: module.annotate_site(s) for s in sites}
+    write_frame_layers(
+        module.species_log,
+        store,
+        part,
+        site_status={t: r["summary"]["status"] for t, r in results.items()},
+        hal_path=module.hal_path,
+        depth_map=module.depth_map,
+    )
+    return results
+
+
+class ConservationFrame(LayerModule):
+    """Primate and mammalian reading-frame integrity of the shard's ORFs."""
+
+    MODULE_NAME = MODULE
+    UNIT = "shard"
+    REQUIRES = ("conservation_frame",)
+    LAYERS = (
+        LayerSpec(MODULE, "species", "scalar", "site", "frame integrity per species"),
+        LayerSpec(MODULE, "events", "feature", "site", "frameshifts and premature stops"),
+        LayerSpec(MODULE, "meta", "scalar", "run", "the HAL and species-tree depths"),
+    )
+
+    def write_layers(self, catalog, unit: int, store: LayerStore, part: str) -> int:
+        """Score the shard's sites; returns how many."""
+        from swissisoform.conservation_frame.module import ConservationFrameModule
+
+        module = ConservationFrameModule(catalog.config())
+        return len(frame_layers(module, catalog.shard_sites(unit), store, part))
+
+
+__all__ = [
+    "MODULE",
+    "SPECIES_FIELDS",
+    "ConservationFrame",
+    "FrameLayer",
+    "frame_layers",
+    "write_frame_layers",
+]

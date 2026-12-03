@@ -110,10 +110,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "sse":
+        from swissisoform.layers.registry import MODULES
         from swissisoform.workflow.catalog import Catalog
-        from swissisoform.workflow.steps import run_sse_step
 
-        n = run_sse_step(Catalog.open(args.catalog), args.proteins, args.out)
+        n = MODULES["sse"].run(Catalog.open(args.catalog), args.proteins, args.out)
         logging.getLogger(__name__).info("sse %s: %d folded proteins", args.proteins.name, n)
         return 0
 
