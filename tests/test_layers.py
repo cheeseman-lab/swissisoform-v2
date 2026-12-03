@@ -107,6 +107,39 @@ def test_variants_by_genome_interval(tmp_path: Path) -> None:
     assert vd.variants["attrs"].iloc[0] == {"af": 0.01}
 
 
+def test_clinical_variants_are_keyed_by_genome_and_read_back_per_gene(tmp_path: Path) -> None:
+    from swissisoform.layers.variants import NO_LOCUS, read_variants, write_variants
+
+    def rec(chrom: str, pos: int, vid: str) -> dict:
+        return {"source": "ClinVar", "variant_id": vid, "chrom": chrom, "genomic_pos": pos}
+
+    by_gene = {
+        "B": [rec("chr2", 50, "b1")],
+        "A": [rec("chr1", 300, "a2"), rec("chr1", 101, "a1")],  # fetch order, not sorted
+        "EMPTY": [],
+        "LOST": [],
+    }
+    store = LayerStore(tmp_path)
+    write_variants(by_gene, store, "shard_0", {"EMPTY": "chr1"})
+
+    assert read_variants(store, ["A", "B", "EMPTY", "LOST", "NEVER"]) == by_gene
+    assert read_variants(store, ["A"]) == {"A": by_gene["A"]}
+    vd = store.variants("variants", "alleles", Interval("genome", "chr1", 100, 101))
+    assert list(vd.variants["variant_id"]) == ["a1"] and list(vd.variants["gene"]) == ["A"]
+    assert store.status("variants", "alleles", "chr1") == OK
+    assert store.status("variants", "alleles", NO_LOCUS) == "no_data"
+    assert sorted(store.rows("variants", "fetched")["gene"]) == ["A", "B", "EMPTY", "LOST"]
+
+
+def test_rows_where_filters_before_loading(tmp_path: Path) -> None:
+    store = LayerStore(tmp_path)
+    df = pd.DataFrame({"key": ["k", "k", "j"], "gene": ["A", "B", "A"], "n": [1, 2, 3]})
+    store.write_rows("m", "l", "p0", df)
+    store.write_rows("m", "l", "p1", pd.DataFrame({"key": ["k"], "gene": [None], "n": [4]}))
+    assert sorted(store.rows("m", "l", where={"gene": ["A"]})["n"]) == [1, 3]
+    assert list(store.rows("m", "l", ["k"], where={"gene": ["A", "B"]})["n"]) == [1, 2]
+
+
 def test_tracks_round_trip_select_slice_and_summarize(tmp_path: Path) -> None:
     store = LayerStore(tmp_path)
     values = np.array([[1.0, 10.0], [2.0, np.nan], [3.0, 30.0], [np.nan, 40.0]])

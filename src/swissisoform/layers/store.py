@@ -230,8 +230,19 @@ class LayerStore:
             got = self._keys[path] = frozenset(self._table(path)["key"].to_pylist())
         return got
 
-    def rows(self, module: str, layer: str, keys: Iterable[str] | None = None) -> pd.DataFrame:
-        """All rows of a table layer, optionally only for ``keys``; empty when none were written."""
+    def rows(
+        self,
+        module: str,
+        layer: str,
+        keys: Iterable[str] | None = None,
+        *,
+        where: dict[str, Iterable] | None = None,
+    ) -> pd.DataFrame:
+        """All rows of a table layer, optionally only for ``keys``; empty when none were written.
+
+        *where* keeps the rows whose column is one of the given values, before the
+        rows are loaded (a chromosome's variants for a few genes, say).
+        """
         files = self._part_files(module, layer)
         if not files:
             return pd.DataFrame(columns=["key"])
@@ -248,7 +259,16 @@ class LayerStore:
                 tables.append(t.filter(pc.is_in(t["key"], value_set=pa.array(sorted(wanted)))))
             else:
                 tables.append(self._table(f).slice(0, 0))
-        df = pa.concat_tables(tables, promote_options="permissive").to_pandas(
+        table = pa.concat_tables(tables, promote_options="permissive")
+        for col, values in (where or {}).items():
+            if col not in table.column_names:
+                continue
+            if pa.types.is_null(table[col].type):  # written, and null in every part read
+                table = table.slice(0, 0)
+                continue
+            wanted_values = pa.array(sorted(set(values)), type=table[col].type)
+            table = table.filter(pc.is_in(table[col], value_set=wanted_values))
+        df = table.to_pandas(
             integer_object_nulls=True  # an int column with a null stays int, not float
         )
         if "attrs" in df.columns:
