@@ -29,8 +29,9 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parents[3]
-OUT = ROOT / "data" / "reference" / "generef" / "generef.json"
+from swissisoform.paths import REFERENCE
+
+OUT = REFERENCE / "generef" / "generef.json"
 AFFINAGE_API = "https://affinage.wi.mit.edu/api"
 UNIPROT_API = "https://rest.uniprot.org/uniprotkb/search"
 

@@ -21,8 +21,6 @@ from pathlib import Path
 from swissisoform.plm.embed import protein_hash
 from swissisoform.structure.fold import DEFAULT_BACKEND, DEFAULT_CACHE_DIR, cache_path
 
-ROOT = Path(__file__).resolve().parents[3]
-
 
 def _safe(s: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]", "-", s)

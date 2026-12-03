@@ -17,6 +17,7 @@ from typing import Any
 
 from swissisoform.config import PipelineConfig
 from swissisoform.hashing import protein_hash
+from swissisoform.paths import SCRATCH
 
 logger = logging.getLogger(__name__)
 
@@ -110,7 +111,7 @@ def precompute_deeploc(
     )
 
     # One cache root for all transient scratch (never the repo root or /tmp).
-    _scratch = _P(__file__).resolve().parents[4] / "data" / "cache" / "tmp"
+    _scratch = SCRATCH
     _scratch.mkdir(parents=True, exist_ok=True)
     tmpdir = _P(tempfile.mkdtemp(prefix="deeploc_", dir=_scratch))
     fasta = tmpdir / "input.fa"

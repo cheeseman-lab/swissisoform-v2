@@ -10,7 +10,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SIF="${REPO_ROOT}/data/reference/zoonomia/singularity/cactus.sif"
+SIF="${SWISSISO_DATA:-${REPO_ROOT}/data}/reference/zoonomia/singularity/cactus.sif"
 
 if [[ ! -f "${SIF}" ]]; then
     echo "cactus.sif not found at ${SIF}" >&2

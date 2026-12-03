@@ -30,6 +30,7 @@ from typing import Any
 
 from swissisoform.config import PipelineConfig
 from swissisoform.hashing import protein_hash
+from swissisoform.paths import REFERENCE, SCRATCH
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +82,7 @@ is_real_functional_domain = is_real_domain
 
 # Default install location used by scripts/setup/setup_databases.py interproscan.
 DEFAULT_INTERPROSCAN_DIR = (
-    Path(__file__).resolve().parents[4] / "data" / "reference" / "interproscan"
+    REFERENCE / "interproscan"
 )
 # Comma-separated set of member-DB applications.  When ``None``, IPS6
 # uses its default non-ML app set (Pfam, SMART, CDD, PANTHER, etc.).
@@ -316,7 +317,7 @@ def precompute_interproscan(
     )
 
     # One cache root for all transient scratch (never the repo root or /tmp).
-    _scratch = _P(__file__).resolve().parents[4] / "data" / "cache" / "tmp"
+    _scratch = SCRATCH
     _scratch.mkdir(parents=True, exist_ok=True)
     tmpdir = _P(tempfile.mkdtemp(prefix="interproscan_", dir=_scratch)).resolve()
     try:

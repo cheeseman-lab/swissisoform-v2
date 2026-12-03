@@ -21,10 +21,11 @@ from typing import Any
 
 from swissisoform.hashing import protein_hash
 from swissisoform.io.atomic import atomic_write
+from swissisoform.paths import CACHE
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_CACHE_DIR = Path(__file__).resolve().parents[3] / "data" / "cache" / "structure"
+DEFAULT_CACHE_DIR = CACHE / "structure"
 DEFAULT_BACKEND = "esmfold2"
 BACKENDS = ("esmfold2", "boltz", "chai")
 DEFAULT_MAX_SEQ_LEN = 1024

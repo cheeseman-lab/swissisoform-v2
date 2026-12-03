@@ -15,7 +15,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parents[3]
+from swissisoform.paths import OUTPUT, ROOT
 
 # Provisioning convention: every reference-data directory carries this beside
 # its artifacts. `distributions` and `tags.registry` each state the same name
@@ -92,11 +92,11 @@ def resolve_parquet(run: str | None, parquet: Path | None) -> tuple[list[Path], 
     """
     if parquet is not None:
         return [parquet], parquet.parent.name
-    run_dir = ROOT / "data" / "output" / (run or "")
+    run_dir = OUTPUT / (run or "")
     merged = run_dir / "all_paired.parquet"
     if merged.exists():
         return [merged], run or ""
-    shards = sorted((ROOT / "data" / "output").glob(f"{run}_shard_*/all_paired.parquet"))
+    shards = sorted((OUTPUT).glob(f"{run}_shard_*/all_paired.parquet"))
     if shards:
         return shards, run or ""
     raise SystemExit(f"no all_paired.parquet under {run_dir} or {run}_shard_*/")
