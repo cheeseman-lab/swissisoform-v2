@@ -12,6 +12,9 @@
  *     ├─► INITIATION, CONSERVATION, CONSERVATIONFRAME (per shard) ─────────────────────────┼─► COMPARE (per shard) ─► MERGE
  *     └─► MASSSPEC_SEARCH (peptide chunk × dataset) ─► PEPQUERY_COLLECT ────────────────────┘
  *
+ * LAYERS writes every step's layers as one store, <campaign>/layers/: the positional
+ * data the website and the MCP read. The GPU caches stay where they are, read in place.
+ *
  * One process per module (modules/steps.nf, included under each module's name).
  * Only the modules that read a GPU cache wait for the GPU processes; everything
  * else starts as soon as the catalog exists.
@@ -247,6 +250,24 @@ process COMPARE {
 }
 
 
+// Every step's layers as one store: one part per layer, sorted by key, and layers.json.
+process LAYERS {
+    label 'merge'
+    publishDir "${params.outdir}/${params.campaign}", mode: 'copy'
+
+    input:
+    path units, stageAs: 'units/*'
+
+    output:
+    path 'layers'
+
+    script:
+    """
+    swissiso layers consolidate --roots units/* --out layers
+    """
+}
+
+
 // prot_annot.parquet from the chunks, and all_paired.parquet from the shards.
 process COLLECT {
     label 'merge'
@@ -289,7 +310,7 @@ workflow {
     chunks = catalog.flatMap { c ->
         (0..<catalogMeta(c).n_protein_chunks).collect { i -> tuple(c, i) }
     }
-    protein_results = BIOPHYSICS(proteinUnits(chunks, 'biophysics'))
+    protein_units = BIOPHYSICS(proteinUnits(chunks, 'biophysics'))
         .mix(
             MOTIFS(proteinUnits(chunks, 'motifs')),
             LOCALIZATION(proteinUnits(chunks, 'localization')),
@@ -297,23 +318,22 @@ workflow {
             TARGETP(proteinUnits(chunks, 'targetp')),
             DOMAINS(proteinUnits(chunks, 'domains'))
         )
-        .groupTuple(size: 6)  // one directory per protein module, per chunk
-    sse_results = SSE(gpu_chunks.combine(catalog).combine(fold_done)
+    protein_results = protein_units.groupTuple(size: 6)  // one directory per protein module, per chunk
+    sse_units = SSE(gpu_chunks.combine(catalog).combine(fold_done)
             .map { f, c, r -> tuple(f, c, token('sse'), r) })
-        .collect()
-        .ifEmpty([])
+    sse_results = sse_units.collect().ifEmpty([])
 
     // ── Shard modules: CPU-only ones start at once, GPU readers wait for their cache ──
     shards = catalog.flatMap { c -> (0..<catalogMeta(c).n_shards).collect { k -> tuple(c, k) } }
     now = Channel.value('none')
     // COMPARE (plm_vep, sae) waits for SAE through VARIANTS.
-    shard_results = VARIANTS(shardUnits(shards, 'variants', sae_done))
+    shard_units = VARIANTS(shardUnits(shards, 'variants', sae_done))
         .mix(
             INITIATION(shardUnits(shards, 'initiation', now)),
             CONSERVATION(shardUnits(shards, 'conservation', now)),
             CONSERVATIONFRAME(shardUnits(shards, 'conservationframe', now))
         )
-        .groupTuple(size: 4)  // one result per shard module
+    shard_results = shard_units.groupTuple(size: 4)  // one result per shard module
 
     // ── PepQuery: peptide chunk × dataset on its own partition ──
     datasets = params.datasets.tokenize(',')
@@ -336,4 +356,5 @@ workflow {
             .combine(fold_done)   // compare reads the fold layers (structure)
     )
     COLLECT(catalog, compared.collect().ifEmpty([]), prot_annot)
+    LAYERS(protein_units.map { it[1] }.mix(shard_units.map { it[1] }, sse_units, validated).collect())
 }

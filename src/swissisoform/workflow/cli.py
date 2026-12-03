@@ -70,6 +70,12 @@ def _parser() -> argparse.ArgumentParser:
                       help="every protein chunk's prot_annot (protein modules read from it)")
     cmp_.add_argument("--out", type=Path, required=True)
 
+    layers = sub.add_parser("layers", help="the campaign's layer store")
+    layers_sub = layers.add_subparsers(dest="layers_cmd", required=True)
+    cons = layers_sub.add_parser("consolidate", help="write every unit's layers as one store")
+    cons.add_argument("--roots", type=Path, nargs="+", required=True,
+                      help="every step's output directory")
+    cons.add_argument("--out", type=Path, required=True)
     steps = sub.add_parser("steps", help="list step names")
     steps.add_argument("--unit", choices=["protein", "shard"], default=None)
     return p
@@ -89,6 +95,13 @@ def main(argv: list[str] | None = None) -> int:
             print(name)
         return 0
 
+    if args.cmd == "layers":
+        from swissisoform.layers import LayerStore
+        store = LayerStore(args.roots[0], extra_roots=args.roots[1:])
+        manifest = store.consolidate(args.out)
+        logging.getLogger(__name__).info("layers: %d roots -> %d layers in %s",
+                                         len(args.roots), len(manifest), args.out)
+        return 0
     if args.cmd == "module":
         from swissisoform.workflow.catalog import Catalog
         from swissisoform.workflow.steps import run_step
