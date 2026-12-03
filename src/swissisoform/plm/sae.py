@@ -31,6 +31,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from swissisoform.io.atomic import atomic_write
 from swissisoform.plm.embed import (
     DEFAULT_MODEL_SIZE,
     append_manifest,
@@ -39,22 +40,25 @@ from swissisoform.plm.embed import (
     sae_layer_for,
 )
 from swissisoform.plm.embed import plm_cache_dir as plm_cache_dir_for
+from swissisoform.weights import ESMC_6B_SAE, ESMC_600M_SAE, Weights
 
 logger = logging.getLogger(__name__)
 
-# ESM-C SAE repos per model size. The 600M repo bundles all 37 layers; the 6B
-# repo ships only its layer-60 SAE (a single ``layer_60.safetensors``). Both are
-# Top-K k=64, codebook 16384, and load identically (d_model is read from config).
-SAE_REPOS: dict[str, str] = {
-    "600m": "biohub/ESMC-600M-sae-k64-codebook16384",
-    "6b": "biohub/ESMC-6B-sae-layer60-k64-codebook16384",
-}
+# ESM-C SAEs per model size. The 600M repo bundles all 37 layers; the 6B repo
+# ships only its layer-60 SAE (a single ``layer_60.safetensors``). Both are Top-K
+# k=64, codebook 16384, and load identically (d_model is read from config).
+SAE_WEIGHTS: dict[str, Weights] = {"600m": ESMC_600M_SAE, "6b": ESMC_6B_SAE}
+SAE_REPOS: dict[str, str] = {size: w.repo for size, w in SAE_WEIGHTS.items()}
 _SAE_CACHE_ROOT = Path(__file__).resolve().parents[3] / "data" / "cache" / "sae_esmc"
 
 
 def sae_cache_dir(model_size: str = DEFAULT_MODEL_SIZE) -> Path:
-    """Per-size SAE feature cache dir, e.g. ``data/cache/sae_esmc/6B``."""
-    return _SAE_CACHE_ROOT / (model_size or DEFAULT_MODEL_SIZE).upper()
+    """Per-model SAE feature cache dir, e.g. ``data/cache/sae_esmc/6B@9460559``.
+
+    Named like the PLM cache it encodes (:func:`~swissisoform.plm.embed.plm_cache_dir`):
+    features depend on the embedding model's revision as much as on the SAE's.
+    """
+    return _SAE_CACHE_ROOT / plm_cache_dir_for(model_size).name
 
 
 def sae_repo_for(model_size: str = DEFAULT_MODEL_SIZE) -> str:
@@ -99,12 +103,12 @@ def _save_sae_cache(
     import numpy as np
 
     cache_dir.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(
-        _sae_path(cache_dir, h),
-        idx=np.asarray(idx, dtype=np.int32),
-        val=np.asarray(val, dtype=np.float16),
-        recon_loss=np.asarray(recon_loss, dtype=np.float32),
-    )
+    payload = {
+        "idx": np.asarray(idx, dtype=np.int32),
+        "val": np.asarray(val, dtype=np.float16),
+        "recon_loss": np.asarray(recon_loss, dtype=np.float32),
+    }
+    atomic_write(_sae_path(cache_dir, h), lambda tmp: np.savez_compressed(tmp, **payload))
 
 
 def _load_sae_layer(repo: str, layer_idx: int, device: str) -> Any:
@@ -116,10 +120,15 @@ def _load_sae_layer(repo: str, layer_idx: int, device: str) -> Any:
     key = (repo, layer_idx, device)
     if key in _SAE_LAYERS:
         return _SAE_LAYERS[key]
-    from transformers.models.esmc.modeling_esmc_sae import ESMCSAEModel
+    from esm.models.esmc import EsmcSaeModel
 
-    sae = ESMCSAEModel.from_pretrained(
-        repo, allow_patterns=["config.json", f"layer_{layer_idx}.safetensors"]
+    # A pinned repo loads from its local mirror, else at its pinned revision.
+    pinned = next((w for w in SAE_WEIGHTS.values() if w.repo == repo), None)
+    source, revision = pinned.source() if pinned else (repo, None)
+    sae = EsmcSaeModel.from_pretrained(
+        source,
+        revision=revision,
+        allow_patterns=["config.json", f"layer_{layer_idx}.safetensors"],
     )
     sae.initialize_layers([layer_idx])
     layer = sae.layers[str(layer_idx)].to(device).eval()
@@ -301,8 +310,9 @@ def main(argv: list[str] | None = None) -> int:
         inline=True,
     )
     resolved_dir = args.cache_dir or sae_cache_dir(args.model_size)
-    print(f"Wrote/loaded {len(res)} SAE feature caches to {resolved_dir}")
-    return 0
+    print(f"{len(res)}/{len(seqs)} SAE feature caches in {resolved_dir}")
+    # None encoded means no embeddings to read or the SAE did not load: fail the job.
+    return 0 if res else 1
 
 
 if __name__ == "__main__":

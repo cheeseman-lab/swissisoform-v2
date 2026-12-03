@@ -327,20 +327,19 @@ stays lightweight; each GPU env pulls only what it needs). Create them **on a
 GPU node** so the CUDA torch wheels resolve correctly:
 
 ```bash
-# structure folding (Boltz-2) — run_fold.sbatch
+# GPU stack (esm 3.5: ESM-C 6B, SAE, ESMFold2-Fast) — run_plm_embed / run_fold
+bash scripts/setup/create_envs.sh --esm
+
+# alternative structure backends (Boltz-2, Chai-1) — run_fold.sbatch <fasta> boltz|chai
 conda create -n swissisoform-v2-fold -c conda-forge python=3.12 uv pip -y
 conda activate swissisoform-v2-fold
 uv pip install -e ".[fold]"
 # for the optional Chai-1 backend (run_fold.sbatch ... chai): also `uv pip install chai_lab`
 
-# protein-LM embeddings (ESM-C) + SAE encode — run_plm_embed.sbatch
-conda create -n swissisoform-v2-plm -c conda-forge python=3.12 uv pip -y
-conda activate swissisoform-v2-plm
-uv pip install -e ".[plm]"
 ```
 
-To upgrade a GPU stack ("the folding trunk"), bump the pin in the matching
-`[fold]` / `[plm]` extra in `pyproject.toml` and re-run its `uv pip install`.
+To upgrade the GPU stack, bump `esm` in the `[esm]` extra and the model revisions in
+`src/swissisoform/weights.py` (new revisions write to new cache directories).
 
 > **Note:** the existing GPU envs were built on Python 3.11; the recipes above
 > target 3.12. Build + smoke-test the 3.12 envs on a GPU node before relying on
@@ -453,5 +452,5 @@ asserts a later run is unchanged.
 - ClinVar: <https://www.ncbi.nlm.nih.gov/clinvar/> · COSMIC v102: <https://cancer.sanger.ac.uk/cosmic>
 - Zoonomia 241-mammal alignment: Christmas et al., _Science_ 380:eabn3943 (2023)
 - Ribo-TISH: Zhang et al., _Nat Commun_ 2017 · DeepLoc 2.1: Thumuluri et al., _NAR_ 2022
-- ESM-C: EvolutionaryScale, 2024 (`biohub/ESMC-*` HF-transformers fork) · ESM-2: Lin et al., _Science_ 2023
+- ESM-C: EvolutionaryScale, 2024 (`biohub/ESMC-*`, Biohub `esm` package) · ESM-2: Lin et al., _Science_ 2023
 - Boltz-2 / Chai-1 structure prediction

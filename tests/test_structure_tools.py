@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 from swissisoform.site import structure_tools as st
-from swissisoform.structure.fold import protein_hash, write_cache
+from swissisoform.structure.fold import cache_path, protein_hash, write_cache
 
 CAN_SEQ = "M" + "A" * 99  # 100 aa canonical
 ISO_SEQ = "M" + "C" * 129  # 130 aa isoform
@@ -58,7 +58,7 @@ def _seed(cache_dir: Path, seq: str, plddt: list[float], *, pae=None, status="ok
                  "plddt_std": 0.0, "ptm": 0.5},
     )
     if pae is not None:
-        np.save(cache_dir / "esmfold2" / h / "pae.npy", np.asarray(pae, dtype="float16"))
+        np.save(cache_path(cache_dir, "esmfold2", h) / "pae.npy", np.asarray(pae, dtype="float16"))
     return h
 
 

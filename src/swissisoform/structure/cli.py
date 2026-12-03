@@ -65,8 +65,11 @@ def main(argv: list[str] | None = None) -> int:
         max_seq_len=args.max_seq_len,
         inline=True,
     )
-    print(f"Wrote {len(res)} cache entries to {args.cache_dir}/{args.backend}/")
-    return 0
+    n_ok = sum(1 for e in res.values() if ((e or {}).get("metrics") or {}).get("status") == "ok")
+    print(f"{n_ok}/{len(seqs)} folded ok; {len(res)} cache entries under {args.cache_dir}")
+    # Every protein failing is an environment or model problem, not a protein one:
+    # fail the job so Slurm / Nextflow show it instead of a silent success.
+    return 0 if n_ok or not seqs else 1
 
 
 if __name__ == "__main__":

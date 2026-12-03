@@ -6,7 +6,6 @@ Parquet storage, enabling efficient columnar I/O for large TIS datasets.
 
 from __future__ import annotations
 
-import os
 import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -17,6 +16,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from swissisoform.io.atomic import atomic_write
 from swissisoform.models import (
     CellLineExpression,
     DifferentialRegion,
@@ -108,12 +108,7 @@ def write_table_atomic(table: pa.Table, path: Path) -> None:
     file or the complete one — a plain write into the final path leaves a
     truncated file behind when the job is killed mid-write (Slurm timeout, OOM).
     """
-    tmp = path.with_name(f".{path.name}.tmp")
-    try:
-        pq.write_table(table, tmp)
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
+    atomic_write(Path(path), lambda tmp: pq.write_table(table, tmp))
 
 
 def mapping_of(value: Any) -> dict[str, Any] | None:

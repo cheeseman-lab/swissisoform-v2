@@ -1,14 +1,10 @@
 #!/bin/bash
 # Activate the first conda env that can actually run a GPU workload.
 #
-# Sourced by the Phase B array scripts. These used to chain
-# `plm || fold || base` on env *existence*, which masks a provisioning failure:
-# an env that exists but lacks the deps is activated anyway and the task dies
-# later, or differently per node. Existence is also the wrong question — the
-# ESM-C migration left `swissisoform-v2-plm` holding the legacy fair-esm stack
-# with no `transformers` at all, so the name that reads like the embed env
-# cannot run the embed. Probe for the modules the workload imports instead, and
-# fail loudly when nothing satisfies them.
+# Sourced by the GPU scripts. Probes for the modules the workload imports rather
+# than trusting an env's name or existence: an env that exists but lacks the deps
+# would otherwise be activated and fail later, or differently per node. Fails
+# loudly when no candidate satisfies them.
 #
 # Usage:  activate_gpu_env <label> <env1,env2,...> <module> [module...]
 
