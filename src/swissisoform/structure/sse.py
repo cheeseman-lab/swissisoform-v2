@@ -38,6 +38,9 @@ _LABEL = {HELIX: "helix", STRAND: "strand"}
 # 19 genuine strands.
 MIN_LENGTH = {HELIX: 5, STRAND: 3}
 
+# biotite 2 returns ``PSeaElement`` integers where biotite 1 returned letters.
+_PSEA_CODES = {-1: "", 0: COIL, 1: HELIX, 2: STRAND}
+
 
 def annotate_sse(cif_path: Path | str | None) -> str | None:
     """Per-residue secondary structure for one structure, or ``None``.
@@ -56,7 +59,7 @@ def annotate_sse(cif_path: Path | str | None) -> str | None:
         return None
     try:
         structure = get_structure(CIFFile.read(str(cif_path)), model=1)
-        return "".join(str(x) for x in struc.annotate_sse(structure))
+        return "".join(_PSEA_CODES.get(x, x) for x in struc.annotate_sse(structure).tolist())
     except Exception as exc:  # noqa: BLE001
         logger.debug("annotate_sse failed for %s: %s", cif_path, exc)
         return None
