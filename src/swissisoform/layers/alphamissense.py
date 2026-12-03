@@ -18,6 +18,7 @@ import pandas as pd
 
 from swissisoform.clinical.alphamissense import AlphaMissenseLookup, _strip_version
 from swissisoform.layers.conservation import catalog_regions
+from swissisoform.layers.module import LayerModule, LayerSpec
 from swissisoform.layers.shapes import NO_DATA, OK, Interval
 from swissisoform.layers.store import LayerStore
 
@@ -102,4 +103,22 @@ def lookup_from_layer(
     return first
 
 
-__all__ = ["LAYER", "MODULE", "lookup_from_layer", "write_alphamissense"]
+class AlphaMissense(LayerModule):
+    """Every AlphaMissense score over the shard's ORF exons."""
+
+    MODULE_NAME = MODULE
+    UNIT = "shard"
+    REQUIRES = ("clinical", "varianteffect")
+    LAYERS = (LayerSpec(MODULE, LAYER, "variant", "genome", "AlphaMissense scores over ORF exons"),)
+
+    def write_layers(self, catalog, unit: int, store: LayerStore, part: str) -> int:
+        """Write the shard's rows; nothing when no AlphaMissense table is configured."""
+        cfg = catalog.config()
+        am_db = cfg.clinical.alphamissense_db if cfg.clinical else None
+        if am_db is None:
+            return 0
+        orfs = catalog.shard_orfs(unit)
+        return write_alphamissense(orfs, AlphaMissenseLookup(am_db), store, part)
+
+
+__all__ = ["LAYER", "MODULE", "AlphaMissense", "lookup_from_layer", "write_alphamissense"]

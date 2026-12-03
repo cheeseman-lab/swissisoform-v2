@@ -19,12 +19,10 @@ from swissisoform.config import ScoringConfig
 from swissisoform.evidence.d3_mass_spec.massspec import (
     DEFAULT_PEPQUERY_JAR,
     _pepquery_local_library_dirs,
-    parse_psm_rank_by_dataset,
-    parse_psm_rank_files,
     pepquery_search_flags,
 )
 from swissisoform.layers import LayerStore
-from swissisoform.layers.massspec import write_peptides, write_psms, write_psms_by_dataset
+from swissisoform.layers.massspec import MassSpec
 
 logger = logging.getLogger(__name__)
 
@@ -83,30 +81,14 @@ def collect(search_dirs: list[Path], out: Path, catalog: Path | None = None) -> 
     ``psms`` (merged over datasets, what compare reads) and ``psms_by_dataset``;
     with *catalog*, also ``peptides`` for every catalog protein.
     """
-    rank_files = sorted(
-        p
-        for d in search_dirs
-        for p in Path(d).glob("*/psm_rank.txt")
-        if p.parent.name != "database"
-    )
-    validated = parse_psm_rank_files(rank_files) if rank_files else {}
-    Path(out).mkdir(parents=True, exist_ok=True)
-    store = LayerStore(out)
-    write_psms(validated, store, "collect")
-    by_dataset = parse_psm_rank_by_dataset(rank_files) if rank_files else {}
-    write_psms_by_dataset(by_dataset, store, "collect")
-    if catalog is not None:
-        import pandas as pd
+    from swissisoform.workflow.catalog import Catalog
 
-        prots = pd.read_parquet(Path(catalog) / "proteins.parquet")
-        proteins = dict(zip(prots["protein_hash"], prots["sequence"]))
-        searched = set(Path(catalog, "peptides.txt").read_text().split())
-        write_peptides(proteins, by_dataset, store, "collect", searched)
-    logger.info(
-        "pepquery collect: %d psm_rank files -> %d validated peptides -> %s",
-        len(rank_files), len(validated), out,
-    )
-    return len(validated)
+    Path(out).mkdir(parents=True, exist_ok=True)
+    module = MassSpec()
+    cat = Catalog.open(catalog) if catalog is not None else None
+    n = module.write_layers(cat, search_dirs, LayerStore(out), module.part(None))
+    logger.info("pepquery collect: %d validated peptides -> %s", n, out)
+    return n
 
 
 __all__ = ["collect", "search"]

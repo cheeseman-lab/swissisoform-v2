@@ -15,6 +15,7 @@ from typing import Any
 import pandas as pd
 
 from swissisoform.assembly import canonical_start_position, extract_kozak_context
+from swissisoform.layers.module import LayerModule, LayerSpec
 from swissisoform.layers.shapes import NO_DATA, OK
 from swissisoform.layers.store import LayerStore
 from swissisoform.modules.initiation_context import kozak_features
@@ -98,4 +99,22 @@ class KozakLayer:
         return self._by_start.get((chrom, strand, int(position)))
 
 
-__all__ = ["KozakLayer", "baseline_start", "start_sites", "write_kozak"]
+class Initiation(LayerModule):
+    """The Kozak row of every start the shard's ORFs and baselines use."""
+
+    MODULE_NAME = MODULE
+    UNIT = "shard"
+    REQUIRES = ("initiation_context",)
+    LAYERS = (LayerSpec(MODULE, LAYER, "feature", "genome", "Kozak window of every start in use"),)
+
+    def write_layers(self, catalog, unit: int, store: LayerStore, part: str) -> int:
+        """Write the shard's starts; returns the row count."""
+        import pysam
+
+        orfs = catalog.orfs()
+        orfs = orfs[orfs["gene_name"].isin(catalog.shard_genes(unit))]
+        with pysam.FastaFile(catalog.meta["genome"]) as fasta:
+            return write_kozak(orfs, fasta, store, part)
+
+
+__all__ = ["Initiation", "KozakLayer", "baseline_start", "start_sites", "write_kozak"]

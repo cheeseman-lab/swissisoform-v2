@@ -232,11 +232,12 @@ def check_variants(catalog: Path, out: Path) -> bool:
     """clinical + variant_intersection + varianteffect: run.py's path vs the layer path."""
     from swissisoform.clinical.module import ClinicalModule
     from swissisoform.compare.layered import LayerCompare, clinical_from_layers
+    from swissisoform.layers.protein import empty_preds as _empty_preds
     from swissisoform.layers.variants import write_variants
     from swissisoform.pipeline import AnnotationPipeline
     from swissisoform.runner import build_pipeline, fetch_clinical, variant_validator
     from swissisoform.workflow.catalog import Catalog
-    from swissisoform.workflow.steps import ALL_MODULES, _empty_preds
+    from swissisoform.workflow.steps import ALL_MODULES
 
     cat = Catalog.open(catalog)
     cfg, ref = cat.config(), cat.load_reference()
@@ -323,9 +324,8 @@ def check_massspec(catalog: Path, out: Path, validated_json: Path) -> bool:
 def check_frame(catalog: Path, out: Path) -> bool:
     """conservationframe: the dict rebuilt from the layers equals the module's for every ORF."""
     from swissisoform.conservation_frame.module import ConservationFrameModule
-    from swissisoform.layers.frame import FrameLayer
+    from swissisoform.layers.frame import FrameLayer, frame_layers
     from swissisoform.workflow.catalog import Catalog
-    from swissisoform.workflow.steps import frame_layers
 
     cat = Catalog.open(catalog)
     ref = cat.load_reference()
@@ -334,7 +334,9 @@ def check_frame(catalog: Path, out: Path) -> bool:
     for k in range(cat.meta["n_shards"]):
         d = out / f"frame_shard_{k}"
         sites = [s for g in cat.assemble_shard(k, ref) for s in g.tis_sites]
-        want = frame_layers(ConservationFrameModule(cat.config()), sites, d, f"shard_{k}")
+        want = frame_layers(
+            ConservationFrameModule(cat.config()), sites, LayerStore(d), f"shard_{k}"
+        )
         layer = FrameLayer(LayerStore(d))
         for site in sites:
             n += 1
@@ -466,14 +468,14 @@ def check_initiation(catalog: Path, out: Path) -> bool:
 def check_sse(catalog: Path, out: Path) -> bool:
     """The SSE layer gives every ORF's structure dict exactly as P-SEA on the CIFs does."""
     from swissisoform.compare.layered import compare_structure, fold_from_layers
+    from swissisoform.layers.registry import MODULES
     from swissisoform.layers.sources import gpu_sources
     from swissisoform.structure.module import StructureModule
     from swissisoform.workflow.catalog import Catalog
-    from swissisoform.workflow.steps import run_sse_step
 
     cat = Catalog.open(catalog)
     cfg, ref = cat.config(), cat.load_reference()
-    n_folded = run_sse_step(cat, catalog / "proteins.fa", out / "sse_store")
+    n_folded = MODULES["sse"].run(cat, catalog / "proteins.fa", out / "sse_store")
     store = LayerStore(out / "sse_store", **gpu_sources())
     layered = compare_structure(store, cfg, {})
     module = StructureModule(cfg, load_fold=lambda h: fold_from_layers(store, h))
