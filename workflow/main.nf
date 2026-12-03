@@ -5,19 +5,20 @@
  * Every process calls the swissisoform package; the science lives there. This file
  * only says what runs on what unit, with which resources, and what waits for what:
  *
- *   CATALOG ─► protein chunks, peptide chunks, gene shards, proteins.fa
- *     ├─► ESMC (GPU) ─► SAE (GPU) ─► VARIANTS (COMPARE reads the esmc/sae layers)
- *     ├─► FOLD (GPU) ─► SSE (per FOLD chunk) ─► COMPARE (structure from the fold, sse layers)
- *     ├─► BIOPHYSICS, MOTIFS, LOCALIZATION, SIGNALP, TARGETP, DOMAINS (per protein chunk) ─┐
- *     ├─► INITIATION, CONSERVATION, CONSERVATIONFRAME (per shard) ─────────────────────────┼─► COMPARE (per shard) ─► MERGE
- *     └─► MASSSPEC_SEARCH (peptide chunk × dataset) ─► PEPQUERY_COLLECT ────────────────────┘
+ *   CATALOG ─► protein chunks, peptide chunks, gene shards
+ *     ├─► per protein chunk: BIOPHYSICS, MOTIFS, LOCALIZATION, SIGNALP, TARGETP, DOMAINS ─┐
+ *     ├─► per protein chunk: ESMC (GPU) ─► SAE (GPU) ─────────────────────────────────────┼─► PROT_ANNOT (per chunk)
+ *     ├─► per protein chunk: FOLD (GPU) ─► SSE ───────────────────────────────────────────┤
+ *     ├─► MASSSPEC_SEARCH (peptide chunk × dataset) ─► PEPQUERY_COLLECT ──────────────────┘
+ *     └─► per shard: VARIANTS, INITIATION, CONSERVATION, CONSERVATIONFRAME ─► COMPARE (per shard) ─► COLLECT
+ *
+ * One process per module (modules/steps.nf, included under each module's name).
+ * The GPU steps and the protein modules run over the same protein chunks, so a
+ * chunk's PROT_ANNOT waits for that chunk's GPU tasks and no other's. COMPARE reads
+ * proteins from every chunk, so it waits for all of them.
  *
  * LAYERS writes every step's layers as one store, <campaign>/layers/: the positional
  * data the website and the MCP read. The GPU caches stay where they are, read in place.
- *
- * One process per module (modules/steps.nf, included under each module's name).
- * Only the modules that read a GPU cache wait for the GPU processes; everything
- * else starts as soon as the catalog exists.
  *
  *   nextflow run workflow/main.nf -profile slurm --campaign <name> --select 'preset cheeseman_test'
  *   ... -resume                     reuse finished tasks of this campaign
@@ -43,7 +44,6 @@ params.outdir        = "${params.repo}/data/output"
 params.shard_size    = 100
 params.protein_chunk = 1500
 params.peptide_chunk = 25                          // best of 25/50/100/250 (benchmark 2026-12-03): fastest, same PSMs and CPU
-params.gpu_chunk     = 1500
 params.gpu           = true                        // false: read existing GPU caches only
 params.datasets      = 'Deep_29_healthy_human_tissues_PXD010154,GTEx_32_Tissues_Proteome_PXD016999'
 params.rerun         = ''                          // comma-separated step names to redo
@@ -76,6 +76,18 @@ set +u  # conda's activate scripts read unset variables
     source ${params.repo}/scripts/slurm/activate_gpu_env.sh
     activate_gpu_env ${label} swissisoform-v2-esm ${module}
     export PYTHONPATH=${params.repo}/src"""
+}
+
+// A chunk's FASTA inside the catalog.
+def chunkFasta(catalog, i) { catalog.resolve("protein_chunks/chunk_${i}.fa") }
+
+// (i, token) for every chunk: the GPU task's own token, or 'failed' for a chunk whose
+// task gave up (errorStrategy ignore), so what reads the cache still runs and records
+// the hole. A token carries the --rerun nonce, so a rerun GPU step reruns its readers.
+def gpuReady(chunk_ids, done) {
+    chunk_ids.map { tuple(it, 'failed') }.mix(done)
+        .groupTuple(size: 2, remainder: true)
+        .map { i, ts -> tuple(i, ts.find { it != 'failed' } ?: 'failed') }
 }
 
 def catalogMeta(dir) { new JsonSlurper().parse(dir.resolve('catalog.json')) }
@@ -117,10 +129,10 @@ process ESMC {
     label 'gpu'
 
     input:
-    tuple path(chunk), val(rerun)
+    tuple val(i), path(chunk), val(rerun)
 
     output:
-    path chunk
+    tuple val(i), path(chunk), val(rerun)
 
     script:
     """
@@ -140,10 +152,10 @@ process SAE {
     label 'gpu'
 
     input:
-    tuple path(chunk), val(rerun)
+    tuple val(i), path(chunk), val(esmc), val(rerun)
 
     output:
-    val 'sae'
+    tuple val(i), val("${esmc}+${rerun}")
 
     script:
     """
@@ -163,10 +175,10 @@ process FOLD {
     label 'gpu'
 
     input:
-    tuple path(chunk), val(rerun)
+    tuple val(i), path(chunk), val(rerun)
 
     output:
-    val 'fold'
+    tuple val(i), val(rerun)
 
     script:
     """
@@ -181,16 +193,16 @@ process FOLD {
 }
 
 
-// P-SEA over every protein FOLD folded (proteins.fa, in FOLD's chunks).
+// P-SEA over the folded proteins of one protein chunk.
 process SSE {
     tag "${chunk.baseName}"
     label 'step'
 
     input:
-    tuple path(chunk), path(catalog), val(rerun), val(ready)
+    tuple val(i), path(chunk), path(catalog), val(rerun), val(ready)
 
     output:
-    path "sse_${chunk.baseName}"
+    tuple val(i), path("sse_${chunk.baseName}")
 
     script:
     """
@@ -257,7 +269,7 @@ process PROT_ANNOT {
     label 'step'
 
     input:
-    tuple val(chunk), path(steps, stageAs: 'steps/*'), path(catalog), path(sse, stageAs: 'sse/*'), path(validated), val(fold_ready), val(sae_ready)
+    tuple val(chunk), path(steps, stageAs: 'steps/*'), path(sse, stageAs: 'sse/*'), val(sae_ready), path(catalog), path(validated)
 
     output:
     path "prot_annot_${chunk}.parquet"
@@ -353,23 +365,25 @@ process COLLECT {
 workflow {
     catalog = CATALOG(Channel.value(params.select))
 
-    // ── GPU: hash caches outside work/, one task per 1,500-protein chunk ──
-    gpu_chunks = catalog
-        .map { it.resolve('proteins.fa') }
-        .splitFasta(by: params.gpu_chunk, file: true)
-    if (params.gpu) {
-        esmc = ESMC(gpu_chunks.map { tuple(it, token('esmc')) })
-        sae_done = SAE(esmc.map { tuple(it, token('sae')) }).collect().map { 'esmc+sae' }
-        fold_done = FOLD(gpu_chunks.map { tuple(it, token('fold')) }).collect().map { 'fold' }
-    } else {
-        sae_done = Channel.value('cache-only')
-        fold_done = Channel.value('cache-only')
-    }
-
-    // ── Protein modules: once per unique protein, per chunk ──
     chunks = catalog.flatMap { c ->
         (0..<catalogMeta(c).n_protein_chunks).collect { i -> tuple(c, i) }
     }
+    chunk_ids = chunks.map { c, i -> i }
+
+    // ── GPU: hash caches outside work/, one task per protein chunk ──
+    if (params.gpu) {
+        gpu_chunks = chunks.map { c, i -> tuple(i, chunkFasta(c, i)) }
+        esmc = ESMC(gpu_chunks.map { i, f -> tuple(i, f, token('esmc')) })
+        sae_ready = gpuReady(chunk_ids, SAE(esmc.map { i, f, t -> tuple(i, f, t, token('sae')) }))
+        fold_ready = gpuReady(chunk_ids, FOLD(gpu_chunks.map { i, f -> tuple(i, f, token('fold')) }))
+    } else {
+        sae_ready = chunk_ids.map { tuple(it, 'cache-only') }
+        fold_ready = chunk_ids.map { tuple(it, 'cache-only') }
+    }
+    // What COMPARE waits for: every chunk's GPU tasks, as one value that changes on a rerun.
+    gpu_ready = sae_ready.mix(fold_ready).map { it[1] }.unique().toSortedList().map { it.join(',') }
+
+    // ── Protein modules: once per unique protein, per chunk ──
     protein_units = BIOPHYSICS(proteinUnits(chunks, 'biophysics'))
         .mix(
             MOTIFS(proteinUnits(chunks, 'motifs')),
@@ -379,15 +393,14 @@ workflow {
             DOMAINS(proteinUnits(chunks, 'domains'))
         )
     protein_results = protein_units.groupTuple(size: 6)  // one directory per protein module, per chunk
-    sse_units = SSE(gpu_chunks.combine(catalog).combine(fold_done)
-            .map { f, c, r -> tuple(f, c, token('sse'), r) })
-    sse_results = sse_units.collect().ifEmpty([])
+    sse_units = SSE(chunks.map { c, i -> tuple(i, c) }.join(fold_ready)
+            .map { i, c, r -> tuple(i, chunkFasta(c, i), c, token('sse'), r) })
+    sse_results = sse_units.map { it[1] }.collect().ifEmpty([])
 
-    // ── Shard modules: CPU-only ones start at once, GPU readers wait for their cache ──
+    // ── Shard modules: none reads a GPU cache, so all start with the catalog ──
     shards = catalog.flatMap { c -> (0..<catalogMeta(c).n_shards).collect { k -> tuple(c, k) } }
     now = Channel.value('none')
-    // COMPARE (plm_vep, sae) waits for SAE through VARIANTS.
-    shard_units = VARIANTS(shardUnits(shards, 'variants', sae_done))
+    shard_units = VARIANTS(shardUnits(shards, 'variants', now))
         .mix(
             INITIATION(shardUnits(shards, 'initiation', now)),
             CONSERVATION(shardUnits(shards, 'conservation', now)),
@@ -403,18 +416,17 @@ workflow {
     }
     validated = PEPQUERY_COLLECT(MASSSPEC_SEARCH(search_units).collect().ifEmpty([]), catalog)
 
-    // ── prot_annot per protein chunk, once its module, SSE, mass-spec and GPU layers exist ──
+    // ── prot_annot per protein chunk, once that chunk's module, SSE and GPU layers exist ──
     prot_annot = PROT_ANNOT(
-        protein_results.combine(catalog).combine(sse_results.map { [it] }).combine(validated)
-            .combine(fold_done).combine(sae_done)
+        protein_results.join(sse_units).join(sae_ready).combine(catalog).combine(validated)
     ).collect()
 
     // ── Compare per shard, then collect prot_annot.parquet and all_paired.parquet ──
     compared = COMPARE(
         shard_results.combine(catalog).combine(sse_results.map { [it] })
             .combine(prot_annot.map { [it] }).combine(validated)
-            .combine(fold_done)   // compare reads the fold layers (structure)
+            .combine(gpu_ready)   // compare reads the esmc, sae and fold layers
     )
     COLLECT(catalog, compared.collect().ifEmpty([]), prot_annot)
-    LAYERS(protein_units.map { it[1] }.mix(shard_units.map { it[1] }, sse_units, validated).collect())
+    LAYERS(protein_units.map { it[1] }.mix(shard_units.map { it[1] }, sse_units.map { it[1] }, validated).collect())
 }
