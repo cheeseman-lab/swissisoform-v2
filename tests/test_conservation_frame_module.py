@@ -238,8 +238,7 @@ class TestRevcomp:
 def test_frame_from_layers_matches_the_module(monkeypatch, tmp_path):
     """Compare's dict, rebuilt from the layers, equals the module's for every outcome."""
     from swissisoform.layers import LayerStore
-    from swissisoform.layers.frame import FrameLayer
-    from swissisoform.workflow.steps import frame_layers
+    from swissisoform.layers.frame import FrameLayer, frame_layers
 
     newick = "(((hg38,panTro6)hominid,(rheMac10,calJac4)simian)primate,mm10)euarchontoglires;"
     fake_hal = tmp_path / "fake.hal"
@@ -283,7 +282,7 @@ def test_frame_from_layers_matches_the_module(monkeypatch, tmp_path):
         s.tis_id = f"tis{i}"
         s.orf_exons, s.canonical_orf_exons = orf, canon
         sites.append(s)
-    want = frame_layers(mod, sites, tmp_path / "layers", "shard_0")
+    want = frame_layers(mod, sites, LayerStore(tmp_path / "layers"), "shard_0")
     layer = FrameLayer(LayerStore(tmp_path / "layers"))
     for s in sites:
         assert layer.annotate_site(s) == want[s.tis_id], s.tis_id

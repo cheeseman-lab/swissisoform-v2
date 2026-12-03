@@ -18,7 +18,8 @@ from typing import Any
 
 from swissisoform.hashing import protein_hash
 from swissisoform.io.canonical import read_fasta
-from swissisoform.pipeline import AnnotationPipeline, _call_annotate
+from swissisoform.layers.protein import LAYER_NAME
+from swissisoform.pipeline import AnnotationPipeline
 from swissisoform.references import (
     ALL_GENE_MODULES,
     ALL_PROTEIN_MODULES,
@@ -67,11 +68,18 @@ COMPARE_MODULES = (
     "varianteffect",
 )
 
-_PRECOMPUTED = {
-    "localization": "deeploc",
-    "signalp": "signalp",
-    "targetp": "targetp",
-    "interproscan": "interproscan",
+#: Step -> the layer modules it runs (``layers.registry.MODULES``), in order.
+LAYER_MODULES: dict[str, tuple[str, ...]] = {
+    "biophysics": ("biophysics",),
+    "motifs": ("motifs",),
+    "localization": ("localization",),
+    "signalp": ("signalp",),
+    "targetp": ("targetp",),
+    "domains": ("domains",),
+    "variants": ("variants", "alphamissense"),
+    "conservationframe": ("conservationframe",),
+    "initiation": ("initiation",),
+    "conservation": ("conservation",),
 }
 
 assert set(ALL_MODULES) == (
@@ -79,10 +87,6 @@ assert set(ALL_MODULES) == (
     | {m for ms in SHARD_STEPS.values() for m in ms}
     | set(COMPARE_MODULES)
 ), "every module belongs to exactly one step"
-
-
-def _empty_preds() -> dict[str, dict]:
-    return {"deeploc": {}, "pepquery": {}, "signalp": {}, "targetp": {}, "interproscan": {}}
 
 
 def active_modules(step: str, skip: set[str]) -> list[str]:
@@ -94,186 +98,24 @@ def active_modules(step: str, skip: set[str]) -> list[str]:
 
 def run_protein_step(step: str, catalog: Catalog, chunk: int) -> list[Row]:
     """Run a protein step's modules on every protein of one chunk."""
-    from swissisoform.runner import build_pipeline, precompute_protein_tool
+    from swissisoform.layers.registry import MODULES
 
-    names = active_modules(step, catalog.skip)
-    if not names:
-        return []
-    proteins = read_fasta(catalog.root / "protein_chunks" / f"chunk_{chunk}.fa")
-    preds = _empty_preds()
-    for name in names:
-        if name in _PRECOMPUTED:
-            preds[_PRECOMPUTED[name]] = precompute_protein_tool(name, dict(proteins))
-    pipeline = build_pipeline(
-        catalog.config(), preds, ref=None, genes=[], skip=ALL_MODULES - set(names)
-    )
     rows: list[Row] = []
-    for h, seq in proteins.items():
-        for mod in pipeline.protein_modules:
-            rows.append((mod.MODULE_NAME, "protein", h, _call_annotate(mod, seq)))
+    for name in active_modules(step, catalog.skip):
+        results = MODULES[LAYER_NAME.get(name, name)].annotate(catalog, chunk)
+        rows.extend((name, "protein", h, value) for h, value in results.items())
     return rows
-
-
-#: Steps that write layers (a store directory at ``--out``), not stage-1 results.
-LAYER_STEPS = ("variants", "initiation", "conservationframe")
-
-
-def frame_layers(module: Any, sites: list, out: Path, part: str) -> dict[str, dict]:
-    """Score each site's frame and write the layers; returns the module's dicts by tis_id."""
-    from swissisoform.layers import LayerStore
-    from swissisoform.layers.frame import write_frame_layers
-
-    results = {s.tis_id: module.annotate_site(s) for s in sites}
-    write_frame_layers(
-        module.species_log,
-        LayerStore(out),
-        part,
-        site_status={t: r["summary"]["status"] for t, r in results.items()},
-        hal_path=module.hal_path,
-        depth_map=module.depth_map,
-    )
-    return results
-
-
-def run_frame_step(catalog: Catalog, shard: int, out: Path) -> int:
-    """Primate/mammalian frame integrity of the shard's ORFs, written as layers."""
-    from swissisoform.conservation_frame.module import ConservationFrameModule
-
-    Path(out).mkdir(parents=True, exist_ok=True)
-    if "conservation_frame" in catalog.skip:
-        return 0
-    module = ConservationFrameModule(catalog.config())
-    return len(frame_layers(module, catalog.shard_sites(shard), out, f"shard_{shard}"))
-
-
-def run_variants_step(catalog: Catalog, shard: int, out: Path) -> int:
-    """Fetch and validate each gene's clinical variants and write them as a layer."""
-    import pandas as pd
-
-    from swissisoform.clinical.module import ClinicalModule
-    from swissisoform.layers import LayerStore
-    from swissisoform.layers.variants import write_variants
-    from swissisoform.runner import fetch_gene_clinical, variant_validator
-
-    if "clinical" in catalog.skip:
-        Path(out).mkdir(parents=True, exist_ok=True)
-        return 0
-    cfg = catalog.config()
-    module = ClinicalModule(cfg, validator=variant_validator(catalog.load_cds()))
-    chroms = {}
-    for g in catalog.shard_genes_table(shard).itertuples(index=False):
-        locus = None
-        if not pd.isna(g.locus_chrom):  # a gene without exons has no locus
-            locus = (g.locus_chrom, int(g.locus_start), int(g.locus_end))
-            chroms[g.gene_name] = g.locus_chrom
-        fetch_gene_clinical(module, g.gene_name, g.canonical_transcript_id, locus)
-    store = LayerStore(out)
-    write_variants(module._variant_cache, store, f"shard_{shard}", chroms)
-    am_db = cfg.clinical.alphamissense_db if cfg.clinical else None
-    if am_db is not None and "varianteffect" not in catalog.skip:
-        from swissisoform.clinical.alphamissense import AlphaMissenseLookup
-        from swissisoform.layers.alphamissense import write_alphamissense
-
-        write_alphamissense(
-            catalog.shard_orfs(shard), AlphaMissenseLookup(am_db), store, f"shard_{shard}"
-        )
-    return sum(len(v) for v in module._variant_cache.values())
-
-
-def run_initiation_step(catalog: Catalog, shard: int, out: Path) -> int:
-    """Write the Kozak row of every start the shard's ORFs and baselines use."""
-    import pysam
-
-    from swissisoform.layers import LayerStore
-    from swissisoform.layers.initiation import write_kozak
-
-    Path(out).mkdir(parents=True, exist_ok=True)
-    if "initiation_context" in catalog.skip:
-        return 0
-    orfs = catalog.orfs()
-    orfs = orfs[orfs["gene_name"].isin(catalog.shard_genes(shard))]
-    with pysam.FastaFile(catalog.meta["genome"]) as fasta:
-        return write_kozak(orfs, fasta, LayerStore(out), f"shard_{shard}")
-
-
-def run_conservation_step(catalog: Catalog, shard: int, out: Path) -> int:
-    """Write per-base PhyloP and PhastCons over the bases the shard's ORFs touch."""
-    from swissisoform.layers import LayerStore
-    from swissisoform.layers.conservation import write_conservation
-    from swissisoform.modules.conservation import ConservationModule
-
-    Path(out).mkdir(parents=True, exist_ok=True)
-    if "conservation" in catalog.skip:
-        return 0
-    mod = ConservationModule(catalog.config())
-    if mod._phylop_bw is None or mod._phastcons_bw is None:
-        logger.warning("conservation: BigWigs not configured; layer not written")
-        return 0
-    orfs = catalog.orfs()
-    orfs = orfs[orfs["gene_name"].isin(catalog.shard_genes(shard))]
-    return write_conservation(
-        orfs, mod._phylop_bw, mod._phastcons_bw, LayerStore(out), f"shard_{shard}"
-    )
-
-
-def run_sse_step(catalog: Catalog, proteins: Path, out: Path) -> int:
-    """Assign P-SEA secondary structure to every folded protein of a FASTA (a FOLD chunk)."""
-    from swissisoform.layers import LayerStore
-    from swissisoform.layers.sse import write_sse
-    from swissisoform.structure.fold import DEFAULT_CACHE_DIR, load_cache
-    from swissisoform.structure.module import DEFAULT_BACKEND
-
-    Path(out).mkdir(parents=True, exist_ok=True)
-    if "structure" in catalog.skip:
-        return 0
-    cfg = catalog.config()
-    backend = cfg.structure.backend if cfg.structure else DEFAULT_BACKEND
-
-    def cif_path(h: str) -> str | None:
-        fold = load_cache(h, DEFAULT_CACHE_DIR, backend)
-        return None if fold is None else (fold.get("cif_path") or "")
-
-    hashes = read_fasta(proteins)
-    return write_sse(hashes, cif_path, LayerStore(out), Path(proteins).stem)
-
-
-def write_protein_layers(step: str, catalog: Catalog, chunk: int, out: Path) -> int:
-    """Run a protein step on one chunk and write each module's results as layers."""
-    from swissisoform.layers import LayerStore
-    from swissisoform.layers.protein import LAYER_NAME, write_module_layers
-
-    store = LayerStore(out)
-    Path(out).mkdir(parents=True, exist_ok=True)
-    by_module: dict[str, dict[str, dict]] = {}
-    for module, _side, key, value in run_protein_step(step, catalog, chunk):
-        by_module.setdefault(module, {})[key] = value
-    seqs = read_fasta(catalog.root / "protein_chunks" / f"chunk_{chunk}.fa")
-    for module, results in by_module.items():
-        write_module_layers(
-            LAYER_NAME.get(module, module), results, store, f"chunk_{chunk}", dict(seqs)
-        )
-    return sum(len(r) for r in by_module.values())
 
 
 def run_step(step: str, catalog: Catalog, unit: int, out: Path) -> int:
     """Run one step over one unit (protein chunk or shard) and write its layers to *out*."""
-    if step == "conservation":
-        n = run_conservation_step(catalog, unit, out)
-        logger.info("step conservation shard %d: %d bases -> %s", unit, n, out)
-        return n
-    if step in PROTEIN_STEPS:
-        n = write_protein_layers(step, catalog, unit, out)
-        logger.info("step %s chunk %d: %d proteins -> %s", step, unit, n, out)
-        return n
-    if step in LAYER_STEPS:
-        layer_step = {
-            "initiation": run_initiation_step,
-            "conservationframe": run_frame_step,
-        }.get(step, run_variants_step)
-        n = layer_step(catalog, unit, out)
-        logger.info("step %s unit %d: %d layer rows -> %s", step, unit, n, out)
-        return n
-    raise ValueError(f"unknown step {step!r}")
+    from swissisoform.layers.registry import MODULES
+
+    if step not in LAYER_MODULES:
+        raise ValueError(f"unknown step {step!r}; steps: {sorted(LAYER_MODULES)}")
+    n = sum(MODULES[name].run(catalog, unit, out) for name in LAYER_MODULES[step])
+    logger.info("step %s unit %d: %d -> %s", step, unit, n, out)
+    return n
 
 
 # ── Compare ──────────────────────────────────────────────────────────────

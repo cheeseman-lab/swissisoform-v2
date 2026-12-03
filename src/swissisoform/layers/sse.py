@@ -11,9 +11,11 @@ could not be read, ``not_run`` when the protein has no fold.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from pathlib import Path
 
 import pandas as pd
 
+from swissisoform.layers.module import LayerModule, LayerSpec
 from swissisoform.layers.shapes import NO_DATA, OK
 from swissisoform.layers.store import LayerStore
 from swissisoform.structure.sse import annotate_sse
@@ -77,4 +79,32 @@ def read_sse(store: LayerStore, h: str) -> str | None:
     return "".join(_STATE.get(t, t) * (int(b) - int(a)) for a, b, t in runs_)
 
 
-__all__ = ["read_sse", "runs", "write_sse"]
+class SecondaryStructure(LayerModule):
+    """P-SEA secondary structure of every folded protein of a FASTA (a FOLD chunk)."""
+
+    MODULE_NAME = MODULE
+    UNIT = "proteins"
+    REQUIRES = ("structure",)
+    LAYERS = (
+        LayerSpec(
+            MODULE, LAYER, "feature", "protein", "P-SEA helices and strands of the folded structure"
+        ),
+    )
+
+    def write_layers(self, catalog, unit: Path, store: LayerStore, part: str) -> int:
+        """Assign the FASTA's folded proteins; returns how many."""
+        from swissisoform.io.canonical import read_fasta
+        from swissisoform.structure.fold import DEFAULT_CACHE_DIR, load_cache
+        from swissisoform.structure.module import DEFAULT_BACKEND
+
+        cfg = catalog.config()
+        backend = cfg.structure.backend if cfg.structure else DEFAULT_BACKEND
+
+        def cif_path(h: str) -> str | None:
+            fold = load_cache(h, DEFAULT_CACHE_DIR, backend)
+            return None if fold is None else (fold.get("cif_path") or "")
+
+        return write_sse(read_fasta(unit), cif_path, store, part)
+
+
+__all__ = ["SecondaryStructure", "read_sse", "runs", "write_sse"]
