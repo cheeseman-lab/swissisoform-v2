@@ -27,7 +27,7 @@ from swissisoform.structure.fold import (
     write_cache,
     write_json_atomic,
 )
-from swissisoform.weights import ESMFOLD2_FAST
+from swissisoform.weights import ESMFOLD2_CCD, ESMFOLD2_FAST
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +80,11 @@ def _load_model(model_name: str, device: str):
     """
     key = (model_name, device)
     if key not in _MODELS:
-        from esm.models.esmfold2 import EsmFold2Model
+        from esm.models.esmfold2 import EsmFold2Model, conformers
+
+        # load_ccd reads this module global at call time; set it so ccd.pkl comes
+        # from the pinned mirror, not biohub/ESMFold2@main.
+        conformers.CCD_PICKLE_PATH = ESMFOLD2_CCD.file("ccd.pkl")
 
         source, revision = (
             ESMFOLD2_FAST.source() if model_name == DEFAULT_MODEL else (model_name, None)

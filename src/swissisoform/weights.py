@@ -1,10 +1,11 @@
 """The GPU models: which Biohub checkpoint, at which revision, and where it lives locally.
 
 Each model is pinned to a Hugging Face revision and mirrored on disk under
-``UPSTREAM_DIR`` (``esm_swissisoform_doc/upstream/hf-<name>@<rev7>``, each with a
-``REVISION`` file). Loaders read the local mirror when it is present and fall
-back to the pinned Hub revision, never to the moving ``main``: Biohub has
-changed these repos in place (2026-10-30, 2026-11-06), which broke loading.
+``UPSTREAM_DIR`` (``data/reference/esm/hf-<name>@<rev7>``, each with a
+``REVISION`` file; ``SWISSISO_ESM_UPSTREAM`` overrides the directory). Loaders
+read the local mirror when it is present and fall back to the pinned Hub
+revision, never to the moving ``main``: Biohub has changed these repos in place
+(2026-10-30, 2026-11-06), which broke loading.
 
 A cache built from a model carries the model's tag in its directory name
 (``plm_esmc/6B@9460559``), so outputs of two revisions never mix and an older
@@ -17,9 +18,9 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-UPSTREAM_DIR = Path(
-    os.environ.get("SWISSISO_ESM_UPSTREAM", "/lab/barcheese01/ating/esm_swissisoform_doc/upstream")
-)
+from swissisoform.references import DATA
+
+UPSTREAM_DIR = Path(os.environ.get("SWISSISO_ESM_UPSTREAM", DATA / "esm"))
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,15 @@ class Weights:
             return str(self.local_dir), None
         return self.repo, self.revision
 
+    def file(self, filename: str) -> Path:
+        """One file of the checkpoint: the local mirror's copy, else the pinned Hub revision's."""
+        local = self.local_dir / filename
+        if local.exists():
+            return local
+        from huggingface_hub import hf_hub_download
+
+        return Path(hf_hub_download(self.repo, filename, revision=self.revision))
+
 
 ESMC_300M = Weights(
     "biohub/ESMC-300M", "96a2d8d61654ac0c08881be44da6c867686449b9", "hf-ESMC-300M@96a2d8d"
@@ -69,6 +79,11 @@ ESMC_6B_SAE = Weights(
 ESMFOLD2_FAST = Weights(
     "biohub/ESMFold2-Fast", "45fe8656f5b3ef493c17fcf9abe9a2968902e712", "hf-ESMFold2-Fast@45fe865"
 )
+# The chemical component dictionary ESMFold2 builds its inputs from. esm reads
+# ``ccd.pkl`` from ``biohub/ESMFold2@main`` unless told otherwise.
+ESMFOLD2_CCD = Weights(
+    "biohub/ESMFold2", "69869f737beffec5294845ede23db5fc0b4f509e", "hf-ESMFold2@69869f7"
+)
 
 __all__ = [
     "ESMC_300M",
@@ -76,6 +91,7 @@ __all__ = [
     "ESMC_600M_SAE",
     "ESMC_6B",
     "ESMC_6B_SAE",
+    "ESMFOLD2_CCD",
     "ESMFOLD2_FAST",
     "UPSTREAM_DIR",
     "Weights",

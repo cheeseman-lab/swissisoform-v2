@@ -47,7 +47,7 @@ export HF_HOME="$PWD/.torch_cache/hf"
 export XDG_CACHE_HOME="$PWD/.torch_cache/xdg"
 mkdir -p "$TORCH_HOME" "$HF_HOME" "$XDG_CACHE_HOME"
 
-# Weights load from the local mirror (esm_swissisoform_doc/upstream) when present,
+# Weights load from the local mirror (data/reference/esm) when present,
 # else the pinned Hub revision: swissisoform.weights.
 EXTRA_ARGS=()
 
