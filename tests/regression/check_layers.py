@@ -525,6 +525,39 @@ def check_conservation_units(catalog: Path, out: Path) -> bool:
     return n > 0 and same_ == n
 
 
+def check_catalog_tables(catalog: Path) -> bool:
+    """The catalog tables' sites and genes (what the genome steps read) equal the assembled ones."""
+    from swissisoform.layers.conservation import catalog_regions
+    from swissisoform.models import is_separate_orf, region_split
+    from swissisoform.workflow.catalog import GENES_PARQUET, Catalog, gene_frame, orf_frame
+
+    cat = Catalog.open(catalog)
+    ref = cat.load_reference()
+    fields = ("tis_id", "gene_name", "chrom", "strand", "position", "orf_type")
+    n = bad = n_genes = bad_genes = 0
+    for k in range(cat.meta["n_shards"]):
+        genes = cat.assemble_shard(k, ref)
+        want = [s for g in genes for s in g.tis_sites]
+        got = cat.shard_sites(k)
+        bad += len(got) != len(want)
+        for a, b in zip(got, want):
+            n += 1
+            ok = all(getattr(a, f) == getattr(b, f) for f in fields)
+            ok &= list(a.orf_exons) == [tuple(e) for e in b.orf_exons]
+            ok &= list(a.canonical_orf_exons) == [tuple(e) for e in b.canonical_orf_exons]
+            ok &= region_split(a) == region_split(b) and is_separate_orf(a) == is_separate_orf(b)
+            bad += not ok
+        bad += catalog_regions(cat.shard_orfs(k)) != catalog_regions(orf_frame(genes))
+        table = gene_frame(genes)
+        if (cat.root / GENES_PARQUET).exists():
+            bad_genes += not same(
+                cat.shard_genes_table(k).to_dict("records"), table.to_dict("records")
+            )
+        n_genes += len(table)
+    print(f"catalog tables: {n} ORFs, {bad} differences; {n_genes} genes, {bad_genes} bad shards")
+    return n > 0 and bad == 0 and bad_genes == 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--catalog", type=Path, required=True)
@@ -538,6 +571,9 @@ def main() -> int:
     ap.add_argument("--sse", action="store_true", help="check the SSE layer")
     ap.add_argument(
         "--conservation-units", action="store_true", help="check per-unit conservation layers"
+    )
+    ap.add_argument(
+        "--catalog-tables", action="store_true", help="check the tables the genome steps read"
     )
     ap.add_argument("--only", action="store_true", help="skip the checks that always run")
     ap.add_argument(
@@ -554,6 +590,8 @@ def main() -> int:
         ]
     if a.protein_modules:
         results.append(check_protein_modules(a.catalog, a.out))
+    if a.catalog_tables:
+        results.append(check_catalog_tables(a.catalog))
     if a.initiation:
         results.append(check_initiation(a.catalog, a.out))
     if a.sse:
