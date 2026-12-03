@@ -129,3 +129,80 @@ def test_fasta_catalog_holds_proteins_only(tmp_path: Path) -> None:
     )
     assert (cat.root / "peptides.txt").read_text() == ""
     assert "n_shards\t0" in (cat.root / "split_manifest.txt").read_text()
+
+
+def _table_catalog(tmp_path: Path, genes: list):
+    """A catalog holding only the tables the genome-keyed steps read."""
+    from swissisoform.workflow.catalog import (
+        GENES_PARQUET,
+        Catalog,
+        gene_frame,
+        orf_frame,
+        protein_frame,
+    )
+
+    orf_frame(genes).to_parquet(tmp_path / "orfs.parquet", index=False)
+    protein_frame(genes).to_parquet(tmp_path / "proteins.parquet", index=False)
+    gene_frame(genes).to_parquet(tmp_path / GENES_PARQUET, index=False)
+    (tmp_path / "shards").mkdir()
+    (tmp_path / "shards" / "shard_0.txt").write_text("".join(f"{g.gene_name}\n" for g in genes))
+    return Catalog(root=tmp_path, meta={"skip": []})
+
+
+def test_catalog_sites_are_the_assembled_sites(tmp_path: Path, synthetic_genes: list) -> None:
+    from swissisoform.models import is_separate_orf, region_split
+
+    for n, gene in enumerate(synthetic_genes):
+        for m, s in enumerate(gene.tis_sites):  # exons, so the region split has something to cut
+            s.chrom, s.strand = "chr1", "+" if n % 2 else "-"
+            s.canonical_orf_exons = [
+                (1000 * n + 100, 1000 * n + 400),
+                (1000 * n + 500, 1000 * n + 560),
+            ]
+            s.orf_exons = [
+                (1000 * n + 100 - 30 * m, 1000 * n + 400),
+                (1000 * n + 500, 1000 * n + 560),
+            ]
+    want = [s for g in synthetic_genes for s in g.tis_sites]
+    got = _table_catalog(tmp_path, synthetic_genes).shard_sites(0)
+
+    assert [s.tis_id for s in got] == [s.tis_id for s in want]
+    for a, b in zip(got, want):
+        for f in (
+            "gene_name",
+            "transcript_id",
+            "chrom",
+            "position",
+            "strand",
+            "start_codon",
+            "orf_type",
+            "aa_len",
+            "orf_exons",
+            "canonical_orf_exons",
+            "kozak_context",
+        ):
+            assert getattr(a, f) == getattr(b, f), (b.tis_id, f)
+        assert a.isoform_protein == b.isoform_protein.rstrip("*").upper()
+        assert a.canonical_protein == b.canonical_protein.rstrip("*").upper()
+        assert region_split(a) == region_split(b)
+        assert is_separate_orf(a) == is_separate_orf(b)
+
+
+def test_catalog_genes_table_gives_each_gene_its_transcript_and_locus(
+    tmp_path: Path, synthetic_genes: list
+) -> None:
+    import pandas as pd
+
+    from swissisoform.runner import _gene_locus
+
+    for n, gene in enumerate(synthetic_genes[:-1]):  # the last gene keeps no exons: no locus
+        for s in gene.tis_sites:
+            s.chrom, s.orf_exons = "chr2", [(50 * n, 50 * n + 90)]
+    table = _table_catalog(tmp_path, synthetic_genes).shard_genes_table(0)
+    assert list(table["gene_name"]) == [g.gene_name for g in synthetic_genes]
+    for row, gene in zip(table.itertuples(index=False), synthetic_genes):
+        assert row.canonical_transcript_id == gene.canonical_transcript_id
+        locus = None
+        if not pd.isna(row.locus_chrom):
+            locus = (row.locus_chrom, row.locus_start, row.locus_end)
+        assert locus == _gene_locus(gene)
