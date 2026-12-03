@@ -9,7 +9,7 @@ Usage examples:
     # Run the full 13-gene reviewer-picked isoform set
     python scripts/run.py --preset cheeseman13
 
-    # 12 reviewer-picked genes across all 6 cell lines
+    # 12 reviewer-picked genes across every cell line in the start list
     python scripts/run.py --genes CBX1 CDC34 ... --run-name 12gene_manual
 
     # Restrict to specific isoforms in a parquet (join keys:
@@ -22,8 +22,9 @@ Usage examples:
     # Skip GPU-dependent modules cleanly when caches are empty
     python scripts/run.py --genes TP53 --skip-modules plm_vep,structure
 
-Output is written to data/output/<run_name>/ as per-gene + combined
-paired parquets.
+The start list is ribotish's release (``--starts-dir``, default
+``references.STARTS_DIR``), read by ``swissisoform.io.starts``. Output is written
+to data/output/<run_name>/ as per-gene + combined paired parquets.
 
 This is a thin preset/gene-list front-end: it resolves the input mode into a
 ``RunSpec`` and delegates the Stage 1–7 orchestration to
@@ -48,12 +49,12 @@ from swissisoform.references import (
     ALL_SITE_MODULES,
     PRESETS,
     ROOT,
+    STARTS_DIR,
 )
 from swissisoform.runner import (
     TAG_REGISTRY_DEFAULT,
     RunSpec,
     load_isoform_picks,
-    restrict_to_isoforms,
 )
 
 logging.basicConfig(
@@ -87,12 +88,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     p.add_argument(
         "--cell-lines", default=",".join(ALL_CELL_LINES),
-        help=f"Comma-separated cell lines (default: all 6 = {','.join(ALL_CELL_LINES)})",
+        help=f"Comma-separated cell lines (default: all = {','.join(ALL_CELL_LINES)})",
     )
     p.add_argument(
-        "--single-sample", action="store_true",
-        help="Single-sample mode (HeLa-only, raw predict file). "
-             "Otherwise uses the multi-cell-line combined parquet.",
+        "--starts-dir", type=Path, default=STARTS_DIR,
+        help="ribotish release directory holding the start list (default: %(default)s)",
     )
 
     p.add_argument(
@@ -111,11 +111,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     p.add_argument(
         "--min-cell-lines", type=int, default=None,
-        help="ScoringConfig.min_cell_lines (default: 1 single-sample, 3 multi-sample)",
-    )
-    p.add_argument(
-        "--rebuild-combined", action="store_true",
-        help="Force rebuild of the cached all_samples_combined.parquet",
+        help="ScoringConfig.min_cell_lines (default: the preset's, else 3)",
     )
 
     p.add_argument(
@@ -125,39 +121,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
              "every other column and warns (default: %(default)s)",
     )
 
-    # Source-transcript resolution (cascade → collapse to one mRNA per TIS).
-    # These take effect only when the combined catalog is (re)built — pair with
-    # --rebuild-combined if a cached all_samples_combined.parquet already exists.
-    p.add_argument(
-        "--skip-source-resolution", action="store_true",
-        help="Disable the source-resolution cascade + collapse entirely "
-             "(every candidate transcript advances, as before resolution existed)",
-    )
-    p.add_argument(
-        "--divergence-threshold", type=float, default=0.5,
-        help="Fraction of long-read abundance the top transcript must hold at a "
-             "divergent site to be resolved (default 0.5 = >=50%%); below it the "
-             "site is unresolved and drops at the collapse step",
-    )
-    p.add_argument(
-        "--window-upstream", type=int, default=100,
-        help="Window-purity bound: nt 5' of the start codon (default 100)",
-    )
-    p.add_argument(
-        "--window-downstream", type=int, default=100,
-        help="Window-purity bound: nt 3' of the start codon (default 100)",
-    )
-    p.add_argument(
-        "--drop-unsupported-tis", action="store_true",
-        help="Keep only long-read-supported TIS: drop rows no long-read sample "
-             "scored, at the collapse step. Only HeLa has IsoQuant data today, so "
-             "this drops every TIS called solely in another cell line (~half the "
-             "catalog) and narrows what min_cell_lines can see. That gap shrinks "
-             "as long-read data lands for the other lines — it is a coverage "
-             "artifact, not a fixed cost. Default off; the genome-wide campaign "
-             "passes it deliberately. Either way the run records what it selected "
-             "in population.json",
-    )
     p.add_argument(
         "--no-spot-check-limit", action="store_true",
         help="Print every TIS in the spot check (default caps at 5 per gene)",
@@ -179,25 +142,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def resolve_gene_selection(
     args: argparse.Namespace,
-    combined: pd.DataFrame | None,
 ) -> tuple[list[str] | None, pd.DataFrame | None]:
-    """Resolve the input mode into (gene_names, restricted_df).
+    """Resolve the input mode into (gene_names, isoform_picks).
 
-    gene_names: list of HGNC symbols, or None for --all.
-    restricted_df: pre-filtered combined df (when --isoforms is used), else None.
+    gene_names: list of HGNC symbols, or None for --all or isoform picks.
+    isoform_picks: normalized picks (load_isoform_picks) for isoform presets and
+        --isoforms; runner.prepare restricts the start list to them.
     """
     if args.preset:
         spec = PRESETS[args.preset]
         if "isoforms" in spec:
-            if combined is None:
-                raise RuntimeError(
-                    f"preset {args.preset!r} selects isoforms but no combined "
-                    "catalog is loaded (isoform presets run multi-sample)"
-                )
-            restricted, gene_names = restrict_to_isoforms(
-                combined, load_isoform_picks(spec["isoforms"]),
-            )
-            return gene_names, restricted
+            return None, load_isoform_picks(spec["isoforms"])
         return spec["genes"], None
     if args.genes:
         return args.genes, None
@@ -208,31 +163,13 @@ def resolve_gene_selection(
         ]
         return names, None
     if args.isoforms:
-        if combined is None:
-            raise RuntimeError(
-                "--isoforms requires multi-sample mode (combined parquet must exist)"
-            )
-        restricted, gene_names = restrict_to_isoforms(
-            combined, load_isoform_picks(args.isoforms),
-        )
-        return gene_names, restricted
+        return None, load_isoform_picks(args.isoforms)
     if args.all:
         return None, None
     if "cheeseman13" in PRESETS:
         logger.info("No input mode specified; defaulting to --preset cheeseman13")
         args.preset = "cheeseman13"
-        spec = PRESETS["cheeseman13"]
-        if "isoforms" in spec:
-            if combined is None:
-                raise RuntimeError(
-                    "default preset cheeseman13 selects isoforms but no combined "
-                    "catalog is loaded (isoform presets run multi-sample)"
-                )
-            restricted, gene_names = restrict_to_isoforms(
-                combined, load_isoform_picks(spec["isoforms"]),
-            )
-            return gene_names, restricted
-        return spec["genes"], None
+        return resolve_gene_selection(args)
     raise RuntimeError("No input mode specified and no 'cheeseman13' preset available")
 
 
@@ -281,51 +218,20 @@ def main(argv: list[str] | None = None) -> int:
     elif preset_is_isoform:
         cell_lines = ALL_CELL_LINES
 
-    # Isoform presets must run multi-sample (they restrict the combined catalog).
-    single_sample = not preset_is_isoform and (
-        args.single_sample or (preset is not None and len(cell_lines) == 1)
-    )
-
     if args.min_cell_lines is not None:
         min_cl = args.min_cell_lines
     elif preset is not None and "min_cell_lines" in preset:
         min_cl = preset["min_cell_lines"]
     else:
-        min_cl = 1 if single_sample else 3
+        min_cl = 3
 
-    # Isoform selection requires the combined catalog up front; for those modes,
-    # load it here so resolve_gene_selection can restrict against it.  Other
-    # modes resolve gene_names without touching the catalog and let runner.prepare
-    # load samples.
-    combined: pd.DataFrame | None = None
-    needs_combined = not single_sample and (
-        preset_is_isoform or (not preset and bool(args.isoforms))
-    )
-    if needs_combined:
-        ref = runner.UpstreamReference.load(
-            gtf_path=runner.GTF, genome_fasta=runner.GENOME, protein_fasta=runner.PROTEIN
-        )
-        from swissisoform.references import build_config
-
-        combined = runner.load_combined(
-            cell_lines, ref,
-            build_config(
-                source_resolution=not args.skip_source_resolution,
-                divergence_threshold=args.divergence_threshold,
-                window_upstream=args.window_upstream,
-                window_downstream=args.window_downstream,
-            ),
-            force_rebuild=args.rebuild_combined,
-        )
-
-    gene_names, restricted_df = resolve_gene_selection(args, combined)
+    gene_names, isoform_picks = resolve_gene_selection(args)
     run_name = derive_run_name(args, gene_names)
 
     spec = RunSpec(
         gene_names=gene_names,
-        restricted_df=restricted_df,
+        restricted_df=None,
         cell_lines=cell_lines,
-        single_sample=single_sample,
         min_cell_lines=min_cl,
         skip=skip,
         run_name=run_name,
@@ -333,12 +239,8 @@ def main(argv: list[str] | None = None) -> int:
         emit_fasta=args.emit_fasta,
         out_dir=None,
         spot_check_limit=None if args.no_spot_check_limit else 5,
-        rebuild_combined=args.rebuild_combined,
-        skip_source_resolution=args.skip_source_resolution,
-        divergence_threshold=args.divergence_threshold,
-        window_upstream=args.window_upstream,
-        window_downstream=args.window_downstream,
-        drop_unsupported_tis=args.drop_unsupported_tis,
+        starts_dir=args.starts_dir,
+        isoform_picks=isoform_picks,
         tag_registry_version=args.tag_registry,
     )
     return runner.run(spec)

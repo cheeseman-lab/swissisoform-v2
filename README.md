@@ -13,31 +13,29 @@ impact)** criteria.
 
 ## What it does
 
-1. Reads raw Ribo-TISH `predict_all.txt` calls (one file per cell line).
-2. Filters + imputes canonical starts per sample (faithful port of coTISja
-   `filter_ribotish.py`).
-3. Combines the per-sample tables into one deduplicated cross-cell-line table.
-4. Assembles `Gene` / `TIS` domain objects — per-Tid canonical pick, ORF
+1. Reads the start list from ribotish's release (`starts.parquet` +
+   `references.parquet`, GENCODE v50, 8 cell lines). All Ribo-TISH filtering,
+   canonical imputation, long-read checks and the one-transcript-per-start choice
+   happen in the ribotish repo; swissisoform does none of it.
+2. Pivots it into one row per start, with per-line columns (`io/starts.py`).
+3. Assembles `Gene` / `TIS` domain objects — per-Tid canonical pick, ORF
    typing, differential-region coordinates, Kozak context, ORF→genomic exon
    mapping.
-5. Annotates canonical and each isoform protein, **compares** the two
+4. Annotates canonical and each isoform protein, **compares** the two
    symmetrically, and **scores** the dual evidence axes — 12 evidence buckets
    (E1–E6 existence, F1–F6 functional).
-6. Writes a **paired parquet** (`canonical_<module>_<field>` +
+5. Writes a **paired parquet** (`canonical_<module>_<field>` +
    `isoform_<module>_<field>` per row) consumed by the website viewer,
    collaborator exports, and a per-init-site genome-LM skeleton.
 
 ### Data flow
 
 ```
-Ribo-TISH predict_all.txt  (per cell line)
-        │  io/ribotish · io/gtf · io/rnaseq
-        ▼
-  run_sample()             per-sample filter + canonical imputation   (pipeline.py, filtering.py)
+ribotish release  starts.parquet + references.parquet  (filtered upstream, v50)
         │
         ▼
-  combine_filtered_samples()   cross-cell-line dedup union            (combine.py)
-        │
+  load_starts()            long → wide, one row per start; drops starts   (io/starts.py, combine.py)
+        │                  with no canonical, one canonical per transcript
         ▼
   assemble_genes()         DataFrame → Gene + TIS objects             (assembly.py, coords.py, contract.py)
         │                  canonical pick · ORF type · diff region · ORF exons
@@ -88,10 +86,8 @@ python scripts/run.py --all --run-name full_catalog
 python scripts/run.py --genes TP53 --no-gpu          # = --skip-modules plm_vep,structure
 python scripts/run.py --genes TP53 --skip-modules clinical,conservation
 
-# Long-read source-resolution knobs (effective when the combined catalog is
-# (re)built — pair with --rebuild-combined if it is already cached)
-python scripts/run.py --preset cheeseman_test --drop-unsupported-tis
-python scripts/run.py --genes TP53 --divergence-threshold 0.6 --window-upstream 150
+# Another ribotish release
+python scripts/run.py --preset cheeseman13 --starts-dir /path/to/<run>/release
 ```
 
 | Mode | Flag | Selects |
@@ -106,29 +102,19 @@ Other frequently-used options (see `--help` for the full 20-flag list):
 
 | Flag | Effect |
 |------|--------|
-| `--cell-lines A,B,…` | Restrict to a subset of the 6 cell lines (default: all) |
-| `--single-sample` | HeLa-only from the raw predict file (skips the combined catalog) |
-| `--min-cell-lines N` | E4 reproducibility bar (default 1 single-sample / 3 multi-sample) |
+| `--cell-lines A,B,…` | Restrict to a subset of the 8 cell lines (default: all) |
+| `--starts-dir DIR` | ribotish release to read (default `references.STARTS_DIR`) |
+| `--min-cell-lines N` | D1 reproducibility bar (default 3, or the preset's) |
 | `--skip-modules a,b` | Skip named annotators (e.g. `plm_vep,structure,sae,clinical`) |
-| `--rebuild-combined` | Force-rebuild the cached `all_samples_combined.parquet` |
-| `--skip-source-resolution` | Disable the long-read source-resolution cascade + collapse |
-| `--divergence-threshold F` | Abundance fraction the top transcript must hold at a divergent site (default 0.5) |
-| `--window-upstream N` / `--window-downstream N` | Window-purity bounds around the start codon (nt, default 100) |
-| `--drop-unsupported-tis` | Drop TIS no long-read sample scored (test-only; production keeps them) |
 | `--emit-fasta` / `--fasta-out PATH` | Write the proteins FASTA and exit (seeds the GPU jobs) |
-
-The source-resolution flags tune the per-sample cascade that pins each TIS to one
-long-read-supported source mRNA; they take effect only when the combined catalog
-is (re)built. See CLAUDE.md ("Source-transcript resolution") for the cascade.
 
 **Presets** are self-contained TOML files in `presets/` (auto-discovered — drop
 a new `.toml` to add a named run). Each lists either `genes = [...]` or an inline
 `[[isoforms]]` array, plus `run_name` / `min_cell_lines` / optional `cell_lines`.
 Two ship today: **`cheeseman13`** (23 curated `[[isoforms]]` picks across 13 genes
 → `data/output/cheeseman_13gene/`, the canonical run and the default) and
-**`cheeseman_test`** (the same 13 genes but every TIS from the combined catalog,
-`min_cell_lines = 1` → `data/output/cheeseman_test/`; the long-read timing test,
-run with `--drop-unsupported-tis`).
+**`cheeseman_test`** (the same 13 genes but every TIS in the start list,
+`min_cell_lines = 1` → `data/output/cheeseman_test/`).
 
 Output lands in `data/output/<run_name>/`: `all_paired.parquet` (one row per
 TIS) plus one `<gene>_paired.parquet` per gene. Run
@@ -160,12 +146,11 @@ src/swissisoform/
   references.py        # shared paths/config/presets resolution
   runner.py            # RunSpec + prepare/annotate/run orchestration (scripts/run.py
                        #   is a thin front-end over this)
-  pipeline.py          # run_sample (upstream filter+impute) + AnnotationPipeline
-  combine.py           # cross-cell-line dedup union of filtered samples
-  assembly.py          # filtered DataFrame → Gene + TIS objects
-  filtering.py         # 5-step TIS filter (coTISja port)
+  pipeline.py          # UpstreamReference (GTF/genome/protein tables) + AnnotationPipeline
+  io/starts.py         # the input: ribotish's release → wide start frame
+  combine.py           # per-line → wide pivot; init-site helpers
+  assembly.py          # start frame → Gene + TIS objects
   coords.py            # ORF→genomic exon mapping; interval set algebra
-  merging.py           # legacy cross-cell-line merge / canonical pairing helpers
 
   evidence/            # the 12 evidence buckets — one folder per criterion, each
                        #   with a high-level score(site, cfg) function:
@@ -463,7 +448,7 @@ asserts a later run is unchanged.
 
 ## References
 
-- GENCODE v49: <https://www.gencodegenes.org/human/release_49.html>
+- GENCODE v50: <https://www.gencodegenes.org/human/release_50.html>
 - gnomAD v4.1: <https://gnomad.broadinstitute.org/downloads>
 - ClinVar: <https://www.ncbi.nlm.nih.gov/clinvar/> · COSMIC v102: <https://cancer.sanger.ac.uk/cosmic>
 - Zoonomia 241-mammal alignment: Christmas et al., _Science_ 380:eabn3943 (2023)

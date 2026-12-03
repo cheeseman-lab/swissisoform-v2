@@ -45,7 +45,7 @@ done
 RUN="${RUN:-cheeseman_13gene}"
 PRESET="${PRESET:-cheeseman13}"
 OUT="data/output/${RUN}"
-GTF="data/reference/gencode.v49.primary_assembly.annotation.gtf"
+GTF="data/reference/gencode.v50.primary_assembly.annotation.gtf"
 PAIRED="${OUT}/all_paired.parquet"
 
 [[ -f "$PAIRED" ]] || { echo "ERROR: $PAIRED not found — run the pipeline first (sbatch scripts/slurm/run.sbatch)" >&2; exit 1; }

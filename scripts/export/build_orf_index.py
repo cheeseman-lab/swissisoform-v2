@@ -43,8 +43,8 @@ from swissisoform.variantquery.load import VERSION_METADATA_KEY
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUTPUT_ROOT = ROOT / "data" / "output"
-DEFAULT_GENOME = ROOT / "data" / "reference" / "Gencode_v49_GRCh38.primary_assembly.genome.fa"
-DEFAULT_GTF = ROOT / "data" / "reference" / "gencode.v49.primary_assembly.annotation.gtf"
+DEFAULT_GENOME = ROOT / "data" / "reference" / "Gencode_v50_GRCh38.primary_assembly.genome.fa"
+DEFAULT_GTF = ROOT / "data" / "reference" / "gencode.v50.primary_assembly.annotation.gtf"
 
 logger = logging.getLogger("build_orf_index")
 

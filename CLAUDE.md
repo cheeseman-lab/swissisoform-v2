@@ -8,20 +8,20 @@
 
 Current state only. When something changes, update this section in place rather than appending a dated entry.
 
-### Upstream: per-sample TIS filtering (`run_sample`)
+### Input: ribotish's start list (`io/starts.py`)
 
 ```
-load predict_all.txt + GTF
-  → recategorize TisType
-  → merge per-gene HTSeq RNA-seq counts + total mapped reads
-  → NormTISCounts = TISCounts / TotalRNASeqCounts × 1e6   (true RPM)
-  → filter_tis (smaffa thresholds)
-  → impute_missing_canonical_starts (GTF CDS + start_codon + pc_translations.fa)
-  → drop uncanonical transcripts (cds_start_NF, retained_intron on coding genes)
-  → (final_df, dropped_df) per sample
+ribotish release (references.STARTS_DIR = ribotish/results/v50/release/)
+  starts.parquet      one row per start per line, already filtered (8 lines, GENCODE v50)
+  references.parquet  each chosen transcript's Annotated start where it isn't itself a start
+  release.json        run id, gencode, commits, selection, md5 per file
+    → load_starts: check gencode + md5s
+    → drop starts on transcripts with no Annotated row (non-coding)
+    → fold an imputed canonical into the called one at the same (Tid, InitSite)
+    → pivot per line (combine_filtered_samples): present_{line}, {line}_{metric}
 ```
 
-`scripts/run.py` is a thin front-end that builds a `RunSpec` and calls `runner.run()` (`runner.py`: `prepare` / `annotate` / `run`). Sample inputs come from `data/reference/ribotish_sample_manifest.csv` + `ribotish_replicate_manifest.csv` (6 cell lines → predict file + RNA-seq replicates) and `rnaseq_counts/*_htseqcount.txt`.
+All Ribo-TISH filtering (counts, significance, dedup, canonical imputation, start-incomplete, long-read absence, one transcript per start across lines) lives in the ribotish repo; swissisoform reads its release and filters nothing. `scripts/run.py` is a thin front-end that builds a `RunSpec` and calls `runner.run()` (`runner.py`: `prepare` / `annotate` / `run`); `prepare` calls `load_starts` and records the release in `population.json`. `--starts-dir` reads another release.
 
 ### Foundation layers
 
@@ -60,7 +60,7 @@ GPU precomputes run out-of-band and are read as static inputs: `run_plm_embed.sb
 
 ### External start sites and offline export
 
-- **`scripts/run_external_starts.py`** runs the pipeline on start codons from outside our Ribo-TISH calls (a MAF-like position table, e.g. a screen's design library). `io/external_tis.py` derives each start's `GenomePos` / `Start` / `AASeq` on its GENCODE transcript (override → same ENST at the GTF's version → the gene's MANE when retired; kept only if the codon is exonic and matches), imputes the canonicals, and the rows enter `runner.run` as `restricted_df`. The shared combined catalog is never read or rebuilt. The rows carry no read evidence, so expression criteria are None. Writes `external_tis_rows.csv` + `external_tis_placements.csv` into the run dir; `export_structures.py --run <run>` re-assembles from the former.
+- **`scripts/run_external_starts.py`** runs the pipeline on start codons from outside our Ribo-TISH calls (a MAF-like position table, e.g. a screen's design library). `io/external_tis.py` derives each start's `GenomePos` / `Start` / `AASeq` on its GENCODE transcript (override → same ENST at the GTF's version → the gene's MANE when retired; kept only if the codon is exonic and matches), imputes the canonicals, and the rows enter `runner.run` as `restricted_df`. The start list is never read. The rows carry no read evidence, so expression criteria are None. Writes `external_tis_rows.csv` + `external_tis_placements.csv` into the run dir; `export_structures.py --run <run>` re-assembles from the former.
 - **`scripts/export/export_static_html.py`** renders a staged site (`prepare_deploy.sh` output) into one offline HTML file: every page from the Flask test client, in its own iframe, with runtime fetches embedded and pages gzipped. For sharing a run without a Railway deploy.
 
 ### Not built
@@ -72,9 +72,12 @@ GPU precomputes run out-of-band and are read as static inputs: `run_plm_embed.sb
 
 Rules the code alone won't teach. Build history lives in `git log`, not here.
 
-**Upstream (TIS filtering)**
-- Upstream (`run_sample`) is a faithful port of coTISja's `filter_ribotish.py` and runs **per cell line, independently**: one `{sample}_TIS_filtered.parquet` each, and **no cross-sample merging at this layer**. Cross-cell-line comparison belongs downstream (assembly → annotation → comparator → `merging.py`).
-- Ribo-TISH is the swappable piece. The contract is coTISja's filter + imputation output schema, so any TIS caller that produces the same filtered-DataFrame schema feeds the rest of the pipeline unchanged.
+**Input (the start list)**
+- `io/starts.py` is the only bridge from ribotish. Nothing else reads `starts.parquet`; anything that needs the start list (exports, `split.py`, generef) calls `load_starts`. Read the release (`<run>/release/`), not `<run>/starts/<selection>/`: ribotish names the release as its downstream interface, and only it carries `release.json` with file md5s.
+- The release's GENCODE must match swissisoform's references (`references.GTF` etc., v50); `load_starts` refuses another release.
+- Initiation efficiency is ribotish's (`{line}_InitiationEfficiency`), never recomputed here, so the two repos cannot define it differently. None where ribotish has none (no gene RNA-seq reads).
+- `references.parquet` rows count as `present_{line}` (`{line}_Role = "reference"`), as imputed canonicals always did. Imputed rows carry no p-values, so they never count toward D1.
+- External starts (`run_external_starts.py`) bypass the start list through `RunSpec.restricted_df`, and still use swissisoform's own canonical imputation (`io/canonical.py`) and `sourceresolve/mrna.py`.
 
 **Coordinates and canonicals**
 - Genomic coordinates are **0-based half-open, plus-strand** throughout (`TranscriptCoordinates`, `coords.py`). mRNA-order concerns live in the walker (`orf_exons_from_skeleton`), not in the data.
@@ -150,77 +153,10 @@ filtering feature, whose plan will live in `docs/plans/`.
 
 ## Input Data
 
-Raw Ribo-TISH predict files in `data/reference/` (gitignored, 6 cell lines):
-- `HeLa_TIS_predict_all.txt`, `K562_TIS_predict_all.txt`, `U2OS_TIS_predict_all.txt`
-- `RPE1_Async_TIS_predict_all.txt`, `RPE1_Que_TIS_predict_all.txt`, `RPE1_Sen_TIS_predict_all.txt`
+The start list: ribotish's release at `references.STARTS_DIR` (read in place, never copied).
 
-Reference genome (download with `bash scripts/setup/download_references.sh`):
-- `GRCh38.primary_assembly.genome.fa`, `gencode.v49.pc_translations.fa`, GTF
-
-## Source-transcript resolution — alignment tool vs. tracked filtering
-
-Pinning each TIS to one high-confidence source mRNA (long-read IsoQuant
-expression + a sequence window-purity test) is **Elizabeth's workstream**. The
-boundary sits between *read alignment* (out of repo) and *the disambiguation
-science* (tracked filtering):
-
-```
-sourceseq/ (gitignored alignment tool)         │ boundary │  swissisoform-v2 (tracked)
-reads → mapping (minimap2 / IsoQuant)          │ aligned  │  unified cascade:
-→ transcript_counts.tsv ───────────────────────┼─► data/ ─┼─► long-read filter → window-purity
-                                               │ quant    │  → abundance label → source per TIS
-```
-
-- **Out-of-repo (gitignored `sourceseq/`):** *only* read alignment +
-  quantification — `mapping/` (minimap2 / IsoQuant / SRA + envs) and `setup/`
-  (downloads). It writes the long-read quantification to `data/reference/`
-  (`longread/isoquant_{cell}/OUT/…tsv`). That is the *processed data in* — like
-  the Ribo-TISH predicts and HTSeq counts. See `sourceseq/README.md`.
-- **Tracked (this repo):** the disambiguation **is our filtering**, so it lives
-  in `src/swissisoform/sourceresolve/` (`mrna` / `purity` / `expression` /
-  `resolve` / `collapse` / `diagnostics`) and runs as a **per-sample step inside
-  `run_sample`** — it depends on that sample's own long-read RNA-seq, so it is
-  intrinsically per cell line (HeLa only today). `resolve_sources` groups the
-  filtered TIS by init_site and runs a **single linear cascade** per site:
-
-  1. **long-read filter** — keep candidate transcripts present in IsoQuant
-     (count ≥ `isoquant_min_count`); none survive ⇒ `window_status="no_support"`.
-  2. **window-purity** (`purity_decision`) on the survivors, over independent
-     `window_upstream` / `window_downstream` bounds (both default 100 nt).
-  3. **abundance label** — *pure/single* → most-abundant survivor; *divergent*
-     → top survivor must hold ≥ `divergence_dominance_frac` (default 0.5) of the
-     divergent total, else `unresolved` (`None` ⇒ most-abundant-wins).
-
-  It **tags** every TIS with `resolved` / `window_status` / `source_transcript`
-  / `source_evidence` / `tie_initiation_efficiency`. Labels: `window_status` ∈
-  `single|pure|divergent|no_support`; `source_evidence` ∈
-  `window_pure|divergent_pass|no_support|unresolved` — the **only** `unresolved`
-  sites are divergent ones that fail the threshold; long-read drop-outs are
-  `no_support`. Tag-only here (full rows kept for audit). Short-read salmon was
-  removed: long-read only, for both presence and abundance. Gated by
-  `PipelineConfig.source_resolution` (built by `references.build_config`) + the
-  sample's optional `isoquant_table` manifest column.
-
-  **Collapse to one mRNA per TIS** — the verdict is consumed by
-  `collapse_to_source` (`sourceresolve/collapse.py`) at the assembly boundary
-  (`runner.prepare`, before `assemble_genes`): keeps all Annotated rows + each
-  resolved site's source-transcript row, dropping non-resolved
-  (`no_support`/`unresolved`) alt rows, so only resolved TIS — one mRNA each —
-  advance. **Gated to rows a long-read sample actually scored:** a TIS called
-  only in samples without long-read data (e.g. K562/U2OS/RPE1 when only HeLa has
-  IsoQuant) has `NaN` in every `{sample}_resolved` column, was never evaluated,
-  and passes through unchanged — so a single-long-read-sample phase keeps the
-  full cross-sample TIS set alive for downstream `min_cell_lines` scoring. No-op
-  when the verdict columns are absent.
-
-  **CLI** (`scripts/run.py`, effective when the combined catalog is (re)built):
-  `--skip-source-resolution` (disable cascade+collapse), `--divergence-threshold`
-  (default 0.5), `--window-upstream` / `--window-downstream` (default 100). The
-  divergent threshold is chosen empirically from
-  `figures/mRNA_source_divergence/export_source_divergence_distribution.py` (per-site
-  read distribution: CSV + quantiles + a 100%-stacked-bar plot, one bar per
-  divergent TIS; CSV + PNG written alongside the script in
-  `figures/mRNA_source_divergence/`).
+Reference genome, GENCODE v50, matching the release (download with `bash scripts/setup/download_references.sh`):
+- `Gencode_v50_GRCh38.primary_assembly.genome.fa`, `gencode.v50.pc_translations.fa`, `gencode.v50.primary_assembly.annotation.gtf`
 
 ## Development
 
@@ -231,8 +167,8 @@ uv pip install -e ".[dev]"
 
 ## Architecture
 
-- **Input:** Raw Ribo-TISH `predict_all.txt` TSV (21 columns per cell line, includes `AASeq`)
-- **Pipeline:** Read → Filter → Merge → Annotate (canonical + isoform) → Compare → Serialize
+- **Input:** ribotish's release, `starts.parquet` + `references.parquet` (see "Input")
+- **Pipeline:** Read start list → Assemble → Annotate (canonical + isoform) → Compare → Serialize
 - **Domain objects** in `models.py`: `TranslationInitiationSite`, `Gene`, `DifferentialRegion`, `VariantAnnotation`
 - **Module protocols** in `modules/base.py`: `ProteinModule` (`annotate(protein) -> dict`) and `SiteModule` (`annotate_site(site) -> dict`)
 - **Wiring layer** in `pipeline.py`: `AnnotationPipeline` orchestrates ProteinModules on canonical (per-gene) + isoform (per-TIS), SiteModules per TIS, GeneModules per gene

@@ -30,12 +30,10 @@ import pyarrow.parquet as pq
 from swissisoform.assembly import assemble_genes
 from swissisoform.clinical.module import ClinicalModule
 from swissisoform.clinical.validate import ConsequenceValidator
-from swissisoform.combine import combine_filtered_samples, dedupe_unique_proteins
 from swissisoform.compare.comparator import compare_genes
 from swissisoform.config import (
     POPULATION_SIDECAR,
     SCORING_SIDECAR,
-    PipelineConfig,
     ScoringConfig,
 )
 from swissisoform.conservation_frame.module import ConservationFrameModule
@@ -53,7 +51,7 @@ from swissisoform.evidence.l2_targeting import (
 )
 from swissisoform.evidence.s1_domains import InterProScanModule, precompute_interproscan
 from swissisoform.io.parquet import paired_table, paired_tis_dataframe, write_table_atomic
-from swissisoform.io.rnaseq import load_sample_manifest
+from swissisoform.io.starts import load_starts
 from swissisoform.modules.biophysics import BiophysicsModule
 from swissisoform.modules.conservation import ConservationModule
 from swissisoform.modules.core_identity import CoreIdentityModule
@@ -65,19 +63,18 @@ from swissisoform.modules.tags import TagModule
 from swissisoform.modules.tags import schema_overrides as tag_schema_overrides
 from swissisoform.modules.variant_intersection import VariantIntersectionModule
 from swissisoform.modules.varianteffect import VariantEffectModule
-from swissisoform.pipeline import AnnotationPipeline, UpstreamReference, run_sample
+from swissisoform.pipeline import AnnotationPipeline, UpstreamReference
 from swissisoform.plm.module import PLMVEPModule
 from swissisoform.plm.sae_module import SAEFeatureModule
 from swissisoform.references import (
-    ALL_CELL_LINES,
     GENOME,
     GTF,
     OUT,
     PROTEIN,
     ROOT,
+    STARTS_DIR,
     build_config,
 )
-from swissisoform.sourceresolve import collapse_to_source, resolution_columns
 from swissisoform.structure.fold import DEFAULT_BACKEND
 from swissisoform.structure.module import StructureModule
 from swissisoform.tags.evaluate import TagEvaluationError
@@ -87,132 +84,10 @@ from swissisoform.tags.registry import load as load_tag_registry
 
 logger = logging.getLogger("run")
 
-# Single-sample mode (5-gene diagnostic)
-HELA_PREDICT = ROOT / "data" / "reference" / "HeLa_TIS_predict_all.txt"
-HELA_RNASEQ = [
-    ROOT / "data" / "reference" / "rnaseq_counts/GATCAG_8_htseqcount.txt",
-    ROOT / "data" / "reference" / "rnaseq_counts/CACGGT_9_htseqcount.txt",
-]
-
-# Multi-sample mode (production)
-SAMPLE_MANIFEST = ROOT / "data" / "reference" / "ribotish_sample_manifest.csv"
-REPLICATE_MANIFEST = ROOT / "data" / "reference" / "ribotish_replicate_manifest.csv"
-COMBINED_PARQUET = OUT / "filtered" / "all_samples_combined.parquet"
-# One row per unique protein (stop-stripped AASeq), deduped from the full
-# combined table — the genome-wide "what to fold / embed" set.
-UNIQUE_TIS_PARQUET = OUT / "filtered" / "unique_tis_deduped.parquet"
-
 GENEREF_JSON = ROOT / "data" / "reference" / "generef" / "generef.json"
 
 
 # ── Data loading ─────────────────────────────────────────────────────────
-
-
-def load_single_sample(cell_line: str, reference: UpstreamReference) -> pd.DataFrame:
-    """Load + filter one cell line via run_sample.  Currently HeLa-only."""
-    if cell_line != "HeLa":
-        raise ValueError(
-            f"Single-sample mode currently only supports HeLa; got {cell_line!r}. "
-            "Use the multi-sample mode (default for non-preset runs)."
-        )
-    final, dropped = run_sample(
-        HELA_PREDICT, HELA_RNASEQ, GTF, sample="HeLa", reference=reference,
-    )
-    logger.info(
-        "Single-sample (HeLa): %d kept, %d dropped, %d imputed",
-        len(final), len(dropped), final["Imputed"].sum(),
-    )
-    return final
-
-
-def _write_unique_tis(combined: pd.DataFrame) -> None:
-    """Materialize the unique-protein dedup of the *full* combined table."""
-    unique = dedupe_unique_proteins(combined)
-    UNIQUE_TIS_PARQUET.parent.mkdir(parents=True, exist_ok=True)
-    unique.to_parquet(UNIQUE_TIS_PARQUET, index=False)
-    logger.info(
-        "Wrote unique-protein parquet: %s (%d proteins)", UNIQUE_TIS_PARQUET, len(unique)
-    )
-
-
-def _manifest_single_path(row: pd.Series, col: str) -> Path | None:
-    """Parse a single optional manifest path cell into ``ROOT / p`` or ``None``.
-
-    Used for the optional per-sample IsoQuant abundance table; absent / blank
-    cells (samples without long-read quant) yield ``None`` so the
-    source-resolution stage skips them. A configured path that does not exist on
-    disk is treated as absent (warn + ``None``) so one bad/pending cell does not
-    crash a multi-sample run.
-    """
-    val = row.get(col)
-    if val is None or (isinstance(val, float) and pd.isna(val)) or str(val).strip() == "":
-        return None
-    path = ROOT / str(val).strip()
-    if not path.exists():
-        logger.warning("manifest %s path does not exist, skipping: %s", col, path)
-        return None
-    return path
-
-
-def load_combined(
-    cell_lines: list[str],
-    reference: UpstreamReference,
-    cfg: PipelineConfig,
-    force_rebuild: bool = False,
-) -> pd.DataFrame:
-    """Load the multi-cell-line combined parquet.
-
-    If the cached combined parquet exists and force_rebuild is False, read
-    it (and subset to requested cell lines).  Otherwise run upstream per
-    sample and rebuild.
-    """
-    if COMBINED_PARQUET.exists() and not force_rebuild:
-        logger.info("Loading cached combined parquet: %s", COMBINED_PARQUET)
-        combined = pd.read_parquet(COMBINED_PARQUET)
-        # Dedup is a function of the full combined set; (re)build if absent.
-        if not UNIQUE_TIS_PARQUET.exists():
-            _write_unique_tis(combined)
-        if set(cell_lines) != set(ALL_CELL_LINES):
-            present_cols = [
-                f"present_{cl}" for cl in cell_lines
-                if f"present_{cl}" in combined.columns
-            ]
-            if present_cols:
-                mask = combined[present_cols].any(axis=1)
-                combined = combined[mask].copy()
-                logger.info("Subset to %s: %d rows", ",".join(cell_lines), len(combined))
-        return combined
-
-    logger.info("Rebuilding combined parquet from per-sample upstream runs")
-    manifest = load_sample_manifest(SAMPLE_MANIFEST, REPLICATE_MANIFEST)
-    per_sample: dict[str, pd.DataFrame] = {}
-    for _, row in manifest.iterrows():
-        sample = row["sample"]
-        if sample not in cell_lines:
-            continue
-        predict = ROOT / row["predict_file"]
-        rnaseq_files = [ROOT / f for f in row["rnaseq_count_files"]]
-        t0 = time.perf_counter()
-        final_df, _ = run_sample(
-            predict, rnaseq_files, GTF, sample=sample, config=cfg, reference=reference,
-            genome_fasta=GENOME,
-            isoquant_table=_manifest_single_path(row, "isoquant_table"),
-        )
-        filtered_out = ROOT / row["filtered_file"]
-        filtered_out.parent.mkdir(parents=True, exist_ok=True)
-        final_df.to_csv(filtered_out, index=False)
-        per_sample[sample] = final_df
-        logger.info(
-            "%s: %d filtered rows (%.1fs)", sample, len(final_df),
-            time.perf_counter() - t0,
-        )
-
-    combined = combine_filtered_samples(per_sample)
-    COMBINED_PARQUET.parent.mkdir(parents=True, exist_ok=True)
-    combined.to_parquet(COMBINED_PARQUET, index=False)
-    logger.info("Wrote combined parquet: %s (%d rows)", COMBINED_PARQUET, len(combined))
-    _write_unique_tis(combined)
-    return combined
 
 
 def load_isoform_picks(source: Path | str | list[dict]) -> pd.DataFrame:
@@ -262,7 +137,7 @@ def load_isoform_picks(source: Path | str | list[dict]) -> pd.DataFrame:
 def restrict_to_isoforms(
     df: pd.DataFrame, isos: pd.DataFrame,
 ) -> tuple[pd.DataFrame, list[str]]:
-    """Restrict the combined catalog to specific TIS picks.
+    """Restrict the start list to specific TIS picks.
 
     ``isos`` is a normalized picks frame from :func:`load_isoform_picks`.
 
@@ -298,7 +173,7 @@ def restrict_to_isoforms(
     )
     if n_picked_matched < n_isos_requested:
         logger.warning(
-            "%d of %d requested isoforms did not match the combined catalog",
+            "%d of %d requested isoforms are not in the start list",
             n_isos_requested - n_picked_matched, n_isos_requested,
         )
 
@@ -597,9 +472,9 @@ class RunSpec:
     """Declarative specification for a single pipeline run."""
 
     gene_names: list[str] | None          # None = all genes
-    restricted_df: pd.DataFrame | None     # pre-filtered combined (isoform picks), else None
+    # Rows built outside the start list (run_external_starts.py); bypasses load_starts.
+    restricted_df: pd.DataFrame | None
     cell_lines: list[str]
-    single_sample: bool
     min_cell_lines: int
     skip: set[str]
     run_name: str
@@ -610,15 +485,10 @@ class RunSpec:
     protein_fasta: Path = PROTEIN
     out_dir: Path | None = None            # default OUT / run_name
     spot_check_limit: int | None = 5
-    rebuild_combined: bool = False
-    # Source-transcript resolution (cascade + collapse to one mRNA per TIS).
-    skip_source_resolution: bool = False
-    divergence_threshold: float | None = 0.5
-    window_upstream: int = 100
-    window_downstream: int = 100
-    # Non-production opt-in: drop TIS no long-read sample scored (collapse with
-    # keep_unevaluated=False). For long-read-only timing tests.
-    drop_unsupported_tis: bool = False
+    # The ribotish release the start list is read from (io/starts.py).
+    starts_dir: Path = STARTS_DIR
+    # Specific starts to run (load_isoform_picks); with them, gene_names is derived.
+    isoform_picks: pd.DataFrame | None = None
     # Frozen tag-registry version to fire (data/reference/tags/<version>/). The
     # tag columns are additive — a run without the registry built still produces
     # every existing column, it just carries no tags.
@@ -641,14 +511,6 @@ class _EmptyGenes(Exception):
     """Internal signal: no genes assembled (run() maps to exit code 1)."""
 
 
-class _BadCellLine(Exception):
-    """Internal signal: single-sample with != 1 cell line (run() maps to exit code 2)."""
-
-
-class _MissingVerdicts(Exception):
-    """Internal signal: long-read filtering asked for but unavailable (exit code 3)."""
-
-
 def prepare(spec: RunSpec) -> PreparedRun:
     """Stages 1–5: load references, samples, gene selection, assembly, fasta."""
     logger.info("Stage 1: loading shared references")
@@ -656,86 +518,28 @@ def prepare(spec: RunSpec) -> PreparedRun:
         gtf_path=spec.gtf, genome_fasta=spec.genome, protein_fasta=spec.protein_fasta
     )
 
+    gene_names = spec.gene_names
     if spec.restricted_df is not None:
-        # Isoform picks already restricted the combined catalog up front.
         final = spec.restricted_df
-    elif spec.single_sample:
-        if len(spec.cell_lines) != 1:
-            logger.error(
-                "--single-sample requires exactly one cell line; got %s", spec.cell_lines
-            )
-            raise _BadCellLine
-        logger.info("Stage 2: single-sample mode (%s)", spec.cell_lines[0])
-        final = load_single_sample(spec.cell_lines[0], ref)
-        if spec.gene_names is not None:
-            final = final[final["Symbol"].isin(spec.gene_names)].copy()
+        population = {"starts": {"source": "restricted_df (rows built outside the start list)"}}
     else:
-        logger.info("Stage 2: multi-sample mode (%s)", ",".join(spec.cell_lines))
-        final = load_combined(
-            spec.cell_lines, ref,
-            build_config(
-                source_resolution=not spec.skip_source_resolution,
-                divergence_threshold=spec.divergence_threshold,
-                window_upstream=spec.window_upstream,
-                window_downstream=spec.window_downstream,
-            ),
-            force_rebuild=spec.rebuild_combined,
-        )
-        if spec.gene_names is not None:
-            final = final[final["Symbol"].isin(spec.gene_names)].copy()
+        logger.info("Stage 2: start list (%s; %s)", spec.starts_dir, ",".join(spec.cell_lines))
+        loaded = load_starts(spec.starts_dir, lines=spec.cell_lines)
+        final = loaded.frame
+        population = {"starts": loaded.provenance}
+        if spec.isoform_picks is not None:
+            final, gene_names = restrict_to_isoforms(final, spec.isoform_picks)
+        elif gene_names is not None:
+            final = final[final["Symbol"].isin(gene_names)].copy()
 
-    n_genes_label = f"{len(spec.gene_names)} genes" if spec.gene_names else "ALL genes"
+    n_genes_label = f"{len(gene_names)} genes" if gene_names else "ALL genes"
     logger.info("Stage 3: gene selection → %s (run_name=%s)", n_genes_label, spec.run_name)
-
-    # Collapse to one mRNA per resolved TIS before assembly. No-op when the
-    # source-resolution verdict columns are absent (cascade skipped/never ran);
-    # otherwise keeps Annotated rows + each resolved site's source transcript,
-    # so only resolved TIS — one mRNA each — advance to annotation.
-    #
-    # This step DEFINES the population everything downstream is computed over, so
-    # it is measured and stamped into population.json rather than left implicit.
-    pairs = resolution_columns(final)
-    if spec.drop_unsupported_tis and not pairs:
-        logger.error(
-            "--drop-unsupported-tis needs the source-resolution verdict columns, and "
-            "the catalog has none — the long-read filtering it selects cannot happen. "
-            "Rebuild the combined catalog with --rebuild-combined (or drop the flag). "
-            "Refusing to continue, because the run would record a population it does "
-            "not actually have."
-        )
-        raise _MissingVerdicts
-    rows_before = len(final)
-    evaluated = {
-        resolved_col.removesuffix("_resolved"): int(final[resolved_col].notna().sum())
-        for resolved_col, _ in pairs
-        if resolved_col != "resolved"
-    }
-    # What the flag costs RELATIVE to the production default — the number
-    # anything calibrated on this catalog needs to say how far its population
-    # sits from the full one. "Rows collapse removed" does not answer that,
-    # because collapse also drops non-source candidate rows either way.
-    rows_kept_default = (
-        len(collapse_to_source(final, keep_unevaluated=True))
-        if spec.drop_unsupported_tis and pairs
-        else None
-    )
-    final = collapse_to_source(final, keep_unevaluated=not spec.drop_unsupported_tis)
-    population = {
-        "drop_unsupported_tis": spec.drop_unsupported_tis,
-        "collapse_applied": bool(pairs),
-        "rows_before_collapse": rows_before,
-        "rows_after_collapse": len(final),
-        "rows_dropped": rows_before - len(final),
-        "samples_evaluated_by_long_read": evaluated,
-    }
-    if rows_kept_default is not None:
-        population["rows_if_unevaluated_kept"] = rows_kept_default
-        population["rows_dropped_by_flag"] = rows_kept_default - len(final)
+    population["rows"] = len(final)
 
     logger.info("Stage 4: assembling gene + TIS domain objects")
     genes = assemble_genes(
         final,
-        gene_names=spec.gene_names,
+        gene_names=gene_names,
         genome_fasta=spec.genome,
         exon_skeletons=ref.exon_skeletons,
     )
@@ -857,26 +661,10 @@ def _write_population_sidecar(
     """Record which TIS population this run was computed over, beside its parquet.
 
     Scores, percentiles and any reference panel calibrated on a catalog are only
-    meaningful against the population it covers, and that population is decided
-    by flags and by whichever combined catalog happened to be on disk — none of
-    which the parquet itself reveals. Written so the two always travel together.
+    meaningful against the population it covers: which ribotish release, which
+    lines, and what the connector dropped. The parquet itself reveals none of it,
+    so the two travel together.
     """
-    combined: dict[str, object] = {"rebuilt_this_run": bool(spec.rebuild_combined)}
-    if spec.single_sample:
-        combined["source"] = "single-sample mode (no combined catalog)"
-    else:
-        combined["path"] = str(COMBINED_PARQUET)
-        if COMBINED_PARQUET.exists():
-            stat = COMBINED_PARQUET.stat()
-            combined["size_bytes"] = stat.st_size
-            combined["modified_utc"] = datetime.fromtimestamp(
-                stat.st_mtime, tz=timezone.utc
-            ).isoformat(timespec="seconds")
-    selects = (
-        "long-read-supported TIS only (TIS no long-read sample scored are dropped)"
-        if population.get("drop_unsupported_tis")
-        else "all TIS (rows no long-read sample scored pass through)"
-    )
     scoring = getattr(cfg, "scoring", None) or ScoringConfig()
     path = out_dir / POPULATION_SIDECAR
     path.write_text(
@@ -886,14 +674,6 @@ def _write_population_sidecar(
                 "written_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "cell_lines": list(spec.cell_lines or []),
                 "min_cell_lines": getattr(scoring, "min_cell_lines", None),
-                "source_resolution": {
-                    "skipped": bool(spec.skip_source_resolution),
-                    "divergence_threshold": spec.divergence_threshold,
-                    "window_upstream": spec.window_upstream,
-                    "window_downstream": spec.window_downstream,
-                },
-                "combined_catalog": combined,
-                "selects": selects,
                 **population,
             },
             indent=2,
@@ -902,8 +682,7 @@ def _write_population_sidecar(
         + "\n",
         encoding="utf-8",
     )
-    dropped = population.get("rows_dropped")
-    print(f"wrote {path} (population this run covers; {dropped} rows dropped at collapse)")
+    print(f"wrote {path} (population this run covers: {population.get('rows')} rows)")
     return path
 
 
@@ -944,10 +723,6 @@ def run(spec: RunSpec) -> int:
         prepared = prepare(spec)
     except _EmptyGenes:
         return 1
-    except _BadCellLine:
-        return 2
-    except _MissingVerdicts:
-        return 3
 
     if spec.emit_fasta:
         logger.info(

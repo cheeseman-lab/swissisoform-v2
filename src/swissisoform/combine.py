@@ -1,15 +1,14 @@
-"""Combine per-sample filtered TIS tables into one deduplicated table.
+"""Pivot per-line start tables into one deduplicated wide table.
 
 A TIS is uniquely identified by ``(Symbol, Tid, GenomePos, StartCodon)`` —
 same transcript + same genomic position + same start codon is the same
-ORF regardless of which cell line called it.  This module collapses the
-per-sample long-form output of :func:`swissisoform.pipeline.run_sample`
-into a wide, deduplicated table where:
+ORF regardless of which cell line called it. :func:`combine_filtered_samples`
+turns per-line rows (``io/starts.py`` splits ribotish's long start list by line)
+into a wide table where:
 
 - **Shared fields** (Symbol, Gid, Tid, GenomePos, StartCodon, TisType,
   RecatTISType, AASeq, AALen, Start) appear once.
-- **Per-sample metrics** (TISCounts, NormTISCounts, TISPvalue,
-  RiboPvalue, FisherQvalue, Imputed) become wide columns named
+- **Per-sample metrics** (the caller's list) become wide columns named
   ``{sample}_{metric}``.
 - **Inclusion flags** ``present_{sample}`` (bool) plus a ``samples`` list
   column record which samples called each TIS.
@@ -49,37 +48,16 @@ SHARED_FIELDS: tuple[str, ...] = (
     "Start",
 )
 
-# Per-sample metrics pivoted into {sample}_{metric} wide columns.  The
-# source-resolution verdict (resolved / window_status / source_transcript /
-# source_evidence / tie_initiation_efficiency) is per cell line — it depends on
-# that sample's RNA-seq — so it pivots wide alongside the count metrics, present
-# only for samples the stage ran on (HeLa today).
-PER_SAMPLE_METRICS: tuple[str, ...] = (
-    "TISCounts",
-    "NormTISCounts",
-    "TISPvalue",
-    "RiboPvalue",
-    "FisherQvalue",
-    "Imputed",
-    "GeneRNASeqCounts",
-    "TotalRNASeqCounts",
-    "resolved",
-    "window_status",
-    "source_transcript",
-    "source_evidence",
-    "tie_initiation_efficiency",
-)
-
-
 def combine_filtered_samples(
     per_sample: Mapping[str, pd.DataFrame],
+    metrics: tuple[str, ...],
 ) -> pd.DataFrame:
     """Dedupe TIS across samples, carrying per-sample metrics as wide columns.
 
     Args:
-        per_sample: Mapping from sample name (cell line) to that sample's
-            filtered DataFrame (output of :func:`run_sample`).  Each frame
-            must carry the ``DEDUP_KEY`` and ``SHARED_FIELDS`` columns.
+        per_sample: Mapping from sample name (cell line) to that sample's rows.
+            Each frame must carry the ``DEDUP_KEY`` and ``SHARED_FIELDS`` columns.
+        metrics: Per-sample columns to pivot wide (those present are carried).
 
     Returns:
         One row per unique ``(Symbol, Tid, GenomePos, StartCodon)``.
@@ -129,7 +107,7 @@ def combine_filtered_samples(
     # StartCodon), which explodes to trillions of cells on the full catalog. Take
     # one row per (key, sample) and unstack instead: same wide layout, NaN for
     # absent samples, no cartesian blow-up.
-    metric_cols = [m for m in PER_SAMPLE_METRICS if m in long.columns]
+    metric_cols = [m for m in metrics if m in long.columns]
     one_per = long.drop_duplicates(subset=list(DEDUP_KEY) + ["_sample"], keep="first")
     wide = one_per.set_index(list(DEDUP_KEY) + ["_sample"])[metric_cols].unstack("_sample")
     # Flatten MultiIndex columns: ("TISCounts", "HeLa") → "HeLa_TISCounts"
@@ -179,8 +157,7 @@ def genome_pos_components(genome_pos: str) -> tuple[str, int, str]:
 def init_site_from_genome_pos(genome_pos: str, start_codon: str) -> str:
     """Canonical init-site key ``chrom:gstart:strand:codon`` for one ORF span.
 
-    The single source of truth for the init-site grouping key used across the
-    combine / source-transcript layers (``benchmark``, ``window_purity``, etc.).
+    The single source of truth for the init-site grouping key.
     """
     chrom, gstart, strand = genome_pos_components(genome_pos)
     return f"{chrom}:{gstart}:{strand}:{start_codon}"
@@ -194,97 +171,6 @@ def _init_site_from_genome_pos(genome_pos: pd.Series, start_codon: pd.Series) ->
     return pd.Series(keys, index=genome_pos.index)
 
 
-def dedupe_unique_proteins(combined: pd.DataFrame) -> pd.DataFrame:
-    """Collapse the combined per-TIS table to one row per unique protein.
-
-    The combined table carries one row per ``(transcript × start)``; many of
-    those translate to an identical protein — one genomic start shared by
-    several transcripts with the same downstream ORF, or paralogous genes
-    (histone / protocadherin clusters) encoding the same sequence. Structure
-    folding and PLM embedding only need each distinct sequence once, so this
-    collapses on the stop-stripped amino-acid sequence, keyed by
-    :func:`swissisoform.plm.embed.protein_hash` — the same key the structure /
-    PLM on-disk caches use.
-
-    A deterministic representative TIS is kept per protein (most reproducible →
-    most-supported → transcript id); every contributing transcript, start site,
-    and gene is preserved as provenance so the table expands back to isoforms.
-
-    Args:
-        combined: Output of :func:`combine_filtered_samples`.
-
-    Returns:
-        One row per unique protein: ``protein_hash``, the representative TIS's
-        metadata (``gene`` / ``representative_transcript`` / ``init_site`` /
-        ``start_codon`` / ``genome_pos`` / ``orf_type`` / ``is_canonical`` /
-        ``length_aa``), reproducibility (``n_cell_lines`` / ``max_cell_lines``,
-        per-cell ``max_norm_{sample}``), and dedup provenance (``n_source_rows``
-        / ``n_transcripts`` / ``n_init_sites`` / ``n_genes`` / ``all_genes`` /
-        ``all_transcripts`` / ``orf_types_all``), plus the ``sequence``.
-    """
-    if combined.empty:
-        return combined.head(0)
-
-    df = combined.copy()
-    df["protein_hash"] = df["AASeq"].astype(str).map(protein_hash)
-    df["_init_site"] = _init_site_from_genome_pos(df["GenomePos"], df["StartCodon"])
-    df["_is_canonical"] = df["TisType"].astype(str).str.startswith("Annotated")
-    df["_n_samples"] = df["n_samples"] if "n_samples" in df.columns else 0
-
-    # Representative = most reproducible, best-supported TIS for each protein.
-    tis_cols = [c for c in df.columns if c.endswith("_TISCounts")]
-    df["_support"] = df[tis_cols].fillna(0).sum(axis=1) if tis_cols else 0.0
-    df = df.sort_values(
-        ["protein_hash", "_n_samples", "_support", "Tid"],
-        ascending=[True, False, False, True],
-    )
-    rep = df.drop_duplicates("protein_hash", keep="first").set_index("protein_hash")
-    g = df.groupby("protein_hash")
-    stripped = rep["AASeq"].astype(str).str.rstrip("*").str.upper()
-
-    out = pd.DataFrame(
-        {
-            "protein_hash": rep.index,
-            "gene": rep["Symbol"],
-            "representative_transcript": rep["Tid"],
-            "init_site": rep["_init_site"],
-            "start_codon": rep["StartCodon"],
-            "genome_pos": rep["GenomePos"],
-            "orf_type": rep["RecatTISType"],
-            "is_canonical": rep["_is_canonical"],
-            "length_aa": stripped.str.len(),
-            "n_cell_lines": rep["_n_samples"],
-            "max_cell_lines": g["_n_samples"].max(),
-            "n_source_rows": g.size(),
-            "n_transcripts": g["Tid"].nunique(),
-            "n_init_sites": g["_init_site"].nunique(),
-            "n_genes": g["Symbol"].nunique(),
-            "all_genes": g["Symbol"].apply(_join_unique),
-            "all_transcripts": g["Tid"].apply(_join_unique),
-            "orf_types_all": g["RecatTISType"].apply(_join_unique),
-            "sequence": stripped,
-        }
-    ).reset_index(drop=True)
-
-    for col in [c for c in combined.columns if c.endswith("_NormTISCounts")]:
-        sample = col[: -len("_NormTISCounts")]
-        out[f"max_norm_{sample}"] = g[col].max().reindex(out["protein_hash"]).values
-
-    out = out.sort_values(
-        ["is_canonical", "max_cell_lines", "n_source_rows"],
-        ascending=[True, False, False],
-    ).reset_index(drop=True)
-    logger.info(
-        "dedupe_unique_proteins: %d combined TIS rows → %d unique proteins "
-        "(%d canonical, %d alternative)",
-        len(combined),
-        len(out),
-        int(out["is_canonical"].sum()),
-        int((~out["is_canonical"]).sum()),
-    )
-    return out
-
-
 def dedupe_unique_init_sites(combined: pd.DataFrame) -> pd.DataFrame:
     """Collapse the combined per-TIS table to one row per genomic initiation site.
 
@@ -293,7 +179,7 @@ def dedupe_unique_init_sites(combined: pd.DataFrame) -> pd.DataFrame:
     not the protein.  One site can yield several proteins (distal-splice variants
     sharing an N-terminus), which a DNA model sees as a single genomic window;
     conversely paralogous loci encoding the same protein are distinct windows, so
-    they stay separate here (they collapse in :func:`dedupe_unique_proteins`).
+    they stay separate here.
 
     Emits the maximally informative per-site record for downstream embedding: the
     genomic anchor, per-condition usage labels (``max_norm_{sample}`` peak RPM +
@@ -303,7 +189,7 @@ def dedupe_unique_init_sites(combined: pd.DataFrame) -> pd.DataFrame:
     repo's concern.
 
     A deterministic representative TIS is kept per site (most reproducible →
-    most-supported → transcript id), mirroring :func:`dedupe_unique_proteins`.
+    most-supported → transcript id).
 
     Args:
         combined: Output of :func:`combine_filtered_samples`.

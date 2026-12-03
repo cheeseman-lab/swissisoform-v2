@@ -1,9 +1,8 @@
 """Spliced mRNA reconstruction and ±W start-codon window extraction.
 
-Phase 1 of the source-transcript resolution workstream (data-independent).
 Reconstructs a transcript's full spliced mRNA (5'UTR + CDS + 3'UTR) from its
 exon skeleton + a genome, and extracts the sequence window around a TIS start
-codon used by the window-purity test (:mod:`swissisoform.sourceresolve.purity`).
+codon. Used by ``io/external_tis.py`` to place externally supplied starts.
 
 Coordinate conventions match the rest of the package: all genomic positions
 are 0-based half-open plus-strand reference coordinates. ``genome`` is any

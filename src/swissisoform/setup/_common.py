@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import subprocess
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -40,7 +41,15 @@ def rel_to_root(path: Path) -> str:
 
 def sha256_file(path: Path) -> str:
     """SHA-256 of a file's contents, read in chunks."""
-    h = hashlib.sha256()
+    return _file_digest(path, hashlib.sha256())
+
+
+def md5_file(path: Path) -> str:
+    """MD5 of a file's contents, for checking files against an upstream MD5 manifest."""
+    return _file_digest(path, hashlib.md5(usedforsecurity=False))
+
+
+def _file_digest(path: Path, h: Any) -> str:
     with open(path, "rb") as fh:
         for chunk in iter(lambda: fh.read(_CHUNK), b""):
             h.update(chunk)

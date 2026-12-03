@@ -93,7 +93,6 @@ CAMPAIGN="${SWISSISO_CAMPAIGN:-full_catalog_$(date -u +%Y%m%d)}"
 export SWISSISO_CAMPAIGN="$CAMPAIGN"
 OUT="data/output/$CAMPAIGN"
 FASTA="$OUT/proteins.fa"
-COMBINED=data/output/filtered/all_samples_combined.parquet
 CHUNK_SIZE=1500          # proteins per GPU chunk
 SHARD_SIZE=100           # genes per annotate shard
 GPU_CONCURRENCY=3        # nvidia-A6000-20 per-user GPU cap
@@ -106,20 +105,14 @@ _stamp() { echo "[$(date -u +%FT%TZ)] $*"; }
 _stamp "campaign: $CAMPAIGN  (outputs under $OUT and ${OUT}_shard_<k>)"
 
 # ── Phase A ──────────────────────────────────────────────────────────────────
-# --drop-unsupported-tis defines the campaign's population: long-read-supported
-# TIS only. Only HeLa has IsoQuant, so every TIS called solely in K562/U2OS/RPE1
-# is dropped — about half the catalog. Deliberate: long-read data for the other
-# lines is expected, and as it lands this narrowing shrinks on its own, with no
-# change here. Stamped into the run's population.json (rows_dropped_by_flag) so
-# anything calibrated on this substrate can cite the gap it had. run.py
-# refuses to start if the combined catalog lacks the verdict columns the flag
-# needs (rebuild it with --rebuild-combined), rather than silently keeping
-# everything.
+# The population is ribotish's start list (references.STARTS_DIR): its filters,
+# long-read check and transcript choice already applied. population.json records
+# which release it was.
 _stamp "PHASE A: emit full-catalog FASTA"
-python scripts/run.py --all --run-name "$CAMPAIGN" --drop-unsupported-tis --emit-fasta --fasta-out "$FASTA"
+python scripts/run.py --all --run-name "$CAMPAIGN" --emit-fasta --fasta-out "$FASTA"
 
 _stamp "PHASE A: split into chunks + shards"
-python "$HERE/split.py" --campaign "$CAMPAIGN" --proteins "$FASTA" --combined "$COMBINED" \
+python "$HERE/split.py" --campaign "$CAMPAIGN" --proteins "$FASTA" \
     --outdir "$OUT" --chunk-size "$CHUNK_SIZE" --shard-size "$SHARD_SIZE"
 
 # split.py is the single source of truth for the counts AND the embed split, so

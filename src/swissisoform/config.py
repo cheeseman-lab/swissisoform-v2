@@ -12,69 +12,16 @@ from pathlib import Path
 # `config` is the leaf every other module can already import — `metrics`,
 # `references` and `site.evidence` all build `expr_{sample}_*` column names
 # from it, and adding a cell line used to be a six-site edit.
-CELL_LINES: tuple[str, ...] = ("HeLa", "K562", "U2OS", "RPE1_Async", "RPE1_Que", "RPE1_Sen")
-
-
-@dataclass
-class FilterConfig:
-    """Configuration for TIS site filtering (Module 0).
-
-    Attributes:
-        transcript_support_levels: Ensembl TSL values to keep.
-        min_normalized_counts: Minimum CPM threshold across cell lines.
-        tis_enrichment_max_p: Maximum p-value for TIS enrichment test.
-        frame_test_max_p: Maximum p-value for reading frame test.
-        combined_test_max_q: Maximum q-value for combined Fisher test.
-        tis_distance_buffer: Minimum distance (nt) between TIS sites to merge.
-        exempt_annotated: If True, Annotated TIS from reference transcripts
-            skip count/significance drops (they are reference material, not
-            hypotheses).  Must still pass the reference-transcript filter.
-    """
-
-    transcript_support_levels: list[str] = field(default_factory=lambda: ["1", "2", "3"])
-    min_normalized_counts: float = 0.1
-    tis_enrichment_max_p: float = 0.01
-    frame_test_max_p: float = 0.01
-    combined_test_max_q: float = 0.05
-    tis_distance_buffer: int = 30
-    exempt_annotated: bool = True
-
-
-@dataclass
-class SourceResolutionConfig:
-    """Configuration for per-sample source-transcript resolution.
-
-    Filtering-cascade stage (``pipeline.run_sample``) that pins each TIS to one
-    source mRNA using the sample's own long-read (IsoQuant) RNA-seq. A single
-    cascade: long-read presence filter → window-purity → abundance-based
-    labeling. Off unless ``PipelineConfig.source_resolution`` is set; skipped
-    for samples without an IsoQuant input (HeLa only today).
-
-    The purity window is defined by two independent bounds — ``window_upstream``
-    nt 5' of the start-codon A and ``window_downstream`` nt 3' of it — so the
-    local-context test can be made asymmetric. Both default to 100.
-
-    Attributes:
-        window_upstream: nt 5' of the start codon in the purity window.
-        window_downstream: nt 3' of the start codon in the purity window.
-        isoquant_min_count: IsoQuant presence threshold (long-read counts) for
-            the long-read filter step.
-        divergence_dominance_frac: For divergent (ambiguous-window) sites, the
-            top survivor must hold at least this fraction of the total long-read
-            abundance across divergent candidates to be called the source;
-            otherwise the site is ``unresolved``. Defaults to 0.5 (≥50%).
-            ``None`` disables the check (most-abundant-wins).
-        drop_unresolved: Reserved — superseded by the assembly-boundary collapse
-            (``sourceresolve.collapse_to_source``), which is what actually
-            subsets to resolved TIS for the next stage. Kept ``False``; the
-            per-sample filtered table stays tag-only (full rows) for audit.
-    """
-
-    window_upstream: int = 100
-    window_downstream: int = 100
-    isoquant_min_count: float = 3.0
-    divergence_dominance_frac: float | None = 0.5
-    drop_unresolved: bool = False
+CELL_LINES: tuple[str, ...] = (
+    "HeLa",
+    "K562",
+    "U2OS",
+    "RPE1_Async",
+    "RPE1_Que",
+    "RPE1_Sen",
+    "iPSC",
+    "CM",
+)
 
 
 @dataclass
@@ -337,13 +284,12 @@ class PipelineConfig:
     """Top-level configuration for the SwissIsoform v2 pipeline.
 
     Attributes:
-        cell_lines: Cell line names matching Ribo-TISH input directories.
+        cell_lines: Cell lines of the start list (``io/starts.py``).
         data_dir: Base directory for reference data files.
         genome_fasta: Path to genome FASTA file.
         gtf_path: Path to gene annotation GTF file.
         protein_fasta: Path to canonical protein FASTA file.
         output_dir: Directory for pipeline outputs.
-        filtering: Filtering configuration.
         conservation: Conservation analysis configuration.
         structure: Structure prediction configuration.
         scoring: Evidence scoring configuration.
@@ -356,8 +302,6 @@ class PipelineConfig:
     gtf_path: Path | None = None
     protein_fasta: Path | None = None
     output_dir: Path = Path("results")
-    filtering: FilterConfig = field(default_factory=FilterConfig)
-    source_resolution: SourceResolutionConfig | None = None
     conservation: ConservationConfig | None = None
     structure: StructureConfig | None = None
     scoring: ScoringConfig | None = None

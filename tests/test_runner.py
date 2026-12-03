@@ -1,7 +1,7 @@
 """Tests for swissisoform.runner public API (prepare / annotate / run).
 
-Exercises the three-function pipeline orchestration layer on the 5-gene
-HeLa diagnostic preset.  All three tests share one PreparedRun via a
+Exercises the three-function pipeline orchestration layer on 5 genes from the
+start list.  All three tests share one PreparedRun via a
 module-scoped fixture to pay the ~1-minute ref-load + assembly cost once.
 
 Heavy/network-dependent modules are skipped via the ``skip`` set so the
@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from swissisoform.config import CELL_LINES
 from swissisoform.runner import PreparedRun, RunSpec, annotate, prepare, run
 
 # ---------------------------------------------------------------------------
@@ -50,14 +51,13 @@ FAST_SKIP: set[str] = {
 
 @pytest.fixture(scope="module")
 def fast_spec(tmp_path_factory) -> RunSpec:
-    """RunSpec for the 5-gene HeLa preset with only biophysics+motifs active."""
+    """RunSpec for 5 genes of the start list, biophysics+motifs only."""
     out_dir = tmp_path_factory.mktemp("runner_out")
     fasta_out = out_dir / "proteins.fa"
     return RunSpec(
         gene_names=TEST_GENES,
         restricted_df=None,
-        cell_lines=["HeLa"],
-        single_sample=True,
+        cell_lines=list(CELL_LINES),
         min_cell_lines=1,
         skip=FAST_SKIP,
         run_name="test_runner",
@@ -69,7 +69,7 @@ def fast_spec(tmp_path_factory) -> RunSpec:
 
 @pytest.fixture(scope="module")
 def prepared(fast_spec: RunSpec) -> PreparedRun:
-    """PreparedRun from the 5-gene HeLa preset (shared across tests)."""
+    """PreparedRun for the 5 genes (shared across tests)."""
     return prepare(fast_spec)
 
 
@@ -139,8 +139,7 @@ def test_run_emit_fasta_early_exit(tmp_path: Path) -> None:
     spec = RunSpec(
         gene_names=TEST_GENES,
         restricted_df=None,
-        cell_lines=["HeLa"],
-        single_sample=True,
+        cell_lines=list(CELL_LINES),
         min_cell_lines=1,
         skip=FAST_SKIP,
         run_name="test_emit_fasta",

@@ -1,7 +1,7 @@
 """Thin CLI for the differential-ORF BED12 export.
 
 Logic lives in ``swissisoform.export.bed``. For every alternative TIS in the
-cross-cell-line combined catalog, emit a BED12 record covering the
+start list (``io/starts.py``), emit a BED12 record covering the
 isoform-unique region (strand-aware, intron-aware).
 
 Usage:
@@ -13,19 +13,15 @@ import argparse
 import logging
 from pathlib import Path
 
-import pandas as pd
-
 from swissisoform.assembly import assemble_genes
 from swissisoform.export.bed import gene_bed_rows
+from swissisoform.io.starts import load_starts
 from swissisoform.pipeline import UpstreamReference
+from swissisoform.references import GENOME, GTF, PROTEIN, STARTS_DIR
 
 logger = logging.getLogger("alt_bed")
 
 ROOT = Path(__file__).resolve().parent.parent
-COMBINED_PARQUET = ROOT / "data" / "output" / "filtered" / "all_samples_combined.parquet"
-GTF = ROOT / "data" / "reference" / "gencode.v49.primary_assembly.annotation.gtf"
-GENOME = ROOT / "data" / "reference" / "Gencode_v49_GRCh38.primary_assembly.genome.fa"
-PROTEIN = ROOT / "data" / "reference" / "gencode.v49.pc_translations.fa"
 
 
 def main() -> int:
@@ -35,8 +31,8 @@ def main() -> int:
     ap.add_argument("--out", default=str(ROOT / "data" / "output" / "alt_orf_regions.bed"))
     args = ap.parse_args()
 
-    logger.info("Loading combined catalog: %s", COMBINED_PARQUET)
-    df = pd.read_parquet(COMBINED_PARQUET)
+    logger.info("Loading the start list: %s", STARTS_DIR)
+    df = load_starts(STARTS_DIR).frame
     if args.genes:
         before = len(df)
         df = df[df["Symbol"].isin(args.genes)]

@@ -33,7 +33,6 @@ from export_feature_catalog import ROOT  # noqa: E402
 HERE = Path(__file__).resolve().parent
 CORESET_CSV = HERE / "coreset_50.csv"
 PROVENANCE_JSON = HERE / "coreset_provenance.json"
-COMBINED = ROOT / "data" / "output" / "filtered" / "all_samples_combined.parquet"
 OUT_TOML = ROOT / "presets" / "cheeseman50.toml"
 
 ORF_LABEL = {
@@ -81,7 +80,7 @@ def resolve(coreset: pd.DataFrame, combined: pd.DataFrame) -> pd.DataFrame:
     missing = merged[merged["GenomePos"].isna()]
     if len(missing):
         raise SystemExit(
-            f"{len(missing)} picks did not resolve to a combined-catalog row:\n"
+            f"{len(missing)} picks did not resolve to a start-list row:\n"
             + missing[["gene_name", "tis_id"]].to_string(index=False)
         )
     if len(merged) != len(coreset):
@@ -168,9 +167,12 @@ def main() -> None:
     args = ap.parse_args()
 
     coreset = pd.read_csv(CORESET_CSV)
-    combined = pd.read_parquet(
-        COMBINED, columns=["Symbol", "Tid", "GenomePos", "StartCodon", "RecatTISType"]
-    )
+    from swissisoform.io.starts import load_starts
+    from swissisoform.references import STARTS_DIR
+
+    combined = load_starts(STARTS_DIR).frame[
+        ["Symbol", "Tid", "GenomePos", "StartCodon", "RecatTISType"]
+    ]
     picks = resolve(coreset, combined)
 
     # Every pick must be an alternative TIS; an Annotated row here would mean the

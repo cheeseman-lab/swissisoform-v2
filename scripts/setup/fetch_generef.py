@@ -7,7 +7,7 @@ lookup, and writes ``data/reference/generef/generef.json``.
 Usage:
     python scripts/setup/fetch_generef.py --genes CBX1 CDC34 TP53
     python scripts/setup/fetch_generef.py --gene-list genes.txt --merge
-    python scripts/setup/fetch_generef.py --combined        # every gene in the catalog (slow)
+    python scripts/setup/fetch_generef.py --all             # every gene in the start list (slow)
 """
 
 from __future__ import annotations

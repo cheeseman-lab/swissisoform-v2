@@ -38,6 +38,7 @@ from flask import (
 )
 from markupsafe import Markup, escape
 from swissisoform.clinical.significance import is_pathogenic
+from swissisoform.config import CELL_LINES
 from swissisoform.site.evidence import (
     CRITERIA_METRIC_LABELS,
     format_metric,
@@ -98,7 +99,7 @@ from swissisoform_site.scanview import (
 )
 
 # Cell line samples used by the transcript figure's bottom panel.
-_CELL_LINE_SAMPLES = ("HeLa", "K562", "U2OS", "RPE1_Async", "RPE1_Que", "RPE1_Sen")
+_CELL_LINE_SAMPLES = CELL_LINES
 
 #: Upload ceiling. The real somatic VCFs are ~13 MB gzipped; 100 MB accepts
 #: exome/somatic files while rejecting germline WGS, which has no business being

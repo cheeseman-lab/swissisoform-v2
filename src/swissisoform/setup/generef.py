@@ -124,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--genes", nargs="+", help="Gene symbols")
     g.add_argument("--gene-list", type=Path, help="File with one symbol per line")
-    g.add_argument("--combined", action="store_true", help="All genes in the combined catalog")
+    g.add_argument("--all", action="store_true", help="Every gene in the start list")
     p.add_argument("--merge", action="store_true", help="Merge into the existing generef.json")
     args = p.parse_args(argv)
 
@@ -136,10 +136,10 @@ def main(argv: list[str] | None = None) -> int:
             if ln.strip() and not ln.startswith("#")
         ]
     else:
-        import pandas as pd
+        from swissisoform.io.starts import load_starts
+        from swissisoform.references import STARTS_DIR
 
-        combined = ROOT / "data" / "output" / "filtered" / "all_samples_combined.parquet"
-        genes = sorted(pd.read_parquet(combined, columns=["Symbol"])["Symbol"].dropna().unique())
+        genes = sorted(load_starts(STARTS_DIR).frame["Symbol"].dropna().unique())
 
     data: dict[str, dict] = {}
     if args.merge and OUT.exists():

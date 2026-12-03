@@ -23,7 +23,7 @@ from swissisoform.variantquery.load import load_index_from_paired
 REPO = Path(__file__).resolve().parents[1]
 RUN_DIR = REPO / "data" / "output" / "cheeseman_test"
 PAIRED = RUN_DIR / "all_paired.parquet"
-GENOME = REPO / "data" / "reference" / "Gencode_v49_GRCh38.primary_assembly.genome.fa"
+GENOME = REPO / "data" / "reference" / "Gencode_v50_GRCh38.primary_assembly.genome.fa"
 
 pytestmark = pytest.mark.skipif(
     not PAIRED.is_file(), reason="needs the cheeseman_test run (outside the repo)"

@@ -5,13 +5,13 @@ editing screen, a merged BED of several datasets. They carry a position, a codon
 a type and a transcript, but none of the columns the pipeline is built on: the ORF
 span (``GenomePos``), the mRNA offset (``Start``) or the protein (``AASeq``).
 This module derives those from the GENCODE skeleton + genome, producing rows in the
-same per-sample schema ``run_sample`` emits, so ``runner.run`` takes them through
+same per-row schema as ribotish's start list, so ``runner.run`` takes them through
 ``restricted_df`` unchanged.
 
 The rows have no read evidence. ``TISCounts`` / ``TISPvalue`` / ``RiboPvalue`` /
 ``FisherQvalue`` are NaN, so the expression criteria are not evaluable (None), never
 failed. Each transcript's canonical is imputed from its GENCODE CDS, as
-``run_sample`` does for transcripts Ribo-TISH did not call.
+ribotish does for transcripts Ribo-TISH did not call.
 
 Coordinates: inputs are 1-based inclusive codon ranges (``codon_start <= codon_end``
 on the plus strand, whatever the transcript strand), as BED-derived MAF tables write
@@ -234,7 +234,7 @@ def build_tis_rows(
         sample: Value of the ``Sample`` column.
 
     Returns:
-        ``(rows, notes)``: ``rows`` in ``run_sample``'s schema, ``Imputed`` marking
+        ``(rows, notes)``: ``rows`` in the start list's per-row schema, ``Imputed`` marking
         the canonical rows; ``notes`` one dict per site with how it was placed or why
         it was skipped.
     """

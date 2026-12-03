@@ -194,5 +194,5 @@ def test_d1_slice_follows_the_record_panel() -> None:
 def test_d1_slice_unchanged_for_catalog_panel() -> None:
     raw = {f"expr_{s}_p_value": (1e-6 if s == "HeLa" else None) for s in ber.CELL_LINES}
     sl = ber.slice_criterion({"tis_id": "x", "_raw": raw}, "D1_multi_cell_line")
-    assert sl["headline"] == "detected in 1/6 cell lines"
+    assert sl["headline"] == f"detected in 1/{len(ber.CELL_LINES)} cell lines"
     assert list(sl["evidence"]) == ber.CRITERIA["D1_multi_cell_line"]["evidence_cols"]

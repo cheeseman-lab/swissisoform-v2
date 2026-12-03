@@ -12,8 +12,6 @@
 # Phase C of the full genome-wide run: one array task per gene shard. Runs the
 # FULL annotation (all modules on; GPU modules read the warm caches from Phase B)
 # over the shard's ~100 genes, writing data/output/${CAMPAIGN}_shard_<k>/.
-# HeLa long-read source resolution is already baked into the cached combined
-# catalog, so it carries through untouched (no --skip-source-resolution).
 #
 # Campaign-scoped: SWISSISO_CAMPAIGN must be set (00_prepare.sbatch passes it
 # down; a manual resubmit needs --export=ALL,SWISSISO_CAMPAIGN=<campaign>). Every
@@ -70,7 +68,6 @@ echo "[$(date -u +%FT%TZ)] annotate shard ${K}: $(wc -l < "$SHARD") genes"
 python scripts/run.py \
     --gene-list "$SHARD" \
     --run-name "$RUN_NAME" \
-    --drop-unsupported-tis \
     --fasta-out "data/output/${CAMPAIGN}/shard_fastas/shard_${K}.fa"
 # Stamp the shard's gene membership next to its results. merge.py checks this
 # against shards/shard_${K}.txt and refuses to merge a shard whose gene list has
