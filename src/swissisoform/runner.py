@@ -340,18 +340,28 @@ def _gene_locus(gene) -> tuple[str, int, int] | None:
     return chrom, min(a for a, _ in intervals), max(b for _, b in intervals)
 
 
+def fetch_gene_clinical(
+    clinical_mod: ClinicalModule,
+    gene_name: str,
+    transcript_id: str,
+    gene_locus: tuple[str, int, int] | None,
+) -> None:
+    """Fill *clinical_mod*'s cache with one gene's validated variants."""
+    try:
+        variants = clinical_mod.fetch_variants(
+            gene_name, transcript_id=transcript_id, gene_locus=gene_locus
+        )
+        clinical_mod._variant_cache[gene_name] = variants
+    except Exception as e:  # pragma: no cover
+        logger.warning("Clinical fetch failed for %s: %s", gene_name, e)
+
+
 def fetch_clinical(clinical_mod: ClinicalModule, genes: list) -> None:
     """Fill *clinical_mod*'s per-gene cache with each gene's validated variants."""
     for gene in genes:
-        try:
-            variants = clinical_mod.fetch_variants(
-                gene.gene_name,
-                transcript_id=gene.canonical_transcript_id,
-                gene_locus=_gene_locus(gene),
-            )
-            clinical_mod._variant_cache[gene.gene_name] = variants
-        except Exception as e:  # pragma: no cover
-            logger.warning("Clinical fetch failed for %s: %s", gene.gene_name, e)
+        fetch_gene_clinical(
+            clinical_mod, gene.gene_name, gene.canonical_transcript_id, _gene_locus(gene)
+        )
 
 
 def variant_validator(ref) -> ConsequenceValidator:
