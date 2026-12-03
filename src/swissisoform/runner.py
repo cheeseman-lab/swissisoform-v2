@@ -62,6 +62,7 @@ from swissisoform.modules.tags import TagModule
 from swissisoform.modules.tags import schema_overrides as tag_schema_overrides
 from swissisoform.modules.variant_intersection import VariantIntersectionModule
 from swissisoform.modules.varianteffect import VariantEffectModule
+from swissisoform.paths import REFERENCE
 from swissisoform.pipeline import AnnotationPipeline, UpstreamReference
 from swissisoform.plm.module import PLMVEPModule
 from swissisoform.plm.sae_module import PIPELINE_KWARGS as SAE_PIPELINE_KWARGS
@@ -71,7 +72,6 @@ from swissisoform.references import (
     GTF,
     OUT,
     PROTEIN,
-    ROOT,
     STARTS_DIR,
     build_config,
 )
@@ -84,7 +84,7 @@ from swissisoform.tags.registry import load as load_tag_registry
 
 logger = logging.getLogger("run")
 
-GENEREF_JSON = ROOT / "data" / "reference" / "generef" / "generef.json"
+GENEREF_JSON = REFERENCE / "generef" / "generef.json"
 
 
 # ── Data loading ─────────────────────────────────────────────────────────

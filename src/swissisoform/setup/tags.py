@@ -53,6 +53,7 @@ import pyarrow.parquet as pq
 
 from swissisoform import distributions as dist_mod
 from swissisoform.io.parquet import schema_paths
+from swissisoform.paths import REFERENCE
 from swissisoform.setup._common import ROOT, rel_to_root, resolve_parquet, sha256_file
 from swissisoform.tags import candidates as cand_mod
 from swissisoform.tags import derived as derived_mod
@@ -562,7 +563,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     p.add_argument("--force", action="store_true", help="Overwrite an existing version")
     args = p.parse_args(list(argv) if argv is not None else None)
 
-    out_dir = args.out or (ROOT / "data" / "reference" / "tags" / args.version)
+    out_dir = args.out or (REFERENCE / "tags" / args.version)
     if (out_dir / REGISTRY_FILE).exists() and not args.force:
         raise SystemExit(
             f"{out_dir} already holds a built version. The registry is frozen on "

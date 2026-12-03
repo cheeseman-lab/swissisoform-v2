@@ -32,9 +32,9 @@ import numpy as np
 import pandas as pd
 
 from swissisoform.contract import SEPARATE_ORF_TYPES as _SEPARATE_ORF_TYPES
+from swissisoform.paths import REFERENCE
 
-ROOT = Path(__file__).resolve().parents[2]
-REF_DIR = ROOT / "data" / "reference" / "distributions"
+REF_DIR = REFERENCE / "distributions"
 # The one current distributions version. Every reader and builder takes its
 # default from here (the sweep, the registry builder, build_distributions), so a
 # default run cannot cut one table against v2 and the registry against v3.
