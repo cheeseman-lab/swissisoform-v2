@@ -21,6 +21,11 @@ process PROTEIN_MODULE {
     swissiso module run ${step} --catalog ${catalog} --unit ${chunk} \\
         --out ${step}_chunk_${chunk}.parquet
     """
+
+    stub:
+    """
+    mkdir ${step}_chunk_${chunk}.parquet
+    """
 }
 
 // A shard module over one gene shard, once `ready` (its GPU cache) has emitted.
@@ -38,5 +43,10 @@ process SHARD_MODULE {
     """
     swissiso module run ${step} --catalog ${catalog} --unit ${shard} \\
         --out ${step}_shard_${shard}.parquet
+    """
+
+    stub:
+    """
+    mkdir ${step}_shard_${shard}.parquet
     """
 }

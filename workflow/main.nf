@@ -22,6 +22,7 @@
  *   nextflow run workflow/main.nf -profile slurm --campaign <name> --select 'preset cheeseman_test'
  *   ... -resume                     reuse finished tasks of this campaign
  *   ... -resume --rerun fold        rerun the listed modules (and what follows them)
+ *   ... -stub-run -profile local    run the wiring alone: every process writes empty outputs
  */
 
 nextflow.enable.dsl = 2
@@ -99,6 +100,15 @@ process CATALOG {
         --protein-chunk-size ${params.protein_chunk} \\
         --peptide-chunk-size ${params.peptide_chunk}
     """
+
+    stub:
+    """
+    mkdir -p catalog/protein_chunks catalog/peptide_chunks catalog/shards
+    for i in 0 1 2; do printf '>h%s\\nMKT\\n' \$i > catalog/protein_chunks/chunk_\$i.fa; done
+    cat catalog/protein_chunks/*.fa > catalog/proteins.fa
+    for i in 0 1; do echo PEPTIDEK > catalog/peptide_chunks/chunk_\$i.txt; echo GENE\$i > catalog/shards/shard_\$i.txt; done
+    echo '{"n_protein_chunks": 3, "n_shards": 2, "n_peptides": 2, "n_peptide_chunks": 2}' > catalog/catalog.json
+    """
 }
 
 
@@ -116,6 +126,11 @@ process ESMC {
     """
     ${gpuEnv('embed', 'esm.models.esmc')}
     python -m swissisoform.plm.cli ${chunk} --model-size 6b
+    """
+
+    stub:
+    """
+    true
     """
 }
 
@@ -135,6 +150,11 @@ process SAE {
     ${gpuEnv('sae', 'esm.models.esmc')}
     python -m swissisoform.plm.sae ${chunk} --model-size 6b --device cuda
     """
+
+    stub:
+    """
+    true
+    """
 }
 
 
@@ -152,6 +172,11 @@ process FOLD {
     """
     ${gpuEnv('fold', 'esm.models.esmfold2')}
     python -m swissisoform.structure.cli ${chunk} --backend esmfold2
+    """
+
+    stub:
+    """
+    true
     """
 }
 
@@ -171,6 +196,11 @@ process SSE {
     """
     swissiso sse --catalog ${catalog} --proteins ${chunk} --out sse_${chunk.baseName}
     """
+
+    stub:
+    """
+    mkdir sse_${chunk.baseName}
+    """
 }
 
 
@@ -188,6 +218,11 @@ process MASSSPEC_SEARCH {
     """
     swissiso pepquery search --peptides ${catalog}/peptide_chunks/chunk_${chunk}.txt \\
         --dataset ${dataset} --cpu ${task.cpus} --out search_${chunk}_${dataset}
+    """
+
+    stub:
+    """
+    mkdir search_${chunk}_${dataset}
     """
 }
 
@@ -208,6 +243,11 @@ process PEPQUERY_COLLECT {
     mkdir -p searches
     swissiso pepquery collect --searches searches ${dirs} --catalog ${catalog} --out pepquery
     """
+
+    stub:
+    """
+    mkdir pepquery
+    """
 }
 
 
@@ -226,6 +266,11 @@ process PROT_ANNOT {
     """
     swissiso prot-annot --catalog ${catalog} --chunk ${chunk} \\
         --layers steps/* sse/* --pepquery ${validated} --out prot_annot_${chunk}.parquet
+    """
+
+    stub:
+    """
+    touch prot_annot_${chunk}.parquet
     """
 }
 
@@ -247,6 +292,11 @@ process COMPARE {
         --layers shard_results/* sse/* --prot-annot prot_annot/* \\
         --pepquery ${validated} --out ${params.campaign}_shard_${shard}
     """
+
+    stub:
+    """
+    mkdir ${params.campaign}_shard_${shard}
+    """
 }
 
 
@@ -264,6 +314,11 @@ process LAYERS {
     script:
     """
     swissiso layers consolidate --roots units/* --out layers
+    """
+
+    stub:
+    """
+    mkdir layers
     """
 }
 
@@ -286,6 +341,11 @@ process COLLECT {
     """
     python ${params.repo}/workflow/collect.py --campaign ${params.campaign} \\
         --output-root . --dest merged --prot-annot prot_annot/*
+    """
+
+    stub:
+    """
+    mkdir merged && touch merged/all_paired.parquet merged/prot_annot.parquet
     """
 }
 
