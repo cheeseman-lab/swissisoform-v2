@@ -56,6 +56,7 @@ from swissisoform.runner import (
     RunSpec,
     load_isoform_picks,
 )
+from swissisoform.workflow.catalog import DEFAULT_PEPTIDE_CHUNK_SIZE
 
 logging.basicConfig(
     level=logging.INFO,
@@ -141,7 +142,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="Genes per shard in the catalog (default: %(default)s)")
     p.add_argument("--protein-chunk-size", type=int, default=1500,
                    help="Proteins per protein chunk in the catalog (default: %(default)s)")
-    p.add_argument("--peptide-chunk-size", type=int, default=250,
+    p.add_argument("--peptide-chunk-size", type=int, default=DEFAULT_PEPTIDE_CHUNK_SIZE,
                    help="Peptides per PepQuery chunk in the catalog (default: %(default)s)")
     p.add_argument(
         "--fasta-out", type=Path, default=ROOT / "data" / "cache" / "proteins.fa",
