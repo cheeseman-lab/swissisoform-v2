@@ -45,7 +45,9 @@ STARTS_PARQUET = "starts.parquet"
 
 DEFAULT_SHARD_SIZE = 100
 DEFAULT_PROTEIN_CHUNK_SIZE = 1500
-DEFAULT_PEPTIDE_CHUNK_SIZE = 250
+# Best of 25/50/100/250 in the 2026-12-03 benchmark: fastest wall time, identical PSMs,
+# no extra CPU. Keep in step with params.peptide_chunk in workflow/main.nf.
+DEFAULT_PEPTIDE_CHUNK_SIZE = 25
 
 
 def _chunks(items: list, size: int) -> list[list]:
