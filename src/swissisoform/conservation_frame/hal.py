@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -75,6 +76,38 @@ def extract_tree(
     return tree or None
 
 
+def _hal2maf_cmd(
+    hal_path: Path,
+    chrom: str,
+    start: int,
+    length: int,
+    ref_genome: str,
+    hal2maf_binary: str,
+    target_genomes: list[str] | None,
+) -> list[str]:
+    """The ``hal2maf`` argv for one interval."""
+    # hal2maf v2.2 in the cactus v2.9.9 container takes space-separated
+    # options only (``--refGenome X``, not ``--refGenome=X``); pass args
+    # as separate list items.
+    cmd = [
+        hal2maf_binary,
+        str(hal_path),
+        "/dev/stdout",
+        "--refGenome",
+        ref_genome,
+        "--refSequence",
+        chrom,
+        "--start",
+        str(start),
+        "--length",
+        str(length),
+        "--onlyOrthologs",
+    ]
+    if target_genomes:
+        cmd += ["--targetGenomes", ",".join(target_genomes)]
+    return cmd
+
+
 def extract_maf(
     hal_path: str | Path,
     chrom: str,
@@ -123,25 +156,7 @@ def extract_maf(
         logger.warning("hal2maf binary not on PATH (%s)", hal2maf_binary)
         return None
 
-    # hal2maf v2.2 in the cactus v2.9.9 container takes space-separated
-    # options only (``--refGenome X``, not ``--refGenome=X``); pass args
-    # as separate list items.
-    cmd = [
-        hal2maf_binary,
-        str(hal_path),
-        "/dev/stdout",
-        "--refGenome",
-        ref_genome,
-        "--refSequence",
-        chrom,
-        "--start",
-        str(start),
-        "--length",
-        str(length),
-        "--onlyOrthologs",
-    ]
-    if target_genomes:
-        cmd += ["--targetGenomes", ",".join(target_genomes)]
+    cmd = _hal2maf_cmd(hal_path, chrom, start, length, ref_genome, hal2maf_binary, target_genomes)
     try:
         completed = subprocess.run(  # noqa: S603 — inputs are constrained above
             cmd,
@@ -164,3 +179,109 @@ def extract_maf(
         )
         return None
     return completed.stdout
+
+
+def batch_wrapper(hal2maf_binary: str) -> Path | None:
+    """The ``hal2maf-batch`` script beside *hal2maf_binary*, or ``None``."""
+    sibling = Path(hal2maf_binary).with_name("hal2maf-batch")
+    if sibling.parent == Path(".") or not sibling.is_file():
+        return None
+    return sibling
+
+
+def extract_maf_batch(
+    hal_path: str | Path,
+    intervals: list[tuple[str, int, int]],
+    *,
+    ref_genome: str = "Homo_sapiens",
+    hal2maf_binary: str = "hal2maf",
+    timeout: float = 600.0,
+    target_genomes: list[str] | None = None,
+) -> list[str | None]:
+    """Run ``extract_maf`` for each ``(chrom, start, length)`` in one container.
+
+    Every interval gets the argv :func:`extract_maf` would give it, run by the
+    ``hal2maf-batch`` wrapper inside a single ``singularity exec``, so the
+    container starts once per batch instead of once per interval. When the
+    batch wrapper is absent or fails to start, each interval goes through
+    :func:`extract_maf`. *timeout* applies per interval.
+    """
+
+    def per_call() -> list[str | None]:
+        return [
+            extract_maf(
+                hal_path,
+                chrom,
+                start,
+                length,
+                ref_genome=ref_genome,
+                hal2maf_binary=hal2maf_binary,
+                timeout=timeout,
+                target_genomes=target_genomes,
+            )
+            for chrom, start, length in intervals
+        ]
+
+    wrapper = batch_wrapper(hal2maf_binary)
+    hal_path = Path(hal_path)
+    if (
+        wrapper is None
+        or len(intervals) < 2
+        or any(length <= 0 for _, _, length in intervals)
+        or not hal_path.exists()
+        or not hal2maf_available(hal2maf_binary)
+    ):
+        return per_call()
+
+    lines = [
+        "\t".join(
+            _hal2maf_cmd(
+                hal_path, chrom, start, length, ref_genome, hal2maf_binary, target_genomes
+            )[1:]
+        )
+        for chrom, start, length in intervals
+    ]
+    if any(("\n" in line) for line in lines):
+        return per_call()
+    with tempfile.TemporaryDirectory(prefix="hal2maf_batch_") as tmp:
+        try:
+            completed = subprocess.run(  # noqa: S603 — inputs are constrained above
+                [str(wrapper), tmp],
+                input="\n".join(lines) + "\n",
+                capture_output=True,
+                text=True,
+                timeout=timeout * len(intervals),
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            logger.warning("hal2maf batch of %d timed out: %s", len(intervals), exc)
+            return [None] * len(intervals)
+        except OSError as exc:
+            logger.warning("hal2maf batch failed to start (%s); running per interval", exc)
+            return per_call()
+        if completed.returncode != 0:
+            logger.warning(
+                "hal2maf batch exit=%d stderr=%s; running per interval",
+                completed.returncode,
+                completed.stderr.strip()[:200],
+            )
+            return per_call()
+        out: list[str | None] = []
+        for i, (chrom, start, length) in enumerate(intervals):
+            rc_file = Path(tmp) / f"{i}.rc"
+            rc = int(rc_file.read_text().strip()) if rc_file.exists() else -1
+            if rc != 0:
+                err = Path(tmp) / f"{i}.err"
+                logger.warning(
+                    "hal2maf exit=%d for %s:%d+%d stderr=%s",
+                    rc,
+                    chrom,
+                    start,
+                    length,
+                    err.read_text().strip()[:200] if err.exists() else "",
+                )
+                out.append(None)
+                continue
+            with open(Path(tmp) / f"{i}.maf") as fh:
+                out.append(fh.read())
+        return out
