@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -273,6 +274,41 @@ def run_step(step: str, catalog: Catalog, unit: int, out: Path) -> int:
 # ── Compare ──────────────────────────────────────────────────────────────
 
 
+def run_prot_annot_step(
+    catalog: Catalog, chunk: int, layer_dirs: list[Path], pepquery: Path | None, out: Path
+) -> int:
+    """``prot_annot`` for one protein chunk, from its module, SSE, mass-spec and GPU layers."""
+    import pandas as pd
+
+    from swissisoform.layers import LayerStore
+    from swissisoform.layers.prot_annot import build_prot_annot
+    from swissisoform.layers.sources import gpu_sources
+
+    proteins = read_fasta(catalog.root / "protein_chunks" / f"chunk_{chunk}.fa")
+    roots = [*layer_dirs, *([pepquery] if pepquery else [])]
+    store = LayerStore(catalog.root / "layers", extra_roots=roots, **gpu_sources())
+    orfs = catalog.orfs() if (catalog.root / "orfs.parquet").exists() else None
+    inputs_path = catalog.root / "inputs.parquet"
+    inputs = pd.read_parquet(inputs_path) if inputs_path.exists() else None  # FASTA catalog
+    table = build_prot_annot(store, proteins, orfs, inputs)
+    from swissisoform.io.atomic import atomic_write
+
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    atomic_write(Path(out), lambda tmp: table.to_parquet(tmp, index=False))
+    return len(table)
+
+
+class _ProtAnnotProtein:
+    """A protein module read from ``prot_annot`` (its dict, as its layers gave it)."""
+
+    def __init__(self, name: str, table: Any) -> None:
+        self.MODULE_NAME = name
+        self._table = table
+
+    def annotate(self, protein: str) -> dict[str, Any]:
+        return self._table.module(self.MODULE_NAME, protein_hash(protein))
+
+
 class _LayerProtein:
     """A protein module read back from its layers (``layers.protein.ADAPTERS``)."""
 
@@ -307,16 +343,52 @@ def _massspec_peptides(genes: list, pepquery: Path | None) -> dict:
     return _regroup_by_gene(validated, peptide_to_genes)
 
 
+def _massspec_digest(pepquery: Path | None) -> Callable[[str], list[dict]]:
+    """Each protein's tryptic digest from the ``massspec/peptides`` layer at *pepquery*.
+
+    Without a PepQuery stage (massspec searched nothing) the digest is computed inline.
+    """
+    from swissisoform.evidence.d3_mass_spec.massspec import tryptic_digest
+
+    if pepquery is None:
+        return tryptic_digest
+    from swissisoform.layers import LayerStore
+    from swissisoform.layers.massspec import read_digest
+
+    store = LayerStore(pepquery)
+
+    def digest(protein: str) -> list[dict]:
+        got = read_digest(store, protein_hash(protein))
+        if got is None:
+            raise ValueError(f"no massspec/peptides digest for {protein_hash(protein)}")
+        return got
+
+    return digest
+
+
+def _prot_annot_digest(table: Any) -> Callable[[str], list[dict]]:
+    """Each protein's tryptic digest from ``prot_annot``."""
+
+    def digest(protein: str) -> list[dict]:
+        got = table.digest(protein_hash(protein))
+        if got is None:
+            raise ValueError(f"no mass-spec digest in prot_annot for {protein_hash(protein)}")
+        return got
+
+    return digest
+
+
 def compare_shard(
     catalog: Catalog,
     shard: int,
     layer_dirs: list[Path],
     out_dir: Path,
     pepquery_json: Path | None = None,
+    prot_annot: list[Path] | None = None,
 ) -> Path:
     """Build the shard's modules from every step's layers, then compare, score, tag, write."""
     from swissisoform.compare.layered import LayerCompare, clinical_from_layers
-    from swissisoform.evidence.d3_mass_spec import MassSpecModule
+    from swissisoform.compare.massspec import MassSpecCompare
     from swissisoform.layers import LayerStore
     from swissisoform.layers.sources import gpu_sources
     from swissisoform.modules.generef import GeneRefModule
@@ -331,6 +403,11 @@ def compare_shard(
     ctx = {}
     if not {"clinical", "variant_intersection"} <= skip:
         ctx["validator"] = variant_validator(ref)
+    table = None
+    if prot_annot:
+        from swissisoform.layers.prot_annot import ProtAnnot
+
+        table = ProtAnnot(prot_annot)
 
     protein_mods: list[Any] = []
     for name in ALL_PROTEIN_MODULES:
@@ -340,8 +417,13 @@ def compare_shard(
             protein_mods.append(clinical_from_layers(store, cfg, genes, ctx["validator"]))
         elif name == "massspec":
             protein_mods.append(
-                MassSpecModule(cfg, validated_peptides=_massspec_peptides(genes, pepquery_json))
+                MassSpecCompare(
+                    validated_peptides=_massspec_peptides(genes, pepquery_json),
+                    digest=_prot_annot_digest(table) if table else _massspec_digest(pepquery_json),
+                )
             )
+        elif table is not None:
+            protein_mods.append(_ProtAnnotProtein(name, table))
         else:
             protein_mods.append(_LayerProtein(name, store))
     site_mods = [LayerCompare(n, store, cfg, ctx) for n in ALL_SITE_MODULES if n not in skip]
@@ -359,7 +441,7 @@ def compare_shard(
 
 
 def _write_shard_meta(catalog: Catalog, shard: int, out_dir: Path) -> None:
-    """``shard_meta.json``: which gene list this shard ran, checked by ``merge.py``."""
+    """``shard_meta.json``: which gene list this shard ran, checked by ``collect.py``."""
     import hashlib
     from datetime import datetime, timezone
 

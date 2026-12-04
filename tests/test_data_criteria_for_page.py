@@ -311,11 +311,11 @@ def test_c1_table_never_calls_a_lost_region_the_isoform() -> None:
     from swissisoform_site.data import criterion_evidence_for
 
     iso = _Iso({
-        "isoform_conservation_frame_primate_canonical_mean_pident": 0.80,
+        "isoform_conservation_frame_primate_shared_mean_pident": 0.80,
         "isoform_conservation_frame_primate_mean_pident": 0.95,
     }, orf_type="truncated", diff_space="canonical")
     sec = criterion_evidence_for(iso)["C1_primate_conservation"]["sections"][0]
-    assert sec["cmp_headers"][1:3] == ["Canonical ORF", "Lost region"]
+    assert sec["cmp_headers"][1:3] == ["Shared region", "Lost region"]
     assert "lost region" in sec["subtitle"]
 
 

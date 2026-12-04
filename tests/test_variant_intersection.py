@@ -190,26 +190,15 @@ class TestMissingInputs:
         assert out["summary"]["status"] == "ok"
 
 
-class TestClinicalHitsShareAugmented:
-    def test_clinical_hits_now_carry_augmentation(self):
-        """Per-TIS contract: clinical['hits'] points at the augmented list.
-
-        The comparator's positional subset reads in_isoform_unique +
-        isoform_protein_pos from there, so it doesn't need to know about
-        variant_intersection's own annotation.
-        """
-        mod = VariantIntersectionModule()
+class TestClinicalHitsUntouched:
+    def test_clinical_hits_stay_as_fetched(self):
+        """The tags and frame fields go on variant_intersection's copies only."""
         hit = _hit(910)
-        site = _site(
-            orf_exons=[(900, 930)],
-            canonical_orf_exons=[],
-            hits=[hit],
-        )
-        out = mod.annotate_site(site)
-        augmented = site.isoform_annotations["clinical"]["hits"][0]
-        assert augmented["in_isoform_unique"] is True
-        # And the variant_intersection annotation references the same data.
+        before = dict(hit)
+        site = _site(orf_exons=[(900, 930)], canonical_orf_exons=[], hits=[hit])
+        out = VariantIntersectionModule().annotate_site(site)
         assert out["hits"][0]["in_isoform_unique"] is True
+        assert site.isoform_annotations["clinical"]["hits"] == [before]
 
 
 class TestRegionDensityRatios:
@@ -299,10 +288,10 @@ class TestSourceSeparation:
             orf_exons=[(900, 930), (1000, 1030)],
             canonical_orf_exons=[(1000, 1030)],
             hits=[
-                _hit(910, source="clinvar"),   # unique, disease
-                _hit(915, source="cosmic"),    # unique, disease
-                _hit(920, source="gnomAD"),    # unique, tolerance
-                _hit(1010, source="gnomAD"),   # shared, tolerance
+                _hit(910, source="clinvar"),  # unique, disease
+                _hit(915, source="cosmic"),  # unique, disease
+                _hit(920, source="gnomAD"),  # unique, tolerance
+                _hit(1010, source="gnomAD"),  # shared, tolerance
                 _hit(1015, source="clinvar"),  # shared, disease
             ],
         )

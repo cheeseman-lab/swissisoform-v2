@@ -38,7 +38,6 @@ from swissisoform.config import (
 )
 from swissisoform.conservation_frame.module import ConservationFrameModule
 from swissisoform.evidence.d3_mass_spec import (
-    MassSpecModule,
     collect_unique_peptides,
     precompute_pepquery,
 )
@@ -288,6 +287,7 @@ def run_precompute(
             deeploc_input[f"canonical_{gene.gene_name}"] = gene.canonical_protein
             for site in gene.tis_sites:
                 deeploc_input[site.tis_id] = site.isoform_protein
+                deeploc_input[f"canonical_{site.tis_id}"] = site.canonical_protein
         preds["deeploc"] = precompute_protein_tool("localization", deeploc_input)
     else:
         preds["deeploc"] = {}
@@ -375,7 +375,9 @@ def build_pipeline(cfg, preds, ref, genes, skip: set[str]) -> AnnotationPipeline
     if "motifs" not in skip:
         protein_mods.append(MotifsModule(cfg))
     if "massspec" not in skip:
-        protein_mods.append(MassSpecModule(cfg, validated_peptides=preds["pepquery"]))
+        from swissisoform.compare.massspec import MassSpecCompare
+
+        protein_mods.append(MassSpecCompare(validated_peptides=preds["pepquery"]))
     if "clinical" not in skip:
         clinical_mod = ClinicalModule(cfg, validator=validator)
         fetch_clinical(clinical_mod, genes)

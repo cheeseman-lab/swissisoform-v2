@@ -231,6 +231,21 @@ class TestPairedDataframeGenomicIntervals:
         for c in self.EXPECTED_COLS:
             assert c in df.columns, f"missing column: {c}"
 
+    def test_isoform_clinical_hits_not_written(self) -> None:
+        """Clinical's hits are the gene's list; the ORF's view is variant_intersection's."""
+        gene = _gene_with_orf_exons(
+            orf_type=ORFType.EXTENDED,
+            orf_exons=[(100, 200)],
+            canonical_orf_exons=[(150, 200)],
+        )
+        site = gene.tis_sites[0]
+        site.isoform_annotations["clinical"] = {"hits": [{"variant_id": "v"}], "summary": {}}
+        site.canonical_annotations["clinical"] = {"hits": [{"variant_id": "v"}], "summary": {}}
+        df = paired_tis_dataframe([gene])
+        assert "isoform_clinical_hits" not in df.columns
+        assert "isoform_clinical_summary" in df.columns
+        assert "canonical_clinical_hits" in df.columns
+
     def test_extension_unique_is_isoform_minus_canonical(self) -> None:
         r"""Extension: unique = isoform_orf \ canonical_orf (the added 5' region)."""
         gene = _gene_with_orf_exons(

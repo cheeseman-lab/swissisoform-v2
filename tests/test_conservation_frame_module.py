@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from swissisoform.config import ConservationConfig, PipelineConfig
-from swissisoform.models import ORFType, TranslationInitiationSite
 from swissisoform.conservation_frame.module import (
     ConservationFrameModule,
     _revcomp_maf,
 )
+from swissisoform.models import ORFType, TranslationInitiationSite
 
 
 def _tis(strand: str = "+") -> TranslationInitiationSite:
@@ -148,27 +148,58 @@ class TestDeepestIntact:
         site.orf_exons = [(1000, 1030)]
         return mod, site
 
-    def test_canonical_orf_baseline_populated(self, monkeypatch, tmp_path):
-        """Flag H: the canonical ORF is scored into {clade}_canonical_* twins."""
-        mod, site = self._mod_and_site(monkeypatch, tmp_path)
-        site.canonical_orf_exons = [(1050, 1080)]  # disjoint → unique = orf_exons
-        out = mod.annotate_site(site)
-        # Both the unique-region metric and its canonical twin are present.
-        assert out["primate_frac_intact"] is not None
-        assert out["primate_canonical_frac_intact"] is not None
-        assert out["mammalian_canonical_frac_intact"] is not None
-        assert out["summary"]["canonical_status"] == "ok"
+    def _scored(self, mod, monkeypatch) -> list:
+        """Record the intervals each ``_score_region`` call scores."""
+        calls, score = [], mod._score_region
 
-    def test_canonical_twins_none_without_canonical_exons(self, monkeypatch, tmp_path):
-        """No canonical skeleton → canonical twins are None, but unique still scores."""
+        def spy(chrom, intervals, strand, log_key=None):
+            calls.append(intervals)
+            return score(chrom, intervals, strand, log_key=log_key)
+
+        monkeypatch.setattr(mod, "_score_region", spy)
+        return calls
+
+    def test_extension_baseline_is_the_shared_region(self, monkeypatch, tmp_path):
+        """Extension: the unique region against the canonical ORF it extends."""
         mod, site = self._mod_and_site(monkeypatch, tmp_path)
-        # Truncation-style: unique = canonical \ isoform needs canonical exons, so
-        # use an extension with a non-empty unique region but no canonical exons.
+        calls = self._scored(mod, monkeypatch)
+        site.orf_exons, site.canonical_orf_exons = [(1000, 1060)], [(1030, 1060)]
+        out = mod.annotate_site(site)
+        assert calls == [[(1000, 1030)], [(1030, 1060)]]
+        assert out["primate_frac_intact"] is not None
+        assert out["primate_shared_frac_intact"] is not None
+        assert out["mammalian_shared_frac_intact"] is not None
+        assert out["summary"]["shared_status"] == "ok"
+        assert out["summary"]["shared_region_nt"] == 30
+
+    def test_truncation_baseline_is_the_whole_truncated_orf(self, monkeypatch, tmp_path):
+        """Truncation: the lost region against the truncated ORF, all of it shared."""
+        mod, site = self._mod_and_site(monkeypatch, tmp_path)
+        calls = self._scored(mod, monkeypatch)
+        site.orf_type = ORFType.TRUNCATED
+        site.orf_exons, site.canonical_orf_exons = [(1030, 1060)], [(1000, 1060)]
+        out = mod.annotate_site(site)
+        assert calls == [[(1000, 1030)], [(1030, 1060)]]
+        assert out["summary"]["unique_space"] == "canonical"
+        assert out["summary"]["shared_status"] == "ok"
+
+    def test_separate_orf_has_no_baseline(self, monkeypatch, tmp_path):
+        mod, site = self._mod_and_site(monkeypatch, tmp_path)
+        site.orf_type = ORFType.UORF
+        site.canonical_orf_exons = [(1050, 1080)]
+        out = mod.annotate_site(site)
+        assert out["primate_frac_intact"] is not None
+        assert out["primate_shared_frac_intact"] is None
+        assert out["summary"]["shared_status"] == "no_shared_region"
+
+    def test_shared_twins_none_without_canonical_exons(self, monkeypatch, tmp_path):
+        """No canonical skeleton → shared twins are None, but unique still scores."""
+        mod, site = self._mod_and_site(monkeypatch, tmp_path)
         site.canonical_orf_exons = []
         out = mod.annotate_site(site)
         assert out["primate_frac_intact"] is not None
-        assert out["primate_canonical_frac_intact"] is None
-        assert out["summary"]["canonical_status"] == "no_skeleton"
+        assert out["primate_shared_frac_intact"] is None
+        assert out["summary"]["shared_status"] == "no_skeleton"
 
     def test_no_tree_leaves_deepest_none(self, monkeypatch, tmp_path):
         fake_hal = tmp_path / "fake.hal"
@@ -232,17 +263,17 @@ def test_frame_from_layers_matches_the_module(monkeypatch, tmp_path):
     }
 
     def fake_fetch(chrom, intervals, strand):
-        # The canonical region of site 2 has no alignment.
-        missing = ([(5050, 5080)], [(6000, 6030)])
+        # The shared region of site 2 and the unique region of site 5 have no alignment.
+        missing = ([(5030, 5060)], [(6000, 6030)])
         return (None, {}) if intervals in missing else (ref, aligned)
 
     monkeypatch.setattr(mod, "_fetch_alignment", fake_fetch)
     sites = []
     for i, (orf, canon) in enumerate(
         [
-            ([(1000, 1030)], [(1050, 1080)]),  # ok, canonical ok
+            ([(1000, 1060)], [(1030, 1060)]),  # ok, shared ok
             ([(2000, 2030)], []),  # ok, no canonical skeleton
-            ([(5000, 5030)], [(5050, 5080)]),  # ok, canonical no_alignment
+            ([(5000, 5060)], [(5030, 5060)]),  # ok, shared no_alignment
             ([], [(3050, 3080)]),  # no_skeleton
             ([(4000, 4030)], [(4000, 4030)]),  # no_unique_region
             ([(6000, 6030)], [(6050, 6080)]),  # no_alignment

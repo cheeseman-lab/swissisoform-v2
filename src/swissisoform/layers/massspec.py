@@ -1,10 +1,11 @@
-"""PepQuery's confident peptide-spectrum matches as a layer, one key per peptide.
+"""Mass spec as layers: PepQuery's confident PSMs per peptide, and each protein's digest.
 
 ``PEPQUERY_COLLECT`` aggregates every search's ``psm_rank.txt`` across datasets
-(``parse_psm_rank_files``) into hyperscore, p-value and PSM count per peptide;
-this layer holds exactly those, in place of ``validated.json``. Compare reads
-them back as the ``{peptide: metrics}`` dict ``MassSpecModule`` takes, and
-keeps the isoform-unique logic (which peptides are diagnostic of which ORF).
+(``parse_psm_rank_files``) into hyperscore, p-value and PSM count per peptide
+(``psms``, ``psms_by_dataset``), and writes each catalog protein's tryptic digest
+with that evidence (``peptides``). Compare (``compare.massspec``) reads the digest
+and the PSMs and keeps the ORF logic: which peptides are diagnostic of which ORF,
+unique against its canonical, and validated for its gene.
 """
 
 from __future__ import annotations
@@ -60,12 +61,15 @@ def write_peptides(
     by_dataset: dict[tuple[str, str], dict[str, Any]],
     store: LayerStore,
     part: str,
+    searched: set[str] | None = None,
 ) -> None:
     """``peptides``: each protein's tryptic peptides (the module's digest) with their PSMs.
 
     Feature rows per ``protein_hash``: ``start``/``end`` the peptide's residues,
     ``name`` the peptide, ``score`` its best hyperscore over datasets (None when
-    no confident PSM), ``attrs`` the PSM count, best p-value and the datasets.
+    no confident PSM), ``attrs`` the PSM count, best p-value, the datasets, and
+    whether the peptide was searched at all (*searched*; None when unknown), so
+    0 PSMs reads as "searched, no match" only where it was.
     """
     from swissisoform.evidence.d3_mass_spec.massspec import tryptic_digest
 
@@ -95,19 +99,36 @@ def write_peptides(
                         "n_psms": ev["n_psms"] if ev else 0,
                         "pvalue": ev["pvalue"] if ev else None,
                         "datasets": sorted(ev["datasets"]) if ev else [],
+                        "searched": None if searched is None else d["peptide"] in searched,
                     },
                 }
             )
         status.append((h, "peptides", OK))
     cols = ["key", "start", "end", "type", "name", "score", "attrs"]
     store.write_rows(MODULE, "peptides", part, pd.DataFrame(rows, columns=cols, dtype=object))
-    store.write_status(MODULE, part, status)
+    # Its own status part: psms writes ``part``, and one would overwrite the other.
+    store.write_status(MODULE, f"{part}_peptides", status)
+
+
+def read_digest(store: LayerStore, protein_hash: str) -> list[dict[str, Any]] | None:
+    """The protein's tryptic digest from ``peptides``, as ``tryptic_digest`` returns it.
+
+    None when the protein has no ``peptides`` rows (not collected).
+    """
+    if store.status(MODULE, "peptides", protein_hash) != OK:
+        return None
+    df = store.rows(MODULE, "peptides", [protein_hash])
+    return [
+        {"peptide": n, "pos": int(a), "end": int(b), "length": int(b) - int(a)}
+        for n, a, b in zip(df["name"], df["start"], df["end"])
+    ]
 
 
 __all__ = [
     "LAYER",
     "METRICS",
     "MODULE",
+    "read_digest",
     "read_validated",
     "write_peptides",
     "write_psms",

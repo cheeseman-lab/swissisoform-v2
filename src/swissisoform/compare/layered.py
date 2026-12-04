@@ -11,10 +11,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+import numpy as np
+
 from swissisoform.clinical.module import ClinicalModule
 from swissisoform.config import PipelineConfig
 from swissisoform.hashing import protein_hash
-from swissisoform.layers import NOT_RUN, LayerStore
+from swissisoform.layers import NOT_RUN, OK, LayerStore
 from swissisoform.layers.frame import FrameLayer
 from swissisoform.layers.initiation import KozakLayer, baseline_start
 from swissisoform.layers.sse import read_sse
@@ -94,13 +96,16 @@ def compare_structure(store: LayerStore, cfg: PipelineConfig, ctx: dict) -> Any:
 
 
 def compare_conservation(store: LayerStore, cfg: PipelineConfig, ctx: dict) -> Any:
-    """``conservation``: TIS, Kozak and unique/shared region means.
+    """``conservation``: TIS, Kozak and unique/shared region means from ``conservation/bases``."""
+    from swissisoform.layers.conservation import LAYER, MODULE
 
-    Still read from the BigWigs: the module's means are pyBigWig ``stats()``,
-    which uses zoom levels and so cannot be rebuilt from the per-base
-    ``conservation/bases`` layer exactly (kept for now, by decision).
-    """
-    return ConservationModule(cfg)
+    def bases(track: str, chrom: str, intervals: list[tuple[int, int]]):
+        if store.status(MODULE, LAYER, chrom) != OK:
+            return None
+        parts = [store.genome_track(MODULE, LAYER, chrom, a, b) for a, b in intervals]
+        return np.concatenate([np.empty(0)] + [td.column(track) for td in parts if td is not None])
+
+    return ConservationModule(cfg, load_bases=bases)
 
 
 def compare_core_identity(store: LayerStore, cfg: PipelineConfig, ctx: dict) -> Any:
@@ -155,8 +160,7 @@ def clinical_from_layers(store: LayerStore, cfg: PipelineConfig, genes: list, va
     """``ClinicalModule`` with its per-gene cache read from the ``variants`` layer.
 
     One list of records per gene, shared by the gene's canonical and its ORFs,
-    as ``run.py``'s fetch leaves it: variant_intersection revalidates those
-    records in place, and compare must see the same sharing.
+    as ``run.py``'s fetch leaves it.
     """
     module = ClinicalModule(cfg, validator=validator)
     module._variant_cache.update(read_variants(store, [g.gene_name for g in genes]))
