@@ -37,6 +37,7 @@ from swissisoform.conservation_frame import (
 )
 from swissisoform.conservation_frame.hal import (
     extract_maf,
+    extract_maf_batch,
     extract_tree,
     hal2maf_available,
 )
@@ -336,22 +337,25 @@ class ConservationFrameModule:
         if len(keys) < 2:
             return
 
-        def fetch(key: tuple[str, int, int]) -> str | None:
-            chrom, start, end = key
-            return extract_maf(
+        key_list = list(keys)
+        # One batch per worker: each runs its intervals inside a single container.
+        n_chunks = min(workers, len(key_list))
+        chunks = [key_list[i::n_chunks] for i in range(n_chunks)]
+
+        def fetch(chunk: list[tuple[str, int, int]]) -> list[str | None]:
+            return extract_maf_batch(
                 self._hal_path,
-                chrom,
-                start,
-                end - start,
+                [(chrom, start, end - start) for chrom, start, end in chunk],
                 ref_genome=self._ref_genome,
                 hal2maf_binary=self._binary,
                 timeout=self._hal_timeout,
                 target_genomes=self._target_genomes,
             )
 
-        with ThreadPoolExecutor(max_workers=min(workers, len(keys))) as pool:
-            for key, text in zip(keys, pool.map(fetch, keys)):
-                self._maf_text[key] = text
+        with ThreadPoolExecutor(max_workers=len(chunks)) as pool:
+            for chunk, texts in zip(chunks, pool.map(fetch, chunks)):
+                for key, text in zip(chunk, texts):
+                    self._maf_text[key] = text
 
     @property
     def hal_path(self) -> str | None:

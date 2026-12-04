@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Batch wrapper: run several hal2maf invocations inside ONE singularity exec.
+#
+# Usage: hal2maf-batch OUTDIR < argv-lines
+#
+# Each stdin line is one hal2maf invocation: its arguments separated by tabs
+# (the same argv the per-call wrapper ``hal2maf`` would receive). For line i
+# the container writes OUTDIR/i.maf (stdout), OUTDIR/i.err (stderr) and
+# OUTDIR/i.rc (exit status). Saves one container start per call after the
+# first; ``conservation_frame.hal.extract_maf_batch`` falls back to the
+# per-call wrapper when this script or the image is absent.
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+SIF="${REPO_ROOT}/data/reference/zoonomia/singularity/cactus.sif"
+
+if [[ ! -f "${SIF}" ]]; then
+    echo "cactus.sif not found at ${SIF}" >&2
+    exit 127
+fi
+
+exec singularity exec --bind /lab:/lab "${SIF}" bash -c '
+out="$1"
+i=0
+while IFS=$'"'"'\t'"'"' read -r -a argv; do
+    rc=0
+    hal2maf "${argv[@]}" > "${out}/${i}.maf" 2> "${out}/${i}.err" || rc=$?
+    echo "${rc}" > "${out}/${i}.rc"
+    i=$((i + 1))
+done
+' _ "$1"
