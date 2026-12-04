@@ -18,7 +18,6 @@ from typing import Any
 from swissisoform.clinical.significance import is_pathogenic
 from swissisoform.clinical.validate import ConsequenceValidator
 from swissisoform.config import PipelineConfig
-from swissisoform.models import TranslationInitiationSite
 
 logger = logging.getLogger(__name__)
 
@@ -219,7 +218,7 @@ class ClinicalModule:
 
         Args:
             protein: Protein sequence (unused in cache-lookup mode, but part
-                of the ProteinModule interface).
+                of the ``annotate(protein, ...)`` signature).
             gene_name: Gene symbol to look up in the variant cache.
             fetch_if_missing: If ``True`` and the gene is not in the cache,
                 fetch variants from external APIs inline.
@@ -271,18 +270,3 @@ class ClinicalModule:
             Same as annotate().
         """
         return self.annotate("", gene_name)
-
-    def run(self, tis_sites: list[TranslationInitiationSite]) -> list[TranslationInitiationSite]:
-        """Annotate all TIS sites with clinical variant data.
-
-        Args:
-            tis_sites: Input TIS sites.
-
-        Returns:
-            The same sites with isoform_annotations["clinical"] populated.
-        """
-        for site in tis_sites:
-            site.isoform_annotations[self.MODULE_NAME] = self.annotate(
-                site.isoform_protein, site.gene_name
-            )
-        return tis_sites

@@ -25,7 +25,6 @@ from typing import Any
 
 from swissisoform.config import PipelineConfig
 from swissisoform.hashing import protein_hash
-from swissisoform.models import TranslationInitiationSite
 
 logger = logging.getLogger(__name__)
 
@@ -245,9 +244,3 @@ class SignalPModule:
             "signalp_probability": pred.get("signalp_probability"),
             "signalp_cleavage_site": pred.get("signalp_cleavage_site"),
         }
-
-    def run(self, tis_sites: list[TranslationInitiationSite]) -> list[TranslationInitiationSite]:
-        """Attach SignalP annotations to each TIS's isoform protein."""
-        for site in tis_sites:
-            site.isoform_annotations[self.MODULE_NAME] = self.annotate(site.isoform_protein)
-        return tis_sites

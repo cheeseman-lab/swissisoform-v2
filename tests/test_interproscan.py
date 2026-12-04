@@ -49,16 +49,10 @@ class TestInterProScanModule:
         assert ann["summary"]["n_interpro"] == 0
         assert ann["summary"]["status"] == "no_data"
 
-    def test_run_no_sites_lost(self, synthetic_tis, config):
+    def test_annotate_isoforms_shape(self, synthetic_tis, config):
         module = InterProScanModule(config)
-        result = module.run(synthetic_tis)
-        assert len(result) == len(synthetic_tis)
-
-    def test_run_populates_annotations(self, synthetic_tis, config):
-        module = InterProScanModule(config)
-        result = module.run(synthetic_tis)
-        for site in result:
-            ann = site.isoform_annotations["interproscan"]
+        for site in synthetic_tis:
+            ann = module.annotate(site.isoform_protein)
             assert "hits" in ann and isinstance(ann["hits"], list)
             assert "summary" in ann and isinstance(ann["summary"], dict)
 

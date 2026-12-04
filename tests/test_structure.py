@@ -266,12 +266,10 @@ class TestStructureModule:
         ann = module.annotate_site(site)
         assert ann["status"] == "too_long"
 
-    def test_run_does_not_drop_sites(self, synthetic_tis, config, tmp_path):
+    def test_annotate_site_keys_on_every_synthetic_site(self, synthetic_tis, config, tmp_path):
         module = StructureModule(config, cache_dir=tmp_path, backend="boltz")
-        out = module.run(synthetic_tis)
-        assert len(out) == len(synthetic_tis)
-        for s in out:
-            keys = set(s.isoform_annotations["structure"])
+        for s in synthetic_tis:
+            keys = set(module.annotate_site(s))
             for k in [
                 "status",
                 "backend",

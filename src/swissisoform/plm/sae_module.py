@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -80,6 +81,10 @@ def _feature_profile(idx: Any, val: Any, min_prevalence: int) -> dict[int, dict[
     }
 
 
+#: How the annotation pipeline configures the module (runner and compare).
+PIPELINE_KWARGS: dict[str, Any] = {"top_k": 30, "unique_top_n": 30, "min_prevalence": 2}
+
+
 class SAEFeatureModule:
     """ESM-C SAE isoform↔canonical feature-comparison module (SiteModule)."""
 
@@ -117,6 +122,7 @@ class SAEFeatureModule:
         min_prevalence: int = DEFAULT_MIN_PREVALENCE,
         top_k: int | None = None,
         unique_top_n: int = DEFAULT_UNIQUE_TOP_N,
+        load_features: Callable[[str], dict[str, Any] | None] | None = None,
     ) -> None:
         """Initialize the module.
 
@@ -140,6 +146,8 @@ class SAEFeatureModule:
             unique_top_n: Cap on the ``sae_unique_region_top_features`` list — the
                 features ranked by peak activation over only the isoform-unique
                 region (default 30).
+            load_features: ``protein_hash -> {"idx", "val"}``; default the SAE
+                cache. Compare passes the ``sae`` layer's reader.
         """
         self.config = config
         self.cache_dir = Path(cache_dir)
@@ -149,6 +157,7 @@ class SAEFeatureModule:
         self.top_k = top_k
         self.unique_top_n = unique_top_n
         self._provenance = atlas_provenance(model_size)
+        self._load = load_features or (lambda h: load_sae_cache(h, self.cache_dir))
 
     def _label(self, feature_index: int) -> tuple[str | None, str | None, str | None]:
         """Return ``(label, description, label_source)`` for a feature index."""
@@ -160,7 +169,7 @@ class SAEFeatureModule:
     def _load_features(self, protein: str) -> dict[str, Any] | None:
         if not protein:
             return None
-        return load_sae_cache(protein_hash(protein), self.cache_dir)
+        return self._load(protein_hash(protein))
 
     def _unique_entry(self, f: int, prof: dict[str, float]) -> dict[str, Any]:
         """Build a record for a feature present in only one protein."""
@@ -340,11 +349,3 @@ class SAEFeatureModule:
             "n_unique_region_features": n_unique_region,
             "unique_region_top_features": unique_region_top,
         }
-
-    def run(
-        self, tis_sites: list[TranslationInitiationSite]
-    ) -> list[TranslationInitiationSite]:
-        """Attach SAE isoform↔canonical comparison annotations to each TIS."""
-        for site in tis_sites:
-            site.isoform_annotations[self.MODULE_NAME] = self.annotate_site(site)
-        return tis_sites

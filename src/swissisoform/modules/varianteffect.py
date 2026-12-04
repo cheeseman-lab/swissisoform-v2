@@ -46,6 +46,7 @@ get ``effect_lof=True`` with ``None`` numeric scores but still count as damaging
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -143,6 +144,7 @@ class VariantEffectModule:
         alphamissense: AlphaMissenseLookup | None = None,
         alphamissense_db: Path | str | None = None,
         llr_damaging_threshold: float | None = None,
+        load_aa_logprobs: Callable[[str], Any | None] | None = None,
     ) -> None:
         """Initialize the module.
 
@@ -156,9 +158,14 @@ class VariantEffectModule:
             alphamissense_db: Path to the tabix-indexed AlphaMissense hg38
                 table; used to build a lookup when one isn't passed.
             llr_damaging_threshold: ESM-C ΔLLR cutoff for the damaging flag.
+            load_aa_logprobs: ``protein_hash -> (L, 20)`` matrix or None; default
+                the PLM cache. Compare passes the ``esmc/aa_logprobs`` layer.
         """
         self.config = config
         self.cache_dir = Path(plm_cache_dir)
+        self._load_aa_logprobs = load_aa_logprobs or (
+            lambda h: (load_cache(h, self.cache_dir) or {}).get("aa_logprobs")
+        )
         if alphamissense is not None:
             self._am: AlphaMissenseLookup | None = alphamissense
         elif alphamissense_db is not None:
@@ -187,8 +194,7 @@ class VariantEffectModule:
         h = protein_hash(protein)
         if h in self._llr_cache:
             return self._llr_cache[h]
-        cached = load_cache(h, self.cache_dir)
-        mat = cached.get("aa_logprobs") if cached else None
+        mat = self._load_aa_logprobs(h)
         self._llr_cache[h] = mat
         return mat
 
@@ -290,7 +296,7 @@ class VariantEffectModule:
         )
 
     # ------------------------------------------------------------------
-    # SiteModule protocol
+    # annotate_site(site) -> dict
     # ------------------------------------------------------------------
 
     def annotate_site(self, site: TranslationInitiationSite) -> dict[str, Any]:
@@ -489,9 +495,3 @@ class VariantEffectModule:
             "llr_damaging_threshold": self.llr_damaging_threshold,
         }
         return result
-
-    def run(self, tis_sites: list[TranslationInitiationSite]) -> list[TranslationInitiationSite]:
-        """Annotate every TIS and attach results to ``isoform_annotations``."""
-        for site in tis_sites:
-            site.isoform_annotations[self.MODULE_NAME] = self.annotate_site(site)
-        return tis_sites

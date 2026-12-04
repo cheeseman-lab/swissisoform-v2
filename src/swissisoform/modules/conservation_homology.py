@@ -18,7 +18,6 @@ from pathlib import Path
 from typing import Any
 
 from swissisoform.config import PipelineConfig
-from swissisoform.models import TranslationInitiationSite
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +68,7 @@ TOOL_PREFERENCE = ["diamond", "mmseqs", "blastp"]
 class ConservationHomologyModule:
     """Annotates proteins with evolutionary conservation via sequence search.
 
-    Implements the ``ProteinModule`` protocol. ``annotate(protein)`` returns
+    ``annotate(protein)`` returns
     alignment hits and a conservation summary. Can operate in three modes:
 
     1. **Pre-computed**: If ``precomputed`` dict is provided, results are
@@ -381,7 +380,7 @@ class ConservationHomologyModule:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
     # ------------------------------------------------------------------
-    # Public API (ProteinModule protocol)
+    # Public API: annotate(protein) -> dict
     # ------------------------------------------------------------------
 
     def annotate(self, protein: str) -> dict[str, Any]:
@@ -580,18 +579,3 @@ class ConservationHomologyModule:
             len(qid_to_seq),
         )
         return len(qid_to_seq)
-
-    def run(
-        self,
-        tis_sites: list[TranslationInitiationSite],
-    ) -> list[TranslationInitiationSite]:
-        """Annotate all TIS sites with conservation data.
-
-        Thin wrapper that calls ``annotate()`` for each site's isoform protein
-        and stores the result in ``site.isoform_annotations[MODULE_NAME]``.
-        """
-        for site in tis_sites:
-            site.isoform_annotations[self.MODULE_NAME] = self.annotate(
-                site.isoform_protein,
-            )
-        return tis_sites

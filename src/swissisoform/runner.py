@@ -65,6 +65,7 @@ from swissisoform.modules.variant_intersection import VariantIntersectionModule
 from swissisoform.modules.varianteffect import VariantEffectModule
 from swissisoform.pipeline import AnnotationPipeline, UpstreamReference
 from swissisoform.plm.module import PLMVEPModule
+from swissisoform.plm.sae_module import PIPELINE_KWARGS as SAE_PIPELINE_KWARGS
 from swissisoform.plm.sae_module import SAEFeatureModule
 from swissisoform.references import (
     GENOME,
@@ -297,7 +298,6 @@ def run_precompute(
             unique_peps,
             dataset=",".join(PEPQUERY_DATASETS),
             reference_db=_pepquery_reference_db(),
-            cache_dir=ROOT / "data" / "cache" / "pepquery",
             fix_mods=scoring.pepquery_fix_mods,
             var_mods=scoring.pepquery_var_mods,
             max_var=scoring.pepquery_max_var,
@@ -340,6 +340,25 @@ def _gene_locus(gene) -> tuple[str, int, int] | None:
     return chrom, min(a for a, _ in intervals), max(b for _, b in intervals)
 
 
+def fetch_clinical(clinical_mod: ClinicalModule, genes: list) -> None:
+    """Fill *clinical_mod*'s per-gene cache with each gene's validated variants."""
+    for gene in genes:
+        try:
+            variants = clinical_mod.fetch_variants(
+                gene.gene_name,
+                transcript_id=gene.canonical_transcript_id,
+                gene_locus=_gene_locus(gene),
+            )
+            clinical_mod._variant_cache[gene.gene_name] = variants
+        except Exception as e:  # pragma: no cover
+            logger.warning("Clinical fetch failed for %s: %s", gene.gene_name, e)
+
+
+def variant_validator(ref) -> ConsequenceValidator:
+    """The consequence validator the variant modules share."""
+    return ConsequenceValidator(cds_df=ref.cds_df, genome_fasta=str(GENOME))
+
+
 def build_pipeline(cfg, preds, ref, genes, skip: set[str]) -> AnnotationPipeline:
     """Build the annotation pipeline, omitting modules in `skip`.
 
@@ -348,7 +367,7 @@ def build_pipeline(cfg, preds, ref, genes, skip: set[str]) -> AnnotationPipeline
     """
     validator = None
     if not {"clinical", "variant_intersection"} <= skip:
-        validator = ConsequenceValidator(cds_df=ref.cds_df, genome_fasta=str(GENOME))
+        validator = variant_validator(ref)
 
     protein_mods = []
     if "biophysics" not in skip:
@@ -359,16 +378,7 @@ def build_pipeline(cfg, preds, ref, genes, skip: set[str]) -> AnnotationPipeline
         protein_mods.append(MassSpecModule(cfg, validated_peptides=preds["pepquery"]))
     if "clinical" not in skip:
         clinical_mod = ClinicalModule(cfg, validator=validator)
-        for gene in genes:
-            try:
-                variants = clinical_mod.fetch_variants(
-                    gene.gene_name,
-                    transcript_id=gene.canonical_transcript_id,
-                    gene_locus=_gene_locus(gene),
-                )
-                clinical_mod._variant_cache[gene.gene_name] = variants
-            except Exception as e:  # pragma: no cover
-                logger.warning("Clinical fetch failed for %s: %s", gene.gene_name, e)
+        fetch_clinical(clinical_mod, genes)
         protein_mods.append(clinical_mod)
     if "localization" not in skip:
         protein_mods.append(LocalizationModule(cfg, predictions=preds["deeploc"]))
@@ -400,7 +410,7 @@ def build_pipeline(cfg, preds, ref, genes, skip: set[str]) -> AnnotationPipeline
         # universe BEFORE ranking + the top-30 slice, so the stored top-30 is a
         # true top-30 of >=2-AA features (and the counts match what's displayed).
         site_mods.append(
-            SAEFeatureModule(cfg, top_k=30, unique_top_n=30, min_prevalence=2)
+            SAEFeatureModule(cfg, **SAE_PIPELINE_KWARGS)
         )
     if "varianteffect" not in skip:
         site_mods.append(

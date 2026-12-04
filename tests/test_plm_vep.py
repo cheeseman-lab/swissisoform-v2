@@ -123,13 +123,10 @@ class TestPLMVEPModule:
         assert ann["mean_llr_shared_region"] == pytest.approx(-3.0)
         assert ann["n_constrained_positions_unique"] == site.diff_region.canonical_end
 
-    def test_run_does_not_drop_sites(self, synthetic_tis, config, tmp_path):
+    def test_annotate_site_keys_on_every_synthetic_site(self, synthetic_tis, config, tmp_path):
         module = PLMVEPModule(config, cache_dir=tmp_path)
-        out = module.run(synthetic_tis)
-        assert len(out) == len(synthetic_tis)
-        for s in out:
-            assert "plm_vep" in s.isoform_annotations
-            keys = set(s.isoform_annotations["plm_vep"])
+        for s in synthetic_tis:
+            keys = set(module.annotate_site(s))
             for k in [
                 "status",
                 "mean_llr_isoform",

@@ -67,6 +67,82 @@ def _safe_mean(arr: Any) -> float | None:
     return float(sum(arr) / len(arr))
 
 
+def plm_vep_metrics(
+    site: TranslationInitiationSite,
+    iso_llr: Any | None,
+    can_llr: Any | None,
+    conserved_threshold: float = DEFAULT_CONSERVED_THRESHOLD,
+) -> dict[str, Any]:
+    """Constraint metrics for one TIS from its proteins' per-residue logP(wt).
+
+    Shared by :class:`PLMVEPModule` (which reads the cache) and compare (which
+    reads the ``esmc/logp_wt`` layer), so the two cannot differ.
+    """
+    empty = {
+        "status": "not_run",
+        "mean_llr_isoform": None,
+        "mean_llr_canonical": None,
+        "mean_llr_unique_region": None,
+        "mean_llr_shared_region": None,
+        "constraint_delta": None,
+        "n_constrained_positions_unique": None,
+        "n_constrained_positions_shared": None,
+    }
+
+    if iso_llr is None and can_llr is None:
+        empty["status"] = "no_cache"
+        return empty
+
+    out = dict(empty)
+    out["status"] = "ok"
+    out["mean_llr_isoform"] = _safe_mean(iso_llr) if iso_llr is not None else None
+    out["mean_llr_canonical"] = _safe_mean(can_llr) if can_llr is not None else None
+
+    # Pick the protein space matching the diff region.
+    space, unique_idx, shared_idx = diff_region_indices(site)
+    scores = can_llr if space == "canonical" else iso_llr if space == "isoform" else None
+
+    if scores is None or len(unique_idx) == 0:
+        out["status"] = "no_diff_region"
+        return out
+
+    # Guard length mismatch (shouldn't happen if cache built from same
+    # canonical/isoform proteins, but be defensive).
+    if len(scores) < max(unique_idx + shared_idx + [0]) + 1:
+        logger.warning(
+            "plm_vep: cached LLR length %d shorter than %s protein indices for %s",
+            len(scores),
+            space,
+            site.tis_id,
+        )
+        out["status"] = "length_mismatch"
+        return out
+
+    unique_vals = [float(scores[i]) for i in unique_idx]
+    shared_vals = [float(scores[i]) for i in shared_idx]
+
+    unique_mean = (sum(unique_vals) / len(unique_vals)) if unique_vals else None
+    shared_mean = (sum(shared_vals) / len(shared_vals)) if shared_vals else None
+    out["mean_llr_unique_region"] = unique_mean
+    out["mean_llr_shared_region"] = shared_mean
+
+    # A DIFFERENCE, not a ratio. Both means are negative log-probabilities, so
+    # a ratio inverts (a more-negative unique region gives a value above 1) and
+    # explodes as the denominator approaches zero on a well-predicted core —
+    # cheeseman_test produced 412x and 257x that way. The difference is signed
+    # in the direction it reads: POSITIVE means the unique region is better
+    # predicted, i.e. more conserved, than the shared core.
+    if unique_mean is not None and shared_mean is not None:
+        out["constraint_delta"] = unique_mean - shared_mean
+
+    # >= thr, not < thr: a residue the model predicts confidently is the
+    # conserved one (see DEFAULT_CONSERVED_THRESHOLD for the measurement).
+    thr = conserved_threshold
+    out["n_constrained_positions_unique"] = sum(1 for v in unique_vals if v >= thr)
+    out["n_constrained_positions_shared"] = sum(1 for v in shared_vals if v >= thr)
+    return out
+
+
 class PLMVEPModule:
     """ESM-C masked-marginal variant-effect predictor (SiteModule)."""
 
@@ -115,75 +191,9 @@ class PLMVEPModule:
 
     def annotate_site(self, site: TranslationInitiationSite) -> dict[str, Any]:
         """Compute LLR-derived constraint metrics for a single TIS."""
-        empty = {
-            "status": "not_run",
-            "mean_llr_isoform": None,
-            "mean_llr_canonical": None,
-            "mean_llr_unique_region": None,
-            "mean_llr_shared_region": None,
-            "constraint_delta": None,
-            "n_constrained_positions_unique": None,
-            "n_constrained_positions_shared": None,
-        }
-
-        iso_llr = self._load_llr(site.isoform_protein)
-        can_llr = self._load_llr(site.canonical_protein)
-
-        if iso_llr is None and can_llr is None:
-            empty["status"] = "no_cache"
-            return empty
-
-        out = dict(empty)
-        out["status"] = "ok"
-        out["mean_llr_isoform"] = _safe_mean(iso_llr) if iso_llr is not None else None
-        out["mean_llr_canonical"] = _safe_mean(can_llr) if can_llr is not None else None
-
-        # Pick the protein space matching the diff region.
-        space, unique_idx, shared_idx = diff_region_indices(site)
-        scores = can_llr if space == "canonical" else iso_llr if space == "isoform" else None
-
-        if scores is None or len(unique_idx) == 0:
-            out["status"] = "no_diff_region"
-            return out
-
-        # Guard length mismatch (shouldn't happen if cache built from same
-        # canonical/isoform proteins, but be defensive).
-        if len(scores) < max(unique_idx + shared_idx + [0]) + 1:
-            logger.warning(
-                "plm_vep: cached LLR length %d shorter than %s protein indices for %s",
-                len(scores),
-                space,
-                site.tis_id,
-            )
-            out["status"] = "length_mismatch"
-            return out
-
-        unique_vals = [float(scores[i]) for i in unique_idx]
-        shared_vals = [float(scores[i]) for i in shared_idx]
-
-        unique_mean = (sum(unique_vals) / len(unique_vals)) if unique_vals else None
-        shared_mean = (sum(shared_vals) / len(shared_vals)) if shared_vals else None
-        out["mean_llr_unique_region"] = unique_mean
-        out["mean_llr_shared_region"] = shared_mean
-
-        # A DIFFERENCE, not a ratio. Both means are negative log-probabilities, so
-        # a ratio inverts (a more-negative unique region gives a value above 1) and
-        # explodes as the denominator approaches zero on a well-predicted core —
-        # cheeseman_test produced 412x and 257x that way. The difference is signed
-        # in the direction it reads: POSITIVE means the unique region is better
-        # predicted, i.e. more conserved, than the shared core.
-        if unique_mean is not None and shared_mean is not None:
-            out["constraint_delta"] = unique_mean - shared_mean
-
-        # >= thr, not < thr: a residue the model predicts confidently is the
-        # conserved one (see DEFAULT_CONSERVED_THRESHOLD for the measurement).
-        thr = self.conserved_threshold
-        out["n_constrained_positions_unique"] = sum(1 for v in unique_vals if v >= thr)
-        out["n_constrained_positions_shared"] = sum(1 for v in shared_vals if v >= thr)
-        return out
-
-    def run(self, tis_sites: list[TranslationInitiationSite]) -> list[TranslationInitiationSite]:
-        """Attach LLR-derived constraint annotations to each TIS."""
-        for site in tis_sites:
-            site.isoform_annotations[self.MODULE_NAME] = self.annotate_site(site)
-        return tis_sites
+        return plm_vep_metrics(
+            site,
+            self._load_llr(site.isoform_protein),
+            self._load_llr(site.canonical_protein),
+            self.conserved_threshold,
+        )

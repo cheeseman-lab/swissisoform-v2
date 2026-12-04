@@ -17,7 +17,6 @@ from typing import Any
 
 from swissisoform.config import PipelineConfig
 from swissisoform.hashing import protein_hash
-from swissisoform.models import TranslationInitiationSite
 
 logger = logging.getLogger(__name__)
 
@@ -256,11 +255,10 @@ class LocalizationModule:
     def annotate(self, protein: str) -> dict[str, Any]:
         """Look up localization prediction for *protein* by sequence hash.
 
-        Implements the ``ProteinModule`` protocol.  The pipeline calls this
-        on both canonical (per gene) and isoform (per TIS) proteins.  The
-        internal ``predictions`` dict is hash-keyed, so the same sequence
-        queried multiple times always returns the same answer without
-        recomputation.
+        The pipeline calls this on both canonical (per gene) and isoform
+        (per TIS) proteins.  The internal ``predictions`` dict is hash-keyed,
+        so the same sequence queried multiple times always returns the same
+        answer without recomputation.
 
         Args:
             protein: Protein sequence (stop codon optional).
@@ -298,20 +296,3 @@ class LocalizationModule:
         for out_key in _DEEPLOC_COMPARTMENTS.values():
             out[out_key] = pred.get(out_key)
         return out
-
-    def run(self, tis_sites: list[TranslationInitiationSite]) -> list[TranslationInitiationSite]:
-        """Attach localization annotations to each TIS site's isoform protein.
-
-        Supports two keying strategies on ``self.predictions``:
-        1) tis_id-keyed (legacy / test-fixture shape)
-        2) protein-hash-keyed (what ``precompute_deeploc`` returns)
-
-        Tries tis_id first, falls back to protein hash. Missing keys yield
-        all-``None`` annotation fields so downstream code stays uniform.
-        """
-        for site in tis_sites:
-            if site.tis_id in self.predictions:
-                site.isoform_annotations[self.MODULE_NAME] = self.annotate_by_key(site.tis_id)
-            else:
-                site.isoform_annotations[self.MODULE_NAME] = self.annotate(site.isoform_protein)
-        return tis_sites

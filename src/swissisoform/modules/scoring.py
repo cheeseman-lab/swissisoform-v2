@@ -224,7 +224,7 @@ class EvidenceScoringModule:
         self._functional = functional_criteria or FUNCTIONAL_CRITERIA
 
     # ------------------------------------------------------------------
-    # SiteModule protocol
+    # annotate_site(site) -> dict
     # ------------------------------------------------------------------
 
     def annotate_site(self, site: TranslationInitiationSite) -> dict[str, Any]:

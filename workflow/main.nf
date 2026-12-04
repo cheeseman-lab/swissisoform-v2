@@ -6,10 +6,10 @@
  * only says what runs on what unit, with which resources, and what waits for what:
  *
  *   CATALOG ─► protein chunks, peptide chunks, gene shards, proteins.fa
- *     ├─► ESMC (GPU) ─► SAE (GPU) ─► VARIANTS, PLMVEP
- *     ├─► FOLD (GPU) ─────────────► STRUCTURE
+ *     ├─► ESMC (GPU) ─► SAE (GPU) ─► VARIANTS (COMPARE reads the esmc/sae layers)
+ *     ├─► FOLD (GPU) ─► SSE (per FOLD chunk) ─► COMPARE (structure from the fold, sse layers)
  *     ├─► BIOPHYSICS, MOTIFS, LOCALIZATION, SIGNALP, TARGETP, DOMAINS (per protein chunk) ─┐
- *     ├─► INITIATION, CONSERVATION, CONSERVATIONFRAME, GENEREF (per shard) ────────────────┼─► COMPARE (per shard) ─► MERGE
+ *     ├─► INITIATION, CONSERVATION, CONSERVATIONFRAME (per shard) ─────────────────────────┼─► COMPARE (per shard) ─► MERGE
  *     └─► MASSSPEC_SEARCH (peptide chunk × dataset) ─► PEPQUERY_COLLECT ────────────────────┘
  *
  * One process per module (modules/steps.nf, included under each module's name).
@@ -18,7 +18,7 @@
  *
  *   nextflow run workflow/main.nf -profile slurm --campaign <name> --select 'preset cheeseman_test'
  *   ... -resume                     reuse finished tasks of this campaign
- *   ... -resume --rerun structure   rerun the listed modules (and what follows them)
+ *   ... -resume --rerun fold        rerun the listed modules (and what follows them)
  */
 
 nextflow.enable.dsl = 2
@@ -28,9 +28,8 @@ import groovy.json.JsonSlurper
 include { PROTEIN_MODULE as BIOPHYSICS; PROTEIN_MODULE as MOTIFS;
           PROTEIN_MODULE as LOCALIZATION; PROTEIN_MODULE as SIGNALP;
           PROTEIN_MODULE as TARGETP; PROTEIN_MODULE as DOMAINS } from './modules/steps.nf'
-include { SHARD_MODULE as VARIANTS; SHARD_MODULE as PLMVEP; SHARD_MODULE as STRUCTURE;
-          SHARD_MODULE as INITIATION; SHARD_MODULE as CONSERVATION;
-          SHARD_MODULE as CONSERVATIONFRAME; SHARD_MODULE as GENEREF } from './modules/steps.nf'
+include { SHARD_MODULE as VARIANTS; SHARD_MODULE as INITIATION; SHARD_MODULE as CONSERVATION;
+          SHARD_MODULE as CONSERVATIONFRAME } from './modules/steps.nf'
 
 params.campaign      = null
 params.select        = 'preset cheeseman_test'     // run.py input mode, without its leading --
@@ -70,7 +69,7 @@ def gpuEnv(label, module) {
     """\
 set +u  # conda's activate scripts read unset variables
     eval "\$(conda shell.bash hook)"
-    source ${params.repo}/scripts/slurm/full_run/activate_gpu_env.sh
+    source ${params.repo}/scripts/slurm/activate_gpu_env.sh
     activate_gpu_env ${label} swissisoform-v2-esm ${module}
     export PYTHONPATH=${params.repo}/src"""
 }
@@ -154,6 +153,24 @@ process FOLD {
 }
 
 
+// P-SEA over every protein FOLD folded (proteins.fa, in FOLD's chunks).
+process SSE {
+    tag "${chunk.baseName}"
+    label 'step'
+
+    input:
+    tuple path(chunk), path(catalog), val(rerun), val(ready)
+
+    output:
+    path "sse_${chunk.baseName}"
+
+    script:
+    """
+    swissiso sse --catalog ${catalog} --proteins ${chunk} --out sse_${chunk.baseName}
+    """
+}
+
+
 process MASSSPEC_SEARCH {
     tag "${dataset} chunk ${chunk}"
     label 'massspec'
@@ -177,15 +194,16 @@ process PEPQUERY_COLLECT {
 
     input:
     path searches, stageAs: 'searches/*'
+    path catalog
 
     output:
-    path 'validated.json'
+    path 'pepquery'
 
     script:
     def dirs = searches ? 'searches/*' : ''
     """
     mkdir -p searches
-    swissiso pepquery collect --searches searches ${dirs} --out validated.json
+    swissiso pepquery collect --searches searches ${dirs} --catalog ${catalog} --out pepquery
     """
 }
 
@@ -196,7 +214,7 @@ process COMPARE {
     publishDir "${params.outdir}", mode: 'copy'
 
     input:
-    tuple val(shard), path(shard_results, stageAs: 'shard_results/*'), path(catalog), path(protein_results, stageAs: 'protein_results/*'), path(validated)
+    tuple val(shard), path(shard_results, stageAs: 'shard_results/*'), path(catalog), path(protein_results, stageAs: 'protein_results/*'), path(validated), val(gpu_ready)
 
     output:
     path "${params.campaign}_shard_${shard}"
@@ -204,7 +222,7 @@ process COMPARE {
     script:
     """
     swissiso compare --catalog ${catalog} --shard ${shard} \\
-        --results shard_results/* protein_results/* \\
+        --layers shard_results/* protein_results/* \\
         --pepquery ${validated} --out ${params.campaign}_shard_${shard}
     """
 }
@@ -224,7 +242,7 @@ process MERGE {
 
     script:
     """
-    python ${params.repo}/scripts/slurm/full_run/merge.py --campaign ${params.campaign} \\
+    python ${params.repo}/workflow/merge.py --campaign ${params.campaign} \\
         --output-root . --dest merged
     """
 }
@@ -256,23 +274,23 @@ workflow {
             LOCALIZATION(proteinUnits(chunks, 'localization')),
             SIGNALP(proteinUnits(chunks, 'signalp')),
             TARGETP(proteinUnits(chunks, 'targetp')),
-            DOMAINS(proteinUnits(chunks, 'domains'))
+            DOMAINS(proteinUnits(chunks, 'domains')),
+            SSE(gpu_chunks.combine(catalog).combine(fold_done)
+                .map { f, c, r -> tuple(f, c, token('sse'), r) })
         )
         .collect()
 
     // ── Shard modules: CPU-only ones start at once, GPU readers wait for their cache ──
     shards = catalog.flatMap { c -> (0..<catalogMeta(c).n_shards).collect { k -> tuple(c, k) } }
     now = Channel.value('none')
-    shard_results = VARIANTS(shardUnits(shards, 'variants', sae_done))  // varianteffect reads aa_logprobs
+    // COMPARE (plm_vep, sae) waits for SAE through VARIANTS.
+    shard_results = VARIANTS(shardUnits(shards, 'variants', sae_done))
         .mix(
-            PLMVEP(shardUnits(shards, 'plmvep', sae_done)),
-            STRUCTURE(shardUnits(shards, 'structure', fold_done)),
             INITIATION(shardUnits(shards, 'initiation', now)),
             CONSERVATION(shardUnits(shards, 'conservation', now)),
-            CONSERVATIONFRAME(shardUnits(shards, 'conservationframe', now)),
-            GENEREF(shardUnits(shards, 'generef', now))
+            CONSERVATIONFRAME(shardUnits(shards, 'conservationframe', now))
         )
-        .groupTuple(size: 7)  // one result per shard module
+        .groupTuple(size: 4)  // one result per shard module
 
     // ── PepQuery: peptide chunk × dataset on its own partition ──
     datasets = params.datasets.tokenize(',')
@@ -280,11 +298,12 @@ workflow {
         def n = catalogMeta(c).n_peptides ? catalogMeta(c).n_peptide_chunks : 0
         (0..<n).collectMany { i -> datasets.collect { d -> tuple(c, i, d, token('massspec')) } }
     }
-    validated = PEPQUERY_COLLECT(MASSSPEC_SEARCH(search_units).collect().ifEmpty([]))
+    validated = PEPQUERY_COLLECT(MASSSPEC_SEARCH(search_units).collect().ifEmpty([]), catalog)
 
     // ── Compare per shard, then merge ──
     compared = COMPARE(
         shard_results.combine(catalog).combine(protein_results.map { [it] }).combine(validated)
+            .combine(fold_done)   // compare reads the fold layers (structure)
     )
     MERGE(catalog, compared.collect())
 }

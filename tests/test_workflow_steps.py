@@ -1,18 +1,17 @@
-"""The workflow's step plumbing: result round trip, step coverage, PepQuery collect."""
+"""The workflow's step plumbing: step coverage, PepQuery collect, the catalog's tables."""
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 from swissisoform.evidence.d3_mass_spec.massspec import _parse_pepquery_output
+from swissisoform.layers import LayerStore
+from swissisoform.layers.massspec import read_validated
 from swissisoform.references import ALL_GENE_MODULES, ALL_PROTEIN_MODULES, ALL_SITE_MODULES
 from swissisoform.workflow import pepquery
 from swissisoform.workflow.catalog import annotated_proteins
-from swissisoform.workflow.results import read_results, write_results
 from swissisoform.workflow.steps import (
     COMPARE_MODULES,
     PROTEIN_STEPS,
@@ -21,27 +20,12 @@ from swissisoform.workflow.steps import (
 )
 
 
-def test_results_round_trip_exactly(tmp_path: Path) -> None:
-    value = {
-        "pI": 6.123456789012345,
-        "hits": [{"name": "x", "pos": 3, "score": np.float32(0.1)}],
-        "arr": np.arange(3.0),
-        "missing": None,
-    }
-    path = tmp_path / "r.parquet"
-    rows = [("biophysics", "protein", "h1", value), ("conservation", "site", "t1", {})]
-    write_results(path, rows)
-    got = read_results([path])
-    back = got[("biophysics", "protein", "h1")]
-    assert back["pI"] == value["pI"] and back["missing"] is None
-    assert back["hits"][0]["score"] == np.float32(0.1)
-    assert np.array_equal(back["arr"], value["arr"])
-    assert read_results([path], keys={"t1"}) == {("conservation", "site", "t1"): {}}
+def test_an_unknown_step_is_refused(tmp_path: Path) -> None:
+    from swissisoform.workflow.catalog import Catalog
+    from swissisoform.workflow.steps import run_step
 
-
-def test_an_unknown_side_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="side"):
-        write_results(tmp_path / "r.parquet", [("m", "isoform", "k", 1)])
+    with pytest.raises(ValueError):
+        run_step("nosuchstep", Catalog(root=tmp_path, meta={"skip": []}), 0, tmp_path / "out")
 
 
 def test_every_module_runs_in_exactly_one_step() -> None:
@@ -51,7 +35,8 @@ def test_every_module_runs_in_exactly_one_step() -> None:
 
 
 def test_skipped_modules_drop_out_of_their_step() -> None:
-    assert active_modules("variants", {"varianteffect"}) == ["clinical", "variant_intersection"]
+    assert active_modules("variants", set()) == ["clinical"]
+    assert active_modules("variants", {"clinical"}) == []
     with pytest.raises(ValueError, match="unknown step"):
         active_modules("nope", set())
 
@@ -72,10 +57,11 @@ def test_collect_over_split_searches_equals_one_pooled_search(tmp_path: Path) ->
     _rank(tmp_path / "c0_deep" / "deep", deep)
     _rank(tmp_path / "c0_gtex" / "gtex", gtex)
 
-    out = tmp_path / "validated.json"
+    out = tmp_path / "pepquery"
     pepquery.collect([tmp_path / "c0_deep", tmp_path / "c0_gtex"], out)
-    assert json.loads(out.read_text()) == _parse_pepquery_output(tmp_path / "pooled")
-    assert json.loads(out.read_text())["PEPA"] == {"hyperscore": 41.5, "pvalue": 0.002, "n_psms": 2}
+    got = read_validated(LayerStore(out))
+    assert got == _parse_pepquery_output(tmp_path / "pooled")
+    assert got["PEPA"] == {"hyperscore": 41.5, "pvalue": 0.002, "n_psms": 2}
 
 
 class _Site:
@@ -94,3 +80,27 @@ def test_annotated_proteins_dedupes_and_refuses_unnormalised() -> None:
     assert len(annotated_proteins([_Gene("MAAA", ["MAAA", "MCC"])])) == 2
     with pytest.raises(ValueError, match="normalised"):
         annotated_proteins([_Gene("MAAA*", [])])
+
+
+def test_catalog_generef_round_trips_the_module(
+    tmp_path: Path, synthetic_genes, monkeypatch
+) -> None:
+    import pandas as pd
+
+    import swissisoform.runner as runner
+    from swissisoform.config import PipelineConfig
+    from swissisoform.modules.generef import GeneRefModule
+    from swissisoform.workflow.catalog import GENEREF_PARQUET, Catalog, generef_frame
+
+    first = synthetic_genes[0].gene_name
+    table = {first: {"uniprot_id": "P1", "keywords": ["Kinase", "ATP-binding"], "function": None}}
+    monkeypatch.setattr(runner, "_load_generef", lambda: table)
+    generef_frame(synthetic_genes).to_parquet(tmp_path / GENEREF_PARQUET)
+    got = Catalog(root=tmp_path, meta={}).generef()
+    module = GeneRefModule(PipelineConfig(), gene_annotations=table)
+    for g in synthetic_genes:
+        assert got[g.gene_name] == module.annotate_gene(g)
+    monkeypatch.setattr(runner, "_load_generef", lambda: None)
+    assert generef_frame(synthetic_genes) is None
+    assert Catalog(root=tmp_path / "none", meta={}).generef() is None
+    assert isinstance(pd.read_parquet(tmp_path / GENEREF_PARQUET), pd.DataFrame)

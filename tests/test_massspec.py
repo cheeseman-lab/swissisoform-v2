@@ -232,13 +232,6 @@ class TestMassSpecModule:
         assert hit["pepquery_hyperscore"] is None
         assert result["summary"]["best_hyperscore"] is None
 
-    def test_run_no_sites_lost(self, synthetic_tis, config):
-        """run() must preserve all input sites."""
-        module = MassSpecModule(config)
-        n_before = len(synthetic_tis)
-        result = module.run(synthetic_tis)
-        assert len(result) == n_before
-
     def test_module_scope(self, config):
         """Module SCOPE should be 'C'."""
         module = MassSpecModule(config)

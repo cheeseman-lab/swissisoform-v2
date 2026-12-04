@@ -10,7 +10,6 @@ same aggregation one pooled search gives.
 
 from __future__ import annotations
 
-import json
 import logging
 import shutil
 import subprocess
@@ -20,10 +19,12 @@ from swissisoform.config import ScoringConfig
 from swissisoform.evidence.d3_mass_spec.massspec import (
     DEFAULT_PEPQUERY_JAR,
     _pepquery_local_library_dirs,
+    parse_psm_rank_by_dataset,
     parse_psm_rank_files,
     pepquery_search_flags,
 )
-from swissisoform.io.atomic import atomic_write
+from swissisoform.layers import LayerStore
+from swissisoform.layers.massspec import write_peptides, write_psms, write_psms_by_dataset
 
 logger = logging.getLogger(__name__)
 
@@ -76,8 +77,12 @@ def search(
     return out
 
 
-def collect(search_dirs: list[Path], out: Path) -> int:
-    """Aggregate every search's confident PSMs into one ``{peptide: metrics}`` JSON."""
+def collect(search_dirs: list[Path], out: Path, catalog: Path | None = None) -> int:
+    """Aggregate every search's confident PSMs into the ``massspec`` layers at *out*.
+
+    ``psms`` (merged over datasets, what compare reads) and ``psms_by_dataset``;
+    with *catalog*, also ``peptides`` for every catalog protein.
+    """
     rank_files = sorted(
         p
         for d in search_dirs
@@ -85,10 +90,17 @@ def collect(search_dirs: list[Path], out: Path) -> int:
         if p.parent.name != "database"
     )
     validated = parse_psm_rank_files(rank_files) if rank_files else {}
-    text = json.dumps(validated, sort_keys=True) + "\n"
-    out = Path(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(out, lambda tmp: tmp.write_text(text))
+    Path(out).mkdir(parents=True, exist_ok=True)
+    store = LayerStore(out)
+    write_psms(validated, store, "collect")
+    by_dataset = parse_psm_rank_by_dataset(rank_files) if rank_files else {}
+    write_psms_by_dataset(by_dataset, store, "collect")
+    if catalog is not None:
+        import pandas as pd
+
+        prots = pd.read_parquet(Path(catalog) / "proteins.parquet")
+        proteins = dict(zip(prots["protein_hash"], prots["sequence"]))
+        write_peptides(proteins, by_dataset, store, "collect")
     logger.info(
         "pepquery collect: %d psm_rank files -> %d validated peptides -> %s",
         len(rank_files), len(validated), out,

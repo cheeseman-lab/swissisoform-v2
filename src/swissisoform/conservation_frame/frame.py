@@ -16,7 +16,7 @@ containing ``-`` gap characters). The reference species provides the frame.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 _STOP_CODONS = frozenset({"TAA", "TAG", "TGA"})
 
@@ -57,6 +57,9 @@ class SpeciesFrameResult:
     n_frameshifts: int | None = None
     pident: float | None = None
     coverage: float | None = None
+    # Positions (nt offsets into the reference region, 5'->3') of each frameshift
+    # and of the premature stop, for the conservationframe/events layer.
+    events: list[dict] = field(default_factory=list)
 
 
 def _gap_runs(seq: str) -> list[tuple[int, int]]:
@@ -72,6 +75,30 @@ def _gap_runs(seq: str) -> list[tuple[int, int]]:
             run_start = None
     if run_start is not None:
         runs.append((run_start, len(seq) - run_start))
+    return runs
+
+
+def _indel_runs(ref_seq: str, target_seq: str) -> list[tuple[str, int, int]]:
+    """``(kind, ref_offset, length)`` for each maximal insertion / deletion run.
+
+    ``ref_offset`` counts reference (non-gap) bases before the run, i.e. the
+    run's position in the reference region.
+    """
+    runs: list[tuple[str, int, int]] = []
+    state: str | None = None
+    start = run_len = ref_pos = 0
+    for r, t in zip(ref_seq, target_seq):
+        kind = "ins" if r == "-" and t != "-" else "del" if r != "-" and t == "-" else None
+        if kind != state:
+            if state is not None:
+                runs.append((state, start, run_len))
+            state, start, run_len = kind, ref_pos, 0
+        if kind is not None:
+            run_len += 1
+        if r != "-":
+            ref_pos += 1
+    if state is not None:
+        runs.append((state, start, run_len))
     return runs
 
 
@@ -224,6 +251,15 @@ def analyze_species(
 
     frame_intact = frameshifts == 0 and not premature_stop
 
+    events = [
+        {"type": f"{kind}_frameshift", "start": off, "end": off + (n if kind == "del" else 0),
+         "length": n}
+        for kind, off, n in _indel_runs(ref_seq, target_seq)
+        if n % 3 != 0
+    ]
+    if premature_stop:
+        events.append({"type": "premature_stop", "start": i * 3, "end": i * 3 + 3, "length": 3})
+
     ref_aa = _translate(ref_ungapped)
     target_aa = _translate(target_projected)
     pident = _aa_pident(ref_aa, target_aa)
@@ -238,6 +274,7 @@ def analyze_species(
         n_frameshifts=frameshifts,
         pident=pident,
         coverage=coverage,
+        events=events,
     )
 
 

@@ -197,11 +197,10 @@ scripts/                       # thin CLI drivers over src
   setup/                       # download_references.sh, download_zoonomia_*,
                                #   setup_databases.py, fetch_generef.py, fetch_sae_atlas.py,
                                #   create_envs.sh, *.sbatch (provisioning run via Slurm)
-  slurm/                       # run.sbatch (orchestrator) + run_plm_embed / run_fold
-    full_run/                  # genome-wide campaign harness: submit_all.sh -> 00_prepare
-                               #   -> GPU arrays -> annotate array -> merge. Every stage is
-                               #   idempotent, so resume = resubmit the array (see 00_prepare)
+  slurm/                       # run.sbatch (orchestrator) + run_plm_embed / run_fold,
+                               #   run_workflow.sbatch (Nextflow driver), activate_gpu_env.sh
 
+workflow/                      # Nextflow pipeline: main.nf, nextflow.config, merge.py
 presets/                       # named runs (auto-discovered *.toml): cheeseman13
 website/                       # standalone Flask viewer (see below)
 tests/                         # pytest (~770 tests); regression/ = snapshot harness

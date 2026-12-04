@@ -47,9 +47,15 @@ def capture(paired: Path = PAIRED, baseline: Path = BASELINE) -> None:
 #: to 6 decimals and move by ~1e-5 between runs: absolute 1e-4.
 REL_TOL = 1e-9
 ABS_TOL = {"signalp": 1e-4, "targetp": 1e-4}
-#: Fields holding a file path: compared after resolving symlinks, so two checkouts
-#: reaching one file through their own ``data`` link agree.
+#: Fields holding a file path: compared from their ``/data/`` component on, so two
+#: checkouts (even one since removed) reaching one file through their own ``data``
+#: link agree.
 PATH_FIELDS = ("hal_path", "phylop_bigwig", "phastcons_bigwig")
+
+
+def _data_path(path: str) -> str:
+    resolved = os.path.realpath(path)
+    return resolved[resolved.index("/data/") :] if "/data/" in resolved else resolved
 #: PIRSR hits' E-values: InterProScan runs PIRSR with ``hmmsearch`` and no fixed Z,
 #: so the E-value scales with the number of proteins per call (0.83-0.94x seen).
 #: Nothing downstream reads ``score``; names and positions stay exact.
@@ -86,7 +92,7 @@ def _close(a, b, atol: float) -> bool:
 def _close_field(a: dict, b: dict, k, atol: float) -> bool:
     x, y = a[k], b[k]
     if k in PATH_FIELDS and isinstance(x, str) and isinstance(y, str):
-        return _close(os.path.realpath(x), os.path.realpath(y), atol)
+        return _data_path(x) == _data_path(y)
     same_db = k == "score" and a.get("db") == b.get("db")
     rtol = BATCH_SCORE_RTOL.get(a.get("db")) if same_db else None
     if rtol is not None and isinstance(x, float) and isinstance(y, float):
