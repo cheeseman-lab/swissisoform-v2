@@ -228,6 +228,8 @@ class ConservationFrameModule:
         self.species_log: dict[tuple[str, str], tuple[list, list]] = {}
         self._newick: str | None = None
         self._depth_map: dict[str, int] = self._load_depth_map()
+        # hal2maf text per interval, for this instance (one step) only.
+        self._maf_text: dict[tuple[str, int, int], str | None] = {}
 
         if not self._available:
             logger.info(
@@ -391,16 +393,19 @@ class ConservationFrameModule:
 
         ordered = sorted(intervals)
         for start, end in ordered:
-            maf_text = extract_maf(
-                self._hal_path,
-                chrom,
-                start,
-                end - start,
-                ref_genome=self._ref_genome,
-                hal2maf_binary=self._binary,
-                timeout=self._hal_timeout,
-                target_genomes=self._target_genomes,
-            )
+            key = (chrom, start, end)
+            if key not in self._maf_text:
+                self._maf_text[key] = extract_maf(
+                    self._hal_path,
+                    chrom,
+                    start,
+                    end - start,
+                    ref_genome=self._ref_genome,
+                    hal2maf_binary=self._binary,
+                    timeout=self._hal_timeout,
+                    target_genomes=self._target_genomes,
+                )
+            maf_text = self._maf_text[key]
             if not maf_text:
                 continue
             blocks = parse_maf(maf_text)
