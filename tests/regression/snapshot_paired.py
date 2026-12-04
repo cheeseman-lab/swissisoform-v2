@@ -8,13 +8,19 @@ Usage:
     python tests/regression/snapshot_paired.py capture   # write baseline (pre-refactor)
     python tests/regression/snapshot_paired.py compare    # assert current == baseline
     python tests/regression/snapshot_paired.py compare --paired <path>  # compare a scratch run
+    ... --baseline tests/regression/baseline/cheeseman_test.parquet       # another baseline
 """
+
 from __future__ import annotations
 
 import argparse
+import os
+import re
+import shutil
 import sys
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,18 +34,73 @@ def _normalize(df: pd.DataFrame) -> pd.DataFrame:
     return df[sorted(df.columns)]
 
 
-def capture(paired: Path = PAIRED) -> None:
-    BASELINE.parent.mkdir(parents=True, exist_ok=True)
-    _normalize(pd.read_parquet(paired)).to_parquet(BASELINE, index=False)
-    print(f"baseline written: {BASELINE}")
+def capture(paired: Path = PAIRED, baseline: Path = BASELINE) -> None:
+    # A byte copy: re-writing through pandas loses the paired table's pinned
+    # schema (map-typed clinical summaries). Rows are ordered at compare time.
+    baseline.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(paired, baseline)
+    print(f"baseline written: {baseline}")
 
 
-def compare(paired: Path = PAIRED) -> bool:
-    if not BASELINE.exists():
-        print(f"no baseline at {BASELINE} — run `capture` first")
+#: Float tolerances. Default: relative 1e-9 (summation-order noise, e.g. RMSD
+#: superposition). SignalP/TargetP probabilities are float32 model outputs printed
+#: to 6 decimals and move by ~1e-5 between runs: absolute 1e-4.
+REL_TOL = 1e-9
+ABS_TOL = {"signalp": 1e-4, "targetp": 1e-4}
+#: Fields holding a file path: compared after resolving symlinks, so two checkouts
+#: reaching one file through their own ``data`` link agree.
+PATH_FIELDS = ("hal_path", "phylop_bigwig", "phastcons_bigwig")
+#: PIRSR hits' E-values: InterProScan runs PIRSR with ``hmmsearch`` and no fixed Z,
+#: so the E-value scales with the number of proteins per call (0.83-0.94x seen).
+#: Nothing downstream reads ``score``; names and positions stay exact.
+BATCH_SCORE_RTOL = {"PIRSR": 0.2}
+_NUM = re.compile(r"-?\d+\.\d+")
+
+
+def _close(a, b, atol: float) -> bool:
+    """Equal, NaN == NaN, floats within tolerance, recursing into dicts / lists / arrays."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_close_field(a, b, k, atol) for k in a)
+    if isinstance(a, (list, tuple, np.ndarray)) and isinstance(b, (list, tuple, np.ndarray)):
+        return len(a) == len(b) and all(_close(x, y, atol) for x, y in zip(a, b))
+    if isinstance(a, (float, np.floating)) and isinstance(b, (float, np.floating)):
+        if np.isnan(a) or np.isnan(b):
+            return bool(np.isnan(a) and np.isnan(b))
+        return bool(np.isclose(a, b, rtol=REL_TOL, atol=atol))
+    if a is None or b is None:
+        return a is b or (pd.isna(a) and pd.isna(b))
+    if atol and isinstance(a, str) and isinstance(b, str) and a != b:
+        # Probabilities printed inside text, e.g. SignalP's "CS pos: 23-24. Pr: 0.9078".
+        na, nb = _NUM.findall(a), _NUM.findall(b)
+        return (
+            _NUM.split(a) == _NUM.split(b)
+            and len(na) == len(nb)
+            and all(
+                np.isclose(float(x), float(y), rtol=0.0, atol=atol * (1 + 1e-9))
+                for x, y in zip(na, nb)
+            )
+        )
+    return bool(a == b)
+
+
+def _close_field(a: dict, b: dict, k, atol: float) -> bool:
+    x, y = a[k], b[k]
+    if k in PATH_FIELDS and isinstance(x, str) and isinstance(y, str):
+        return _close(os.path.realpath(x), os.path.realpath(y), atol)
+    same_db = k == "score" and a.get("db") == b.get("db")
+    rtol = BATCH_SCORE_RTOL.get(a.get("db")) if same_db else None
+    if rtol is not None and isinstance(x, float) and isinstance(y, float):
+        return bool(np.isclose(x, y, rtol=rtol, atol=0.0))
+    return _close(x, y, atol)
+
+
+def compare(paired: Path = PAIRED, baseline: Path = BASELINE) -> bool:
+    """Exact, except the tolerances above and resolved ``PATH_FIELDS``."""
+    if not baseline.exists():
+        print(f"no baseline at {baseline} — run `capture` first")
         return False
     cur = _normalize(pd.read_parquet(paired))
-    base = _normalize(pd.read_parquet(BASELINE))
+    base = _normalize(pd.read_parquet(baseline))
     if list(cur.columns) != list(base.columns):
         only_cur = sorted(set(cur.columns) - set(base.columns))
         only_base = sorted(set(base.columns) - set(cur.columns))
@@ -48,24 +109,33 @@ def compare(paired: Path = PAIRED) -> bool:
     if cur.shape != base.shape:
         print(f"SHAPE differs: current {cur.shape} vs baseline {base.shape}")
         return False
-    match = cur.equals(base)
-    if not match:
-        for col in cur.columns:
-            if not cur[col].equals(base[col]):
-                print(f"  column changed: {col}")
-    print("MATCH" if match else "MISMATCH")
-    return match
+    n_tol, changed = 0, []
+    for col in cur.columns:
+        if cur[col].equals(base[col]):
+            continue
+        atol = next((t for k, t in ABS_TOL.items() if k in col), 0.0)
+        bad = [i for i, (x, y) in enumerate(zip(cur[col], base[col])) if not _close(x, y, atol)]
+        if bad:
+            changed.append((col, len(bad)))
+        else:
+            n_tol += 1
+    for col, n in changed:
+        print(f"  column changed: {col} ({n} rows)")
+    print(f"{n_tol} columns equal within tolerance")
+    print("MATCH" if not changed else "MISMATCH")
+    return not changed
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["capture", "compare"], nargs="?", default="compare")
     ap.add_argument("--paired", type=Path, default=PAIRED)
+    ap.add_argument("--baseline", type=Path, default=BASELINE)
     args = ap.parse_args()
     if args.cmd == "capture":
-        capture(args.paired)
+        capture(args.paired, args.baseline)
         return 0
-    return 0 if compare(args.paired) else 1
+    return 0 if compare(args.paired, args.baseline) else 1
 
 
 if __name__ == "__main__":

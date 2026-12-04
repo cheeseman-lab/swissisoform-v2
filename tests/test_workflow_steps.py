@@ -1,0 +1,96 @@
+"""The workflow's step plumbing: result round trip, step coverage, PepQuery collect."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from swissisoform.evidence.d3_mass_spec.massspec import _parse_pepquery_output
+from swissisoform.references import ALL_GENE_MODULES, ALL_PROTEIN_MODULES, ALL_SITE_MODULES
+from swissisoform.workflow import pepquery
+from swissisoform.workflow.catalog import annotated_proteins
+from swissisoform.workflow.results import read_results, write_results
+from swissisoform.workflow.steps import (
+    COMPARE_MODULES,
+    PROTEIN_STEPS,
+    SHARD_STEPS,
+    active_modules,
+)
+
+
+def test_results_round_trip_exactly(tmp_path: Path) -> None:
+    value = {
+        "pI": 6.123456789012345,
+        "hits": [{"name": "x", "pos": 3, "score": np.float32(0.1)}],
+        "arr": np.arange(3.0),
+        "missing": None,
+    }
+    path = tmp_path / "r.parquet"
+    rows = [("biophysics", "protein", "h1", value), ("conservation", "site", "t1", {})]
+    write_results(path, rows)
+    got = read_results([path])
+    back = got[("biophysics", "protein", "h1")]
+    assert back["pI"] == value["pI"] and back["missing"] is None
+    assert back["hits"][0]["score"] == np.float32(0.1)
+    assert np.array_equal(back["arr"], value["arr"])
+    assert read_results([path], keys={"t1"}) == {("conservation", "site", "t1"): {}}
+
+
+def test_an_unknown_side_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="side"):
+        write_results(tmp_path / "r.parquet", [("m", "isoform", "k", 1)])
+
+
+def test_every_module_runs_in_exactly_one_step() -> None:
+    steps = list(PROTEIN_STEPS.values()) + list(SHARD_STEPS.values()) + [COMPARE_MODULES]
+    placed = [m for ms in steps for m in ms]
+    assert sorted(placed) == sorted(ALL_PROTEIN_MODULES + ALL_SITE_MODULES + ALL_GENE_MODULES)
+
+
+def test_skipped_modules_drop_out_of_their_step() -> None:
+    assert active_modules("variants", {"varianteffect"}) == ["clinical", "variant_intersection"]
+    with pytest.raises(ValueError, match="unknown step"):
+        active_modules("nope", set())
+
+
+def _rank(dir_: Path, rows: list[tuple[str, str, float, float]]) -> None:
+    dir_.mkdir(parents=True)
+    lines = ["peptide\tconfident\tscore\tpvalue"] + [f"{p}\t{c}\t{s}\t{v}" for p, c, s, v in rows]
+    (dir_ / "psm_rank.txt").write_text("\n".join(lines) + "\n")
+
+
+def test_collect_over_split_searches_equals_one_pooled_search(tmp_path: Path) -> None:
+    deep = [("PEPA", "Yes", 30.0, 0.01), ("PEPB", "No", 5.0, 0.5)]
+    gtex = [("PEPA", "Yes", 41.5, 0.002), ("PEPC", "Yes", 12.0, 0.03)]
+    # One pooled search: one directory, one sub-folder per dataset.
+    _rank(tmp_path / "pooled" / "deep", deep)
+    _rank(tmp_path / "pooled" / "gtex", gtex)
+    # Split: one search per chunk x dataset.
+    _rank(tmp_path / "c0_deep" / "deep", deep)
+    _rank(tmp_path / "c0_gtex" / "gtex", gtex)
+
+    out = tmp_path / "validated.json"
+    pepquery.collect([tmp_path / "c0_deep", tmp_path / "c0_gtex"], out)
+    assert json.loads(out.read_text()) == _parse_pepquery_output(tmp_path / "pooled")
+    assert json.loads(out.read_text())["PEPA"] == {"hyperscore": 41.5, "pvalue": 0.002, "n_psms": 2}
+
+
+class _Site:
+    def __init__(self, protein: str) -> None:
+        self.isoform_protein = protein
+
+
+class _Gene:
+    def __init__(self, canonical: str, isoforms: list[str]) -> None:
+        self.gene_name = "G"
+        self.canonical_protein = canonical
+        self.tis_sites = [_Site(p) for p in isoforms]
+
+
+def test_annotated_proteins_dedupes_and_refuses_unnormalised() -> None:
+    assert len(annotated_proteins([_Gene("MAAA", ["MAAA", "MCC"])])) == 2
+    with pytest.raises(ValueError, match="normalised"):
+        annotated_proteins([_Gene("MAAA*", [])])

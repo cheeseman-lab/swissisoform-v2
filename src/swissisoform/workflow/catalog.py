@@ -1,0 +1,236 @@
+"""The catalog: everything a step needs, written once by ``scripts/run.py --catalog-out``.
+
+Layout of ``<dir>/``:
+
+* ``catalog.json``: the run spec (lines, min_cell_lines, skip, run name, tag
+  registry, reference paths), the start-list provenance, the shard list and
+  counts;
+* ``starts.parquet``: the start frame the genes were assembled from, already
+  restricted to the run's genes or isoforms;
+* ``shards/shard_<k>.txt``: gene symbols, in assembly order, and
+  ``split_manifest.txt`` (campaign, n_shards), which ``merge.py`` reads;
+* ``proteins.fa``: every protein (gene and site canonicals, isoforms), deduplicated
+  by ``protein_hash``, for the GPU steps;
+* ``protein_chunks/chunk_<i>.fa``: the proteins the protein modules annotate
+  (gene canonicals and isoforms), headers ``>protein_hash``;
+* ``peptides.txt`` + ``peptide_chunks/chunk_<i>.txt``: the isoform-unique peptides
+  PepQuery searches.
+
+A step re-assembles its shard from ``starts.parquet``: assembly is per gene and
+deterministic, so a shard's genes are the same objects the full run builds.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from swissisoform.assembly import assemble_genes
+from swissisoform.evidence.d3_mass_spec import collect_unique_peptides
+from swissisoform.hashing import protein_hash
+from swissisoform.io.atomic import atomic_write
+from swissisoform.pipeline import UpstreamReference
+from swissisoform.references import build_config
+
+logger = logging.getLogger(__name__)
+
+CATALOG_JSON = "catalog.json"
+STARTS_PARQUET = "starts.parquet"
+
+DEFAULT_SHARD_SIZE = 100
+DEFAULT_PROTEIN_CHUNK_SIZE = 1500
+# Best of 25/50/100/250 in the 2026-12-03 benchmark: fastest wall time, identical PSMs,
+# no extra CPU. Keep in step with params.peptide_chunk in workflow/main.nf.
+DEFAULT_PEPTIDE_CHUNK_SIZE = 25
+
+
+def _chunks(items: list, size: int) -> list[list]:
+    return [items[i : i + size] for i in range(0, len(items), size)] or [[]]
+
+
+def _write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write(path, lambda tmp: tmp.write_text(text))
+
+
+def annotated_proteins(genes: list) -> dict[str, str]:
+    """``{protein_hash: sequence}`` for every protein a protein module is called on.
+
+    The pipeline calls protein modules on each gene canonical and each isoform
+    (``pipeline.AnnotationPipeline``), with the sequence exactly as assembled.
+    Results are stored by hash, so the sequence must equal its own normalised
+    form, or two spellings of one protein could carry different results.
+    """
+    out: dict[str, str] = {}
+    for gene in genes:
+        seqs = [gene.canonical_protein] + [s.isoform_protein for s in gene.tis_sites]
+        for seq in seqs:
+            if not seq:
+                continue
+            if seq != seq.rstrip("*").upper():
+                raise ValueError(f"protein for {gene.gene_name} is not normalised: {seq[:20]}…")
+            out.setdefault(protein_hash(seq), seq)
+    return out
+
+
+def write_catalog(
+    out: Path,
+    prepared: Any,
+    spec: Any,
+    *,
+    shard_size: int = DEFAULT_SHARD_SIZE,
+    protein_chunk_size: int = DEFAULT_PROTEIN_CHUNK_SIZE,
+    peptide_chunk_size: int = DEFAULT_PEPTIDE_CHUNK_SIZE,
+) -> Path:
+    """Write the catalog for a prepared run (``runner.prepare``'s output)."""
+    import pyarrow as pa
+
+    from swissisoform.io.parquet import write_table_atomic
+    from swissisoform.runner import write_proteins_fasta
+
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    genes = prepared.genes
+
+    write_table_atomic(
+        pa.Table.from_pandas(prepared.frame, preserve_index=False), out / STARTS_PARQUET
+    )
+
+    gene_order = [g.gene_name for g in genes]
+    shards = _chunks(gene_order, shard_size)
+    for k, names in enumerate(shards):
+        _write_text(out / "shards" / f"shard_{k}.txt", "".join(f"{n}\n" for n in names))
+
+    n_gpu = write_proteins_fasta(prepared.all_proteins, out / "proteins.fa")
+    proteins = annotated_proteins(genes)
+    protein_chunks = _chunks(sorted(proteins.items()), protein_chunk_size)
+    for i, chunk in enumerate(protein_chunks):
+        _write_text(
+            out / "protein_chunks" / f"chunk_{i}.fa",
+            "".join(f">{h}\n{seq}\n" for h, seq in chunk),
+        )
+
+    peptides = sorted({p for peps in collect_unique_peptides(genes).values() for p in peps})
+    _write_text(out / "peptides.txt", "".join(f"{p}\n" for p in peptides))
+    peptide_chunks = _chunks(peptides, peptide_chunk_size)
+    for i, chunk in enumerate(peptide_chunks):
+        _write_text(out / "peptide_chunks" / f"chunk_{i}.txt", "".join(f"{p}\n" for p in chunk))
+
+    meta = {
+        "run_name": spec.run_name,
+        "cell_lines": list(spec.cell_lines),
+        "min_cell_lines": spec.min_cell_lines,
+        "skip": sorted(spec.skip),
+        "tag_registry_version": spec.tag_registry_version,
+        "gtf": str(spec.gtf),
+        "genome": str(spec.genome),
+        "protein_fasta": str(spec.protein_fasta),
+        "population": prepared.population,
+        "n_genes": len(genes),
+        "n_tis": sum(len(g.tis_sites) for g in genes),
+        "n_shards": len(shards),
+        "shard_sha1": [
+            hashlib.sha1("\n".join(s).encode(), usedforsecurity=False).hexdigest() for s in shards
+        ],
+        "n_proteins_gpu": n_gpu,
+        "n_proteins_annotated": len(proteins),
+        "n_protein_chunks": len(protein_chunks),
+        "n_peptides": len(peptides),
+        "n_peptide_chunks": len(peptide_chunks),
+    }
+    _write_text(out / CATALOG_JSON, json.dumps(meta, indent=2, default=str) + "\n")
+    # What scripts/slurm/full_run/merge.py reads to account for every shard.
+    _write_text(
+        out / "split_manifest.txt",
+        f"campaign\t{spec.run_name}\nn_shards\t{len(shards)}\nn_genes\t{len(genes)}\n",
+    )
+    logger.info(
+        "catalog %s: %d genes in %d shards, %d proteins in %d chunks, %d peptides in %d chunks",
+        out, len(genes), len(shards), len(proteins), len(protein_chunks),
+        len(peptides), len(peptide_chunks),
+    )
+    return out
+
+
+@dataclass
+class Catalog:
+    """A written catalog, read back by the steps."""
+
+    root: Path
+    meta: dict[str, Any]
+
+    @classmethod
+    def open(cls, root: Path | str) -> Catalog:
+        """Read ``<root>/catalog.json``."""
+        root = Path(root)
+        return cls(root=root, meta=json.loads((root / CATALOG_JSON).read_text()))
+
+    @property
+    def skip(self) -> set[str]:
+        """Modules the run skips."""
+        return set(self.meta["skip"])
+
+    def shard_genes(self, k: int) -> list[str]:
+        """Gene symbols of shard *k*, in assembly order."""
+        text = (self.root / "shards" / f"shard_{k}.txt").read_text()
+        return [line for line in text.splitlines() if line]
+
+    def spec(self, out_dir: Path | None = None) -> Any:
+        """The run's :class:`~swissisoform.runner.RunSpec`, for compare and write."""
+        from swissisoform.runner import RunSpec
+
+        return RunSpec(
+            gene_names=None,
+            restricted_df=None,
+            cell_lines=self.meta["cell_lines"],
+            min_cell_lines=self.meta["min_cell_lines"],
+            skip=self.skip,
+            run_name=self.meta["run_name"],
+            fasta_out=Path("/dev/null"),
+            gtf=Path(self.meta["gtf"]),
+            genome=Path(self.meta["genome"]),
+            protein_fasta=Path(self.meta["protein_fasta"]),
+            out_dir=out_dir,
+            tag_registry_version=self.meta["tag_registry_version"],
+        )
+
+    def load_reference(self) -> UpstreamReference:
+        """GTF, genome and protein references, as ``runner.prepare`` loads them."""
+        return UpstreamReference.load(
+            gtf_path=self.meta["gtf"],
+            genome_fasta=self.meta["genome"],
+            protein_fasta=self.meta["protein_fasta"],
+        )
+
+    def assemble_shard(self, k: int, ref: UpstreamReference) -> list:
+        """The shard's genes, assembled exactly as ``runner.prepare`` does."""
+        frame = pd.read_parquet(self.root / STARTS_PARQUET)
+        names = self.shard_genes(k)
+        genes = assemble_genes(
+            frame[frame["Symbol"].isin(names)],
+            gene_names=names,
+            genome_fasta=self.meta["genome"],
+            exon_skeletons=ref.exon_skeletons,
+        )
+        got = [g.gene_name for g in genes]
+        if got != names:
+            raise ValueError(f"shard {k} assembled {got[:5]}…, catalog lists {names[:5]}…")
+        return genes
+
+    def config(self) -> Any:
+        """The run's ``PipelineConfig``."""
+        return build_config(min_cell_lines=self.meta["min_cell_lines"])
+
+
+__all__ = [
+    "CATALOG_JSON",
+    "Catalog",
+    "annotated_proteins",
+    "write_catalog",
+]

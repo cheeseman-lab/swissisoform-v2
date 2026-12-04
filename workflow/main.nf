@@ -1,0 +1,290 @@
+#!/usr/bin/env nextflow
+/*
+ * swissisoform annotation as a Nextflow workflow (docs/plans/nextflow_annotation.md, stage 1).
+ *
+ * Every process calls the swissisoform package; the science lives there. This file
+ * only says what runs on what unit, with which resources, and what waits for what:
+ *
+ *   CATALOG ─► protein chunks, peptide chunks, gene shards, proteins.fa
+ *     ├─► ESMC (GPU) ─► SAE (GPU) ─► VARIANTS, PLMVEP
+ *     ├─► FOLD (GPU) ─────────────► STRUCTURE
+ *     ├─► BIOPHYSICS, MOTIFS, LOCALIZATION, SIGNALP, TARGETP, DOMAINS (per protein chunk) ─┐
+ *     ├─► INITIATION, CONSERVATION, CONSERVATIONFRAME, GENEREF (per shard) ────────────────┼─► COMPARE (per shard) ─► MERGE
+ *     └─► MASSSPEC_SEARCH (peptide chunk × dataset) ─► PEPQUERY_COLLECT ────────────────────┘
+ *
+ * One process per module (modules/steps.nf, included under each module's name).
+ * Only the modules that read a GPU cache wait for the GPU processes; everything
+ * else starts as soon as the catalog exists.
+ *
+ *   nextflow run workflow/main.nf -profile slurm --campaign <name> --select 'preset cheeseman_test'
+ *   ... -resume                     reuse finished tasks of this campaign
+ *   ... -resume --rerun structure   rerun the listed modules (and what follows them)
+ */
+
+nextflow.enable.dsl = 2
+
+import groovy.json.JsonSlurper
+
+include { PROTEIN_MODULE as BIOPHYSICS; PROTEIN_MODULE as MOTIFS;
+          PROTEIN_MODULE as LOCALIZATION; PROTEIN_MODULE as SIGNALP;
+          PROTEIN_MODULE as TARGETP; PROTEIN_MODULE as DOMAINS } from './modules/steps.nf'
+include { SHARD_MODULE as VARIANTS; SHARD_MODULE as PLMVEP; SHARD_MODULE as STRUCTURE;
+          SHARD_MODULE as INITIATION; SHARD_MODULE as CONSERVATION;
+          SHARD_MODULE as CONSERVATIONFRAME; SHARD_MODULE as GENEREF } from './modules/steps.nf'
+
+params.campaign      = null
+params.select        = 'preset cheeseman_test'     // run.py input mode, without its leading --
+params.skip          = ''                          // run.py --skip-modules
+params.repo          = "${projectDir}/.."
+params.outdir        = "${params.repo}/data/output"
+params.shard_size    = 100
+params.protein_chunk = 1500
+params.peptide_chunk = 25                          // best of 25/50/100/250 (benchmark 2026-12-03): fastest, same PSMs and CPU
+params.gpu_chunk     = 1500
+params.gpu           = true                        // false: read existing GPU caches only
+params.datasets      = 'Deep_29_healthy_human_tissues_PXD010154,GTEx_32_Tissues_Proteome_PXD016999'
+params.rerun         = ''                          // comma-separated step names to redo
+params.rerun_nonce   = new Date().format("yyyyMMdd'T'HHmmss")
+
+if (!params.campaign) { error "--campaign is required (a fresh name per code/config/gene-set change)" }
+
+// A module named in --rerun gets a fresh token, so its task hash changes and -resume reruns it.
+def token(step) {
+    def rerun = params.rerun.tokenize(',')*.trim()
+    rerun.contains(step) ? "${step}@${params.rerun_nonce}" : step
+}
+
+// (step, catalog, unit, rerun token) for each protein chunk.
+def proteinUnits(chunks, step) {
+    chunks.map { c, i -> tuple(step, c, i, token(step)) }
+}
+
+// (step, catalog, shard, rerun token, ready) for each shard, once `ready` emits.
+def shardUnits(shards, step, ready) {
+    shards.combine(ready).map { c, k, r -> tuple(step, c, k, token(step), r) }
+}
+
+// Shell prelude of the GPU processes: the esm 3.5 env (swissisoform-v2-esm), importing
+// swissisoform from this checkout rather than whatever the env was installed from.
+def gpuEnv(label, module) {
+    """\
+set +u  # conda's activate scripts read unset variables
+    eval "\$(conda shell.bash hook)"
+    source ${params.repo}/scripts/slurm/full_run/activate_gpu_env.sh
+    activate_gpu_env ${label} swissisoform-v2-esm ${module}
+    export PYTHONPATH=${params.repo}/src"""
+}
+
+def catalogMeta(dir) { new JsonSlurper().parse(dir.resolve('catalog.json')) }
+
+process CATALOG {
+    tag "${params.campaign}"
+    label 'catalog'
+    publishDir "${params.outdir}", mode: 'copy', saveAs: { params.campaign }
+
+    input:
+    val select
+
+    output:
+    path 'catalog'
+
+    script:
+    def skip = params.skip ? "--skip-modules ${params.skip}" : ''
+    """
+    python ${params.repo}/scripts/run.py --${select} ${skip} \\
+        --run-name ${params.campaign} --catalog-out catalog \\
+        --shard-size ${params.shard_size} \\
+        --protein-chunk-size ${params.protein_chunk} \\
+        --peptide-chunk-size ${params.peptide_chunk}
+    """
+}
+
+
+process ESMC {
+    tag "${chunk.baseName}"
+    label 'gpu'
+
+    input:
+    tuple path(chunk), val(rerun)
+
+    output:
+    path chunk
+
+    script:
+    """
+    ${gpuEnv('embed', 'esm.models.esmc')}
+    python -m swissisoform.plm.cli ${chunk} --model-size 6b
+    """
+}
+
+
+process SAE {
+    tag "${chunk.baseName}"
+    label 'gpu'
+
+    input:
+    tuple path(chunk), val(rerun)
+
+    output:
+    val 'sae'
+
+    script:
+    """
+    ${gpuEnv('sae', 'esm.models.esmc')}
+    python -m swissisoform.plm.sae ${chunk} --model-size 6b --device cuda
+    """
+}
+
+
+process FOLD {
+    tag "${chunk.baseName}"
+    label 'gpu'
+
+    input:
+    tuple path(chunk), val(rerun)
+
+    output:
+    val 'fold'
+
+    script:
+    """
+    ${gpuEnv('fold', 'esm.models.esmfold2')}
+    python -m swissisoform.structure.cli ${chunk} --backend esmfold2
+    """
+}
+
+
+process MASSSPEC_SEARCH {
+    tag "${dataset} chunk ${chunk}"
+    label 'massspec'
+
+    input:
+    tuple path(catalog), val(chunk), val(dataset), val(rerun)
+
+    output:
+    path "search_${chunk}_${dataset}"
+
+    script:
+    """
+    swissiso pepquery search --peptides ${catalog}/peptide_chunks/chunk_${chunk}.txt \\
+        --dataset ${dataset} --cpu ${task.cpus} --out search_${chunk}_${dataset}
+    """
+}
+
+
+process PEPQUERY_COLLECT {
+    label 'small'
+
+    input:
+    path searches, stageAs: 'searches/*'
+
+    output:
+    path 'validated.json'
+
+    script:
+    def dirs = searches ? 'searches/*' : ''
+    """
+    mkdir -p searches
+    swissiso pepquery collect --searches searches ${dirs} --out validated.json
+    """
+}
+
+
+process COMPARE {
+    tag "shard ${shard}"
+    label 'compare'
+    publishDir "${params.outdir}", mode: 'copy'
+
+    input:
+    tuple val(shard), path(shard_results, stageAs: 'shard_results/*'), path(catalog), path(protein_results, stageAs: 'protein_results/*'), path(validated)
+
+    output:
+    path "${params.campaign}_shard_${shard}"
+
+    script:
+    """
+    swissiso compare --catalog ${catalog} --shard ${shard} \\
+        --results shard_results/* protein_results/* \\
+        --pepquery ${validated} --out ${params.campaign}_shard_${shard}
+    """
+}
+
+
+process MERGE {
+    label 'merge'
+    publishDir "${params.outdir}/${params.campaign}", mode: 'copy',
+        saveAs: { fn -> fn.replaceFirst(/^merged\//, '') }
+
+    input:
+    path catalog, stageAs: "${params.campaign}"
+    path shards
+
+    output:
+    path 'merged/*'
+
+    script:
+    """
+    python ${params.repo}/scripts/slurm/full_run/merge.py --campaign ${params.campaign} \\
+        --output-root . --dest merged
+    """
+}
+
+
+workflow {
+    catalog = CATALOG(Channel.value(params.select))
+
+    // ── GPU: hash caches outside work/, one task per 1,500-protein chunk ──
+    gpu_chunks = catalog
+        .map { it.resolve('proteins.fa') }
+        .splitFasta(by: params.gpu_chunk, file: true)
+    if (params.gpu) {
+        esmc = ESMC(gpu_chunks.map { tuple(it, token('esmc')) })
+        sae_done = SAE(esmc.map { tuple(it, token('sae')) }).collect().map { 'esmc+sae' }
+        fold_done = FOLD(gpu_chunks.map { tuple(it, token('fold')) }).collect().map { 'fold' }
+    } else {
+        sae_done = Channel.value('cache-only')
+        fold_done = Channel.value('cache-only')
+    }
+
+    // ── Protein modules: once per unique protein, per chunk ──
+    chunks = catalog.flatMap { c ->
+        (0..<catalogMeta(c).n_protein_chunks).collect { i -> tuple(c, i) }
+    }
+    protein_results = BIOPHYSICS(proteinUnits(chunks, 'biophysics'))
+        .mix(
+            MOTIFS(proteinUnits(chunks, 'motifs')),
+            LOCALIZATION(proteinUnits(chunks, 'localization')),
+            SIGNALP(proteinUnits(chunks, 'signalp')),
+            TARGETP(proteinUnits(chunks, 'targetp')),
+            DOMAINS(proteinUnits(chunks, 'domains'))
+        )
+        .collect()
+
+    // ── Shard modules: CPU-only ones start at once, GPU readers wait for their cache ──
+    shards = catalog.flatMap { c -> (0..<catalogMeta(c).n_shards).collect { k -> tuple(c, k) } }
+    now = Channel.value('none')
+    shard_results = VARIANTS(shardUnits(shards, 'variants', sae_done))  // varianteffect reads aa_logprobs
+        .mix(
+            PLMVEP(shardUnits(shards, 'plmvep', sae_done)),
+            STRUCTURE(shardUnits(shards, 'structure', fold_done)),
+            INITIATION(shardUnits(shards, 'initiation', now)),
+            CONSERVATION(shardUnits(shards, 'conservation', now)),
+            CONSERVATIONFRAME(shardUnits(shards, 'conservationframe', now)),
+            GENEREF(shardUnits(shards, 'generef', now))
+        )
+        .groupTuple(size: 7)  // one result per shard module
+
+    // ── PepQuery: peptide chunk × dataset on its own partition ──
+    datasets = params.datasets.tokenize(',')
+    search_units = catalog.flatMap { c ->
+        def n = catalogMeta(c).n_peptides ? catalogMeta(c).n_peptide_chunks : 0
+        (0..<n).collectMany { i -> datasets.collect { d -> tuple(c, i, d, token('massspec')) } }
+    }
+    validated = PEPQUERY_COLLECT(MASSSPEC_SEARCH(search_units).collect().ifEmpty([]))
+
+    // ── Compare per shard, then merge ──
+    compared = COMPARE(
+        shard_results.combine(catalog).combine(protein_results.map { [it] }).combine(validated)
+    )
+    MERGE(catalog, compared.collect())
+}

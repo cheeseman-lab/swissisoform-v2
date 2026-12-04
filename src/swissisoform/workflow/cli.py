@@ -1,0 +1,100 @@
+"""``swissiso``: run one workflow step (the commands Nextflow's processes call).
+
+The catalog is written by ``scripts/run.py --catalog-out <dir>`` (same input
+selection as a normal run).
+
+    swissiso module run <step> --catalog <dir> --unit <k> --out <file.parquet>
+    swissiso pepquery search --peptides <chunk.txt> --dataset <name> --cpu N --out <dir>
+    swissiso pepquery collect --searches <dir>... --out <validated.json>
+    swissiso compare --catalog <dir> --shard <k> --results <file>... [--pepquery <json>] --out <dir>
+    swissiso steps [--unit protein|shard]
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+from pathlib import Path
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="swissiso", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    module = sub.add_parser("module", help="run one annotation step")
+    module_sub = module.add_subparsers(dest="module_cmd", required=True)
+    run = module_sub.add_parser("run", help="run a step over one protein chunk or shard")
+    run.add_argument("step")
+    run.add_argument("--catalog", type=Path, required=True)
+    run.add_argument("--unit", type=int, required=True,
+                     help="protein chunk index (protein steps) or shard index (shard steps)")
+    run.add_argument("--out", type=Path, required=True)
+
+    pq = sub.add_parser("pepquery", help="PepQuery search and collect")
+    pq_sub = pq.add_subparsers(dest="pepquery_cmd", required=True)
+    search = pq_sub.add_parser("search")
+    search.add_argument("--peptides", type=Path, required=True)
+    search.add_argument("--dataset", required=True)
+    search.add_argument("--cpu", type=int, default=None)
+    search.add_argument("--out", type=Path, required=True)
+    coll = pq_sub.add_parser("collect")
+    coll.add_argument("--searches", type=Path, nargs="+", required=True)
+    coll.add_argument("--out", type=Path, required=True)
+
+    cmp_ = sub.add_parser("compare", help="attach step results to a shard; compare, score, write")
+    cmp_.add_argument("--catalog", type=Path, required=True)
+    cmp_.add_argument("--shard", type=int, required=True)
+    cmp_.add_argument("--results", type=Path, nargs="+", required=True)
+    cmp_.add_argument("--pepquery", type=Path, default=None)
+    cmp_.add_argument("--out", type=Path, required=True)
+
+    steps = sub.add_parser("steps", help="list step names")
+    steps.add_argument("--unit", choices=["protein", "shard"], default=None)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Entry point of the ``swissiso`` console script."""
+    logging.basicConfig(level=logging.INFO,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    args = _parser().parse_args(argv)
+
+    if args.cmd == "steps":
+        from swissisoform.workflow.steps import PROTEIN_STEPS, SHARD_STEPS
+
+        names = {"protein": PROTEIN_STEPS, "shard": SHARD_STEPS}.get(args.unit)
+        for name in names or (PROTEIN_STEPS | SHARD_STEPS):
+            print(name)
+        return 0
+
+    if args.cmd == "module":
+        from swissisoform.workflow.catalog import Catalog
+        from swissisoform.workflow.steps import run_step
+
+        run_step(args.step, Catalog.open(args.catalog), args.unit, args.out)
+        return 0
+
+    if args.cmd == "pepquery":
+        from swissisoform.workflow import pepquery
+
+        if args.pepquery_cmd == "search":
+            pepquery.search(args.peptides, args.dataset, args.out, cpu=args.cpu)
+        else:
+            pepquery.collect(args.searches, args.out)
+        return 0
+
+    if args.cmd == "compare":
+        from swissisoform.workflow.catalog import Catalog
+        from swissisoform.workflow.steps import compare_shard
+
+        compare_shard(Catalog.open(args.catalog), args.shard, args.results, args.out,
+                      pepquery_json=args.pepquery)
+        return 0
+
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
