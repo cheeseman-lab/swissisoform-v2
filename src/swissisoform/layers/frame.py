@@ -163,8 +163,12 @@ class FrameLayer:
         )
 
 
+PREFETCH_WORKERS = 8
+
+
 def frame_layers(module: Any, sites: list, store: LayerStore, part: str) -> dict[str, dict]:
     """Score each site's frame and write the layers; returns the module's dicts by tis_id."""
+    module.prefetch(sites, PREFETCH_WORKERS)
     results = {s.tis_id: module.annotate_site(s) for s in sites}
     write_frame_layers(
         module.species_log,
