@@ -23,6 +23,7 @@ When the HAL or the binary isn't available the module emits
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -310,6 +311,47 @@ class ConservationFrameModule:
             )
 
         return ok_result(site, unique_metrics, shared_metrics, self.hal_path, bool(self._depth_map))
+
+    def prefetch(self, sites: list[TranslationInitiationSite], workers: int) -> None:
+        """Run the hal2maf calls the sites will need, *workers* at a time.
+
+        Fills the per-interval text memo, so a later :meth:`annotate_site` pass
+        reads it instead of waiting on a subprocess; results are unchanged.
+        """
+        if not self._available or workers < 2:
+            return
+        from swissisoform.models import region_split
+
+        keys: dict[tuple[str, int, int], None] = {}
+        for site in sites:
+            if not site.orf_exons:
+                continue
+            unique, shared = region_split(site)
+            if not unique:
+                continue
+            for start, end in [*unique, *shared]:
+                key = (site.chrom, start, end)
+                if key not in self._maf_text:
+                    keys[key] = None
+        if len(keys) < 2:
+            return
+
+        def fetch(key: tuple[str, int, int]) -> str | None:
+            chrom, start, end = key
+            return extract_maf(
+                self._hal_path,
+                chrom,
+                start,
+                end - start,
+                ref_genome=self._ref_genome,
+                hal2maf_binary=self._binary,
+                timeout=self._hal_timeout,
+                target_genomes=self._target_genomes,
+            )
+
+        with ThreadPoolExecutor(max_workers=min(workers, len(keys))) as pool:
+            for key, text in zip(keys, pool.map(fetch, keys)):
+                self._maf_text[key] = text
 
     @property
     def hal_path(self) -> str | None:
