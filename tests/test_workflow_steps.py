@@ -65,19 +65,22 @@ def test_collect_over_split_searches_equals_one_pooled_search(tmp_path: Path) ->
 
 
 class _Site:
-    def __init__(self, protein: str) -> None:
+    def __init__(self, protein: str, canonical: str) -> None:
         self.isoform_protein = protein
+        self.canonical_protein = canonical
 
 
 class _Gene:
-    def __init__(self, canonical: str, isoforms: list[str]) -> None:
+    def __init__(self, canonical: str, isoforms: list[str], own: str | None = None) -> None:
         self.gene_name = "G"
         self.canonical_protein = canonical
-        self.tis_sites = [_Site(p) for p in isoforms]
+        self.tis_sites = [_Site(p, own or canonical) for p in isoforms]
 
 
 def test_annotated_proteins_dedupes_and_refuses_unnormalised() -> None:
     assert len(annotated_proteins([_Gene("MAAA", ["MAAA", "MCC"])])) == 2
+    # Each isoform's own (per-transcript) canonical is annotated too.
+    assert len(annotated_proteins([_Gene("MAAA", ["MCC"], own="MDDD")])) == 3
     with pytest.raises(ValueError, match="normalised"):
         annotated_proteins([_Gene("MAAA*", [])])
 
@@ -104,3 +107,25 @@ def test_catalog_generef_round_trips_the_module(
     assert generef_frame(synthetic_genes) is None
     assert Catalog(root=tmp_path / "none", meta={}).generef() is None
     assert isinstance(pd.read_parquet(tmp_path / GENEREF_PARQUET), pd.DataFrame)
+
+
+def test_fasta_catalog_holds_proteins_only(tmp_path: Path) -> None:
+    import pandas as pd
+
+    from swissisoform.workflow.catalog import Catalog, write_fasta_catalog
+
+    fasta = tmp_path / "in.fa"
+    fasta.write_text(">a\nMKAAAAAAAR*\n>b desc\nmkaaaaaaar\n>c\nMQQQQQQQQK\n>empty\n*\n")
+    cat = Catalog.open(
+        write_fasta_catalog(fasta, tmp_path / "cat", "run", set(), protein_chunk_size=1)
+    )
+    assert cat.meta["n_shards"] == 0 and cat.meta["n_peptides"] == 0
+    assert cat.meta["n_protein_chunks"] == 2  # a and b are one protein
+    inputs = pd.read_parquet(cat.root / "inputs.parquet")
+    assert sorted(inputs["label"]) == ["a", "b", "c"]
+    assert (
+        inputs.set_index("label").loc["a", "protein_hash"]
+        == inputs.set_index("label").loc["b", "protein_hash"]
+    )
+    assert (cat.root / "peptides.txt").read_text() == ""
+    assert "n_shards\t0" in (cat.root / "split_manifest.txt").read_text()

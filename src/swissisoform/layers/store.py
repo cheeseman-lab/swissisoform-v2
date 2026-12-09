@@ -84,6 +84,7 @@ class LayerStore:
         self.track_sources = dict(track_sources or {})
         self.pair_sources = dict(pair_sources or {})
         self.scalar_sources = dict(scalar_sources or {})
+        self._genome_cache: dict[tuple[str, str, str], list[dict]] = {}
 
     # ── writing ─────────────────────────────────────────────────────────────
 
@@ -151,6 +152,7 @@ class LayerStore:
             raise ValueError(f"{values.shape[0]} values for {offsets[-1]} bases")
         path = self.root / module / layer / f"{chrom}.npz"
         path.parent.mkdir(parents=True, exist_ok=True)
+        self._genome_cache.pop((module, layer, chrom), None)
         atomic_write(
             path,
             lambda tmp: np.savez_compressed(
@@ -272,12 +274,16 @@ class LayerStore:
     @cache  # noqa: B019 -- a chromosome's track is read once per store
     def _genome(self, module: str, layer: str, chrom: str) -> list[dict]:
         """The chromosome's file in every root (each unit writes the bases it needed)."""
+        cached = self._genome_cache.get((module, layer, chrom))
+        if cached is not None:
+            return cached
         out = []
         for r in self.roots:
             path = r / module / layer / f"{chrom}.npz"
             if path.exists():
                 with np.load(path, allow_pickle=False) as z:
                     out.append({k: z[k] for k in ("starts", "ends", "offsets", "values", "names")})
+        self._genome_cache[(module, layer, chrom)] = out
         return out
 
     def genome_track(

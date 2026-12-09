@@ -100,7 +100,8 @@ def collect(search_dirs: list[Path], out: Path, catalog: Path | None = None) -> 
 
         prots = pd.read_parquet(Path(catalog) / "proteins.parquet")
         proteins = dict(zip(prots["protein_hash"], prots["sequence"]))
-        write_peptides(proteins, by_dataset, store, "collect")
+        searched = set(Path(catalog, "peptides.txt").read_text().split())
+        write_peptides(proteins, by_dataset, store, "collect", searched)
     logger.info(
         "pepquery collect: %d psm_rank files -> %d validated peptides -> %s",
         len(rank_files), len(validated), out,

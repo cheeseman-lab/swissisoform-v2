@@ -45,9 +45,11 @@ from swissisoform.models import Gene, ORFType, TranslationInitiationSite
 try:
     from swissisoform.evidence.s1_domains.interproscan import is_real_functional_domain
 except ImportError:  # interproscan helper not yet available — degrade to "all real"
+
     def is_real_functional_domain(hit: dict[str, Any]) -> bool:
         """Fallback: treat every InterProScan hit as a real domain."""
         return True
+
 
 logger = logging.getLogger(__name__)
 
@@ -323,7 +325,10 @@ class Comparator:
         # scoring, ...) live only on the TIS pane — they have no canonical
         # counterpart, and comparing them against an empty dict would emit
         # spurious ``cmp_<module>_<field>_canonical = None`` columns.
-        for module_name, canonical_ann in gene.canonical_annotations.items():
+        # Protein modules: against this TIS's own canonical (the per-Tid protein its
+        # differential region is cut from), the gene's where none was annotated.
+        for module_name, gene_ann in gene.canonical_annotations.items():
+            canonical_ann = site.canonical_annotations.get(module_name, gene_ann)
             if not canonical_ann:
                 continue
             isoform_ann = site.isoform_annotations.get(module_name, {})
@@ -347,9 +352,17 @@ class Comparator:
         result.update(_categorical_changes(canonical, isoform, _PREDICTORS.get(module_name)))
 
         # Positional subsetting: filter to diff region coords.
-        hits = isoform.get("hits")
+        hits, hit_canonical = isoform.get("hits"), canonical
+        if module_name == "clinical":
+            # Clinical's hits are the gene's, as fetched; variant_intersection's
+            # copies carry this ORF's frame (isoform_protein_pos) and its
+            # canonical's (protein_pos), so the subset reads those.
+            vi = site.isoform_annotations.get("variant_intersection")
+            if isinstance(vi, dict) and isinstance(vi.get("hits"), list):
+                hits = vi["hits"]
+                hit_canonical = {"hits": hits}
         if isinstance(hits, list):
-            subset, source_pane = self._subset_hits(module_name, hits, canonical, site)
+            subset, source_pane = self._subset_hits(module_name, hits, hit_canonical, site)
             result["hits_in_diff_region"] = subset
             result["n_hits_in_diff_region"] = len(subset)
             if source_pane is not None:
@@ -364,8 +377,8 @@ class Comparator:
         # absent from the other form's hit set (a genuine gain/loss, not a
         # coordinate shift of a domain present on both panes).
         if module_name == "interproscan":
-            result["n_real_domains_changed_in_diff_region"] = (
-                self._n_real_domains_changed(canonical, isoform, site)
+            result["n_real_domains_changed_in_diff_region"] = self._n_real_domains_changed(
+                canonical, isoform, site
             )
 
         # Scope-A enrichment: diff-region annotations vs. shared-region.
@@ -487,9 +500,7 @@ class Comparator:
 
         other_keys = {_domain_key(h) for h in other_hits}
         return sum(
-            1
-            for h in this_hits
-            if _starts_in(h, start, end) and _domain_key(h) not in other_keys
+            1 for h in this_hits if _starts_in(h, start, end) and _domain_key(h) not in other_keys
         )
 
     def _shared_annotations(

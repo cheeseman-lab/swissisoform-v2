@@ -200,7 +200,7 @@ scripts/                       # thin CLI drivers over src
   slurm/                       # run.sbatch (orchestrator) + run_plm_embed / run_fold,
                                #   run_workflow.sbatch (Nextflow driver), activate_gpu_env.sh
 
-workflow/                      # Nextflow pipeline: main.nf, nextflow.config, merge.py
+workflow/                      # Nextflow pipeline: main.nf, nextflow.config, collect.py
 presets/                       # named runs (auto-discovered *.toml): cheeseman13
 website/                       # standalone Flask viewer (see below)
 tests/                         # pytest (~770 tests); regression/ = snapshot harness

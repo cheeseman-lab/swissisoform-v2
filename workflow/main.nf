@@ -208,13 +208,32 @@ process PEPQUERY_COLLECT {
 }
 
 
+// One row per protein of a chunk, from its module, SSE, mass-spec and GPU layers.
+process PROT_ANNOT {
+    tag "chunk ${chunk}"
+    label 'step'
+
+    input:
+    tuple val(chunk), path(steps, stageAs: 'steps/*'), path(catalog), path(sse, stageAs: 'sse/*'), path(validated), val(fold_ready), val(sae_ready)
+
+    output:
+    path "prot_annot_${chunk}.parquet"
+
+    script:
+    """
+    swissiso prot-annot --catalog ${catalog} --chunk ${chunk} \\
+        --layers steps/* sse/* --pepquery ${validated} --out prot_annot_${chunk}.parquet
+    """
+}
+
+
 process COMPARE {
     tag "shard ${shard}"
     label 'compare'
     publishDir "${params.outdir}", mode: 'copy'
 
     input:
-    tuple val(shard), path(shard_results, stageAs: 'shard_results/*'), path(catalog), path(protein_results, stageAs: 'protein_results/*'), path(validated), val(gpu_ready)
+    tuple val(shard), path(shard_results, stageAs: 'shard_results/*'), path(catalog), path(sse, stageAs: 'sse/*'), path(prot_annot, stageAs: 'prot_annot/*'), path(validated), val(gpu_ready)
 
     output:
     path "${params.campaign}_shard_${shard}"
@@ -222,13 +241,14 @@ process COMPARE {
     script:
     """
     swissiso compare --catalog ${catalog} --shard ${shard} \\
-        --layers shard_results/* protein_results/* \\
+        --layers shard_results/* sse/* --prot-annot prot_annot/* \\
         --pepquery ${validated} --out ${params.campaign}_shard_${shard}
     """
 }
 
 
-process MERGE {
+// prot_annot.parquet from the chunks, and all_paired.parquet from the shards.
+process COLLECT {
     label 'merge'
     publishDir "${params.outdir}/${params.campaign}", mode: 'copy',
         saveAs: { fn -> fn.replaceFirst(/^merged\//, '') }
@@ -236,14 +256,15 @@ process MERGE {
     input:
     path catalog, stageAs: "${params.campaign}"
     path shards
+    path prot_annot, stageAs: 'prot_annot/*'
 
     output:
     path 'merged/*'
 
     script:
     """
-    python ${params.repo}/workflow/merge.py --campaign ${params.campaign} \\
-        --output-root . --dest merged
+    python ${params.repo}/workflow/collect.py --campaign ${params.campaign} \\
+        --output-root . --dest merged --prot-annot prot_annot/*
     """
 }
 
@@ -274,11 +295,13 @@ workflow {
             LOCALIZATION(proteinUnits(chunks, 'localization')),
             SIGNALP(proteinUnits(chunks, 'signalp')),
             TARGETP(proteinUnits(chunks, 'targetp')),
-            DOMAINS(proteinUnits(chunks, 'domains')),
-            SSE(gpu_chunks.combine(catalog).combine(fold_done)
-                .map { f, c, r -> tuple(f, c, token('sse'), r) })
+            DOMAINS(proteinUnits(chunks, 'domains'))
         )
+        .groupTuple(size: 6)  // one directory per protein module, per chunk
+    sse_results = SSE(gpu_chunks.combine(catalog).combine(fold_done)
+            .map { f, c, r -> tuple(f, c, token('sse'), r) })
         .collect()
+        .ifEmpty([])
 
     // ── Shard modules: CPU-only ones start at once, GPU readers wait for their cache ──
     shards = catalog.flatMap { c -> (0..<catalogMeta(c).n_shards).collect { k -> tuple(c, k) } }
@@ -300,10 +323,17 @@ workflow {
     }
     validated = PEPQUERY_COLLECT(MASSSPEC_SEARCH(search_units).collect().ifEmpty([]), catalog)
 
-    // ── Compare per shard, then merge ──
+    // ── prot_annot per protein chunk, once its module, SSE, mass-spec and GPU layers exist ──
+    prot_annot = PROT_ANNOT(
+        protein_results.combine(catalog).combine(sse_results.map { [it] }).combine(validated)
+            .combine(fold_done).combine(sae_done)
+    ).collect()
+
+    // ── Compare per shard, then collect prot_annot.parquet and all_paired.parquet ──
     compared = COMPARE(
-        shard_results.combine(catalog).combine(protein_results.map { [it] }).combine(validated)
+        shard_results.combine(catalog).combine(sse_results.map { [it] })
+            .combine(prot_annot.map { [it] }).combine(validated)
             .combine(fold_done)   // compare reads the fold layers (structure)
     )
-    MERGE(catalog, compared.collect())
+    COLLECT(catalog, compared.collect().ifEmpty([]), prot_annot)
 }

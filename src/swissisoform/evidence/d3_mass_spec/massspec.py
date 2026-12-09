@@ -22,7 +22,6 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from swissisoform.config import PipelineConfig
 from swissisoform.contract import ORFType, diff_region_rule
 from swissisoform.models import DifferentialRegion
 
@@ -144,15 +143,12 @@ def tryptic_digest(
 
 
 def diagnostic_peptides(
-    protein: str,
+    digest: list[dict[str, Any]],
     *,
     orf_type: ORFType | None = None,
     diff_region: DifferentialRegion | None = None,
-    missed_cleavages: int = 1,
-    min_length: int = 7,
-    max_length: int = 30,
 ) -> list[dict[str, Any]]:
-    """Tryptic peptides scoped to the isoform's diagnostic region, plus NME variants.
+    """The protein's tryptic peptides (*digest*) scoped to its diagnostic region, plus NME variants.
 
     Restricts the full digest to the peptides that discriminate the isoform from
     its canonical, per the ORF type's differential-region rule:
@@ -172,12 +168,7 @@ def diagnostic_peptides(
     so the mature Met-excised proteoform is searchable. Every dict carries an
     ``nme`` flag (``False`` on the Met-retained forms).
     """
-    full = tryptic_digest(
-        protein,
-        missed_cleavages=missed_cleavages,
-        min_length=min_length,
-        max_length=max_length,
-    )
+    full = digest
 
     if orf_type is None:
         kept = full
@@ -222,227 +213,6 @@ def diagnostic_peptides(
     return out
 
 
-class MassSpecModule:
-    """Mass spectrometry validation module (``annotate(protein, ...) -> dict``).
-
-    Performs in-silico tryptic digestion to find peptides with their positions
-    in the protein, marks peptides unique to the isoform (not found in canonical
-    digest), and optionally validates against pre-computed PepQuery2 results.
-
-    Attributes:
-        MODULE_NAME: Unique module identifier.
-        OUTPUT_COLUMNS: Column names produced (prefixed with MODULE_NAME_).
-        SCOPE: Module scope ('C' for per-site classification).
-    """
-
-    MODULE_NAME: str = "massspec"
-    OUTPUT_COLUMNS: list[str] = ["massspec_hits", "massspec_summary"]
-    SCOPE: str = "C"
-
-    def __init__(
-        self,
-        config: PipelineConfig,
-        validated_peptides: dict[str, dict[str, dict[str, Any]]]
-        | dict[str, set[str]]
-        | None = None,
-    ) -> None:
-        """Initialize with pipeline configuration.
-
-        Args:
-            config: Pipeline configuration.
-            validated_peptides: Optional pre-computed PepQuery results — a dict
-                mapping ``gene_name -> {peptide: {hyperscore, pvalue, n_psms}}``
-                (the shape :func:`precompute_pepquery` now returns). A legacy
-                ``gene_name -> set[peptide]`` mapping is also accepted for
-                membership-only validation (per-PSM metrics then report as
-                ``None``).
-        """
-        self.config = config
-        self.validated_peptides = validated_peptides or {}
-
-    def _tryptic_digest(
-        self,
-        protein: str,
-        missed_cleavages: int = 1,
-        min_length: int = 7,
-        max_length: int = 30,
-    ) -> list[dict[str, Any]]:
-        """Instance wrapper around :func:`tryptic_digest` (kept for callers/tests)."""
-        return tryptic_digest(
-            protein,
-            missed_cleavages=missed_cleavages,
-            min_length=min_length,
-            max_length=max_length,
-        )
-
-    def annotate(
-        self,
-        protein: str,
-        canonical_protein: str | None = None,
-        gene_name: str | None = None,
-        orf_type: ORFType | None = None,
-        diff_region: DifferentialRegion | None = None,
-    ) -> dict[str, Any]:
-        """Compute mass spectrometry annotations for a protein.
-
-        When *canonical_protein* is ``None`` (unknown), ``unique_to_isoform``
-        is set to ``None`` for every peptide — NOT ``False`` — because we
-        cannot tell whether a peptide is unique without the canonical digest.
-        Summary ``unique_peptides`` is also ``None`` in that case.
-
-        Args:
-            protein: Isoform protein sequence.
-            canonical_protein: Canonical protein sequence for uniqueness
-                comparison. ``None`` means "unknown" (output will not claim
-                uniqueness). Empty string is treated as unknown.
-            gene_name: Gene name for PepQuery result lookup. ``None``/empty
-                means "unknown" (no validation performed).
-            orf_type: ORF type of the isoform. When provided, the isoform digest
-                is scoped to the diagnostic region (extension / N-terminal start)
-                and Met-excised (NME) variants are emitted. ``None`` (the
-                canonical call and legacy callers) digests the whole protein.
-            diff_region: Differential-region coordinates, used to scope the
-                extension digest. Ignored when ``orf_type`` is ``None``.
-
-        Returns:
-            Dict with keys 'hits' (list of peptide dicts) and 'summary' (stats dict).
-        """
-        isoform_peptides = diagnostic_peptides(
-            protein, orf_type=orf_type, diff_region=diff_region
-        )
-
-        # Normalize missing values — empty string is treated as "unknown"
-        canonical_known = bool(canonical_protein)
-        gene_known = bool(gene_name)
-
-        if not canonical_known:
-            logger.debug(
-                "MassSpec.annotate called without canonical_protein — "
-                "unique_to_isoform will be None (unknown) for every peptide"
-            )
-
-        # pepquery_run is True only when a validated-peptide cache was
-        # provided at init *and* contains an entry for this gene.  An
-        # empty cache means PepQuery2 was never precomputed — downstream
-        # consumers (scoring D3) should treat ``validated_peptides == 0``
-        # as "cannot evaluate" rather than "no evidence".
-        pepquery_run = gene_known and gene_name in self.validated_peptides
-
-        if not isoform_peptides:
-            return {
-                "hits": [],
-                "summary": {
-                    "total_peptides": 0,
-                    "unique_peptides": 0 if canonical_known else None,
-                    "validated_peptides": 0 if pepquery_run else None,
-                    "min_peptide_length": None,
-                    "max_peptide_length": None,
-                    "pepquery_run": pepquery_run,
-                    "best_hyperscore": None,
-                    "min_pvalue": None,
-                    "total_psms": None,
-                },
-            }
-
-        # Build canonical peptide set for uniqueness check
-        canonical_pep_seqs: set[str] = set()
-        if canonical_known:
-            canonical_digested = self._tryptic_digest(canonical_protein)
-            canonical_pep_seqs = {p["peptide"] for p in canonical_digested}
-
-        # Get validated peptides for this gene.  Only non-empty when PepQuery2
-        # has actually been precomputed for this gene.  New callers pass a
-        # ``{peptide: {hyperscore, pvalue, n_psms}}`` map; legacy callers (older
-        # tests) may pass a bare ``set`` — both support ``in`` membership, and
-        # the per-PSM metrics are read only when a dict is present.
-        gene_validated: Any = (
-            self.validated_peptides.get(gene_name, {}) if gene_known else {}
-        )
-
-        # Annotate each peptide
-        hits: list[dict[str, Any]] = []
-        unique_count = 0
-        validated_count = 0
-
-        for pep in isoform_peptides:
-            # unique is None (unknown) when canonical is missing — NOT False
-            if canonical_known:
-                unique = pep["peptide"] not in canonical_pep_seqs
-            else:
-                unique = None
-
-            # validated is None (unknown) when PepQuery2 was never
-            # precomputed for this gene — NOT False.  False would wrongly
-            # claim evidence absence when we simply haven't searched.
-            if pepquery_run:
-                validated = pep["peptide"] in gene_validated
-            else:
-                validated = None
-
-            if unique is True:
-                unique_count += 1
-            # Scoped to unique peptides, matching D3's numerator exactly (which
-            # requires unique_to_isoform AND validated). Counting every validated
-            # peptide let a validated non-unique one — a junction-variant peptide
-            # the canonical also produces — inflate the site headline above both
-            # the unique total and the score it claims to summarise.
-            if unique is True and validated is True:
-                validated_count += 1
-
-            # Per-PSM confidence for a validated peptide (graded MS evidence,
-            # not just a boolean): best hyperscore, most-significant p-value,
-            # and the number of independent spectra that matched it.
-            psm = (
-                gene_validated.get(pep["peptide"])
-                if (validated and isinstance(gene_validated, dict))
-                else None
-            )
-
-            hits.append(
-                {
-                    "peptide": pep["peptide"],
-                    "pos": pep["pos"],
-                    "end": pep["end"],
-                    "length": pep["length"],
-                    "unique_to_isoform": unique,
-                    "validated": validated,
-                    "nme": pep.get("nme", False),
-                    "pepquery_hyperscore": psm.get("hyperscore") if psm else None,
-                    "pepquery_pvalue": psm.get("pvalue") if psm else None,
-                    "pepquery_n_psms": psm.get("n_psms") if psm else None,
-                }
-            )
-
-        lengths = [h["length"] for h in hits]
-        # Whole-protein confidence roll-up over the validated peptides.
-        psm_scores = [
-            h["pepquery_hyperscore"] for h in hits if h["pepquery_hyperscore"] is not None
-        ]
-        psm_pvals = [
-            h["pepquery_pvalue"] for h in hits if h["pepquery_pvalue"] is not None
-        ]
-        psm_counts = [
-            h["pepquery_n_psms"] for h in hits if h["pepquery_n_psms"] is not None
-        ]
-        summary = {
-            "total_peptides": len(hits),
-            "unique_peptides": unique_count if canonical_known else None,
-            # Unique-scoped, so None (unknown) — never 0 — when the canonical is
-            # missing and uniqueness itself is unknown, mirroring unique_peptides.
-            "validated_peptides": (
-                validated_count if (pepquery_run and canonical_known) else None
-            ),
-            "min_peptide_length": min(lengths),
-            "max_peptide_length": max(lengths),
-            "pepquery_run": pepquery_run,
-            "best_hyperscore": max(psm_scores) if psm_scores else None,
-            "min_pvalue": min(psm_pvals) if psm_pvals else None,
-            "total_psms": sum(psm_counts) if psm_counts else None,
-        }
-
-        return {"hits": hits, "summary": summary}
-
-
 # ---------------------------------------------------------------------------
 # PepQuery2 precompute
 # ---------------------------------------------------------------------------
@@ -470,12 +240,14 @@ def collect_unique_peptides(
             iso = {
                 p["peptide"]
                 for p in diagnostic_peptides(
-                    site.isoform_protein,
+                    tryptic_digest(
+                        site.isoform_protein,
+                        missed_cleavages=missed_cleavages,
+                        min_length=min_length,
+                        max_length=max_length,
+                    ),
                     orf_type=site.orf_type,
                     diff_region=site.diff_region,
-                    missed_cleavages=missed_cleavages,
-                    min_length=min_length,
-                    max_length=max_length,
                 )
             }
             can = {

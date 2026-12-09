@@ -220,12 +220,15 @@ class TestOneSidedCategorical:
                     orf_type=ORFType.EXTENDED,
                     isoform_protein="MKMAA",
                     diff_region=DifferentialRegion(
-                        isoform_start=0, isoform_end=2, sequence="MK",
+                        isoform_start=0,
+                        isoform_end=2,
+                        sequence="MK",
                         confidence="tail_verified",
                     ),
                     isoform_annotations={
                         "targetp": {
-                            "targetp_prediction": "noTP", "targetp_ctp_prob": None,
+                            "targetp_prediction": "noTP",
+                            "targetp_ctp_prob": None,
                             "targetp_cleavage_site": None,
                         }
                     },
@@ -233,7 +236,8 @@ class TestOneSidedCategorical:
             ],
             canonical_annotations={
                 "targetp": {
-                    "targetp_prediction": "noTP", "targetp_ctp_prob": None,
+                    "targetp_prediction": "noTP",
+                    "targetp_ctp_prob": None,
                     "targetp_cleavage_site": None,
                 }
             },
@@ -343,6 +347,52 @@ class TestPositionalSubset:
         assert cmp["hits_in_diff_region"][0]["variant_id"] == "v_in_lost"
         assert cmp["hits_source_pane"] == "canonical"
 
+    def test_deltas_use_the_tis_own_canonical(self):
+        site = _make_site(
+            orf_type=ORFType.EXTENDED,
+            isoform_protein="MXXMAAAAAA",
+            diff_region=None,
+            isoform_annotations={"biophysics": {"pI": 7.0}},
+        )
+        site.canonical_annotations["biophysics"] = {"pI": 6.0}
+        gene = _make_gene(
+            "MAAAAAA", tis_sites=[site], canonical_annotations={"biophysics": {"pI": 5.0}}
+        )
+        Comparator().compare([gene])
+        assert site.comparison["biophysics"]["pI_delta"] == 1.0
+
+    def test_clinical_subset_reads_variant_intersection_hits(self):
+        """Clinical's own hits are the gene's; the ORF-frame copies are variant_intersection's."""
+        gene = _make_gene(
+            "MAAAAAA",
+            tis_sites=[
+                _make_site(
+                    orf_type=ORFType.EXTENDED,
+                    isoform_protein="MXXYYZZZKMAAAAAA",
+                    diff_region=DifferentialRegion(
+                        isoform_start=0,
+                        isoform_end=9,
+                        sequence="MXXYYZZZK",
+                        confidence="tail_verified",
+                    ),
+                    isoform_annotations={
+                        "clinical": {"hits": [{"variant_id": "v1"}], "summary": {}},
+                        "variant_intersection": {
+                            "hits": [{"variant_id": "v1", "isoform_protein_pos": 3}]
+                        },
+                    },
+                )
+            ],
+            canonical_annotations={"clinical": {"hits": [{"variant_id": "v1"}], "summary": {}}},
+        )
+        Comparator().compare([gene])
+        cmp = gene.tis_sites[0].comparison["clinical"]
+        assert [h["variant_id"] for h in cmp["hits_in_diff_region"]] == ["v1"]
+        assert (
+            "isoform_protein_pos"
+            not in gene.tis_sites[0].isoform_annotations["clinical"]["hits"][0]
+        )
+
     def test_truncation_massspec_does_not_credit_canonical_peptides(self):
         """D3 fix: canonical lost-region peptides are NOT isoform existence evidence.
 
@@ -416,9 +466,7 @@ class TestRealDomainsChanged:
                     },
                 )
             ],
-            canonical_annotations={
-                "interproscan": {"hits": [], "summary": {"status": "ok"}}
-            },
+            canonical_annotations={"interproscan": {"hits": [], "summary": {"status": "ok"}}},
         )
         Comparator().compare([gene])
         cmp = gene.tis_sites[0].comparison["interproscan"]
@@ -484,9 +532,7 @@ class TestRealDomainsChanged:
                     },
                 )
             ],
-            canonical_annotations={
-                "interproscan": {"hits": [], "summary": {"status": "ok"}}
-            },
+            canonical_annotations={"interproscan": {"hits": [], "summary": {"status": "ok"}}},
         )
         Comparator().compare([gene])
         cmp = gene.tis_sites[0].comparison["interproscan"]
@@ -514,9 +560,7 @@ class TestRealDomainsChanged:
                     },
                 )
             ],
-            canonical_annotations={
-                "interproscan": {"hits": [], "summary": {"status": "ok"}}
-            },
+            canonical_annotations={"interproscan": {"hits": [], "summary": {"status": "ok"}}},
         )
         Comparator().compare([gene])
         cmp = gene.tis_sites[0].comparison["interproscan"]

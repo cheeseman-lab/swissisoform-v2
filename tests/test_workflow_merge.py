@@ -1,6 +1,6 @@
 """Coverage accounting for the genome-wide campaign merge.
 
-``workflow/merge.py`` is the last gate before a genome-wide catalog
+``workflow/collect.py`` is the last gate before a genome-wide catalog
 becomes the substrate everything downstream calibrates on, so the cases that must
 never pass silently — a failed shard, a stale re-split, a GPU precompute hole —
 are pinned here. The script lives outside the package, so it is loaded by path.
@@ -16,7 +16,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-MERGE_PY = Path(__file__).resolve().parents[1] / "workflow" / "merge.py"
+MERGE_PY = Path(__file__).resolve().parents[1] / "workflow" / "collect.py"
 
 
 def _load_merge():
@@ -377,3 +377,18 @@ def test_shards_without_a_registry_hash_are_not_pinned(campaign: Path, monkeypat
     code, _ = run(campaign)
     assert code == 0
     assert pinned == [False]
+
+
+def test_prot_annot_collects_every_catalog_protein_once(campaign: Path, tmp_path: Path) -> None:
+    src = campaign / CAMPAIGN
+    pd.DataFrame({"protein_hash": ["a", "b", "c"]}).to_parquet(src / "proteins.parquet")
+    chunks = []
+    for i, hashes in enumerate((["b", "a"], ["c"])):
+        chunks.append(tmp_path / f"prot_annot_{i}.parquet")
+        pd.DataFrame({"protein_hash": hashes, "length": [1] * len(hashes)}).to_parquet(chunks[-1])
+    dest = tmp_path / "merged"
+    assert merge.collect_prot_annot(chunks, src, dest) == 0
+    assert list(pd.read_parquet(dest / "prot_annot.parquet")["protein_hash"]) == ["a", "b", "c"]
+    # A protein missing, or listed twice, fails the collect.
+    assert merge.collect_prot_annot(chunks[:1], src, tmp_path / "m2") == 1
+    assert merge.collect_prot_annot([chunks[0], chunks[0], chunks[1]], src, tmp_path / "m3") == 1

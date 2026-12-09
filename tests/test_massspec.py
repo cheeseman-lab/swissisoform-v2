@@ -3,27 +3,27 @@
 from __future__ import annotations
 
 from swissisoform.assembly import install_initiator_met
+from swissisoform.compare.massspec import MassSpecCompare
 from swissisoform.contract import ORFType
 from swissisoform.evidence.d3_mass_spec.massspec import (
-    MassSpecModule,
     diagnostic_peptides,
+    tryptic_digest,
 )
 from swissisoform.models import DifferentialRegion
 
 
-class TestMassSpecModule:
-    """Tests for MassSpecModule."""
+class TestMassSpecCompare:
+    """Tests for MassSpecCompare (mass spec's ORF logic, in compare)."""
 
     def test_tryptic_digest_simple(self, config):
         """Digest a protein with clear cleavage sites, verify expected peptides."""
-        module = MassSpecModule(config)
         # MAAAAAALLLLLLLRBBBBBBBBR*
         # R at index 14 and R at index 23
         # 0-missed: MAAAAAALLLLLLR (0-15, 15 AA), BBBBBBBBBR (15-24, 9 AA) — wait,
         # need no K/R in internal fragments. Use only R as cleavage.
         # Protein with exactly two R cleavage sites and no K:
         protein = "MAAAAAALLLLLLLRBBBBBBBBR*"
-        peptides = module._tryptic_digest(protein)
+        peptides = tryptic_digest(protein)
         pep_seqs = [p["peptide"] for p in peptides]
         # 0-missed cleavages:
         assert "MAAAAAALLLLLLLR" in pep_seqs  # pos 0-15, 15 AA
@@ -33,12 +33,11 @@ class TestMassSpecModule:
 
     def test_tryptic_digest_kp_exception(self, config):
         """K followed by P should NOT be a cleavage site."""
-        module = MassSpecModule(config)
         # MAAAAAAKPBBBBBBBR — K at index 7 followed by P, not a site.
         # R at index 16 is a site.
         # Only cleavage at R(16), so 0-missed: MAAAAAAKPBBBBBBBR (0-17, 17 AA)
         protein = "MAAAAAAKPBBBBBBBR"
-        peptides = module._tryptic_digest(protein)
+        peptides = tryptic_digest(protein)
         pep_seqs = [p["peptide"] for p in peptides]
         # The whole protein should be one peptide (0-missed cleavage)
         assert "MAAAAAAKPBBBBBBBR" in pep_seqs
@@ -47,9 +46,8 @@ class TestMassSpecModule:
 
     def test_tryptic_digest_positions(self, config):
         """Verify pos and end fields match where peptide appears in sequence."""
-        module = MassSpecModule(config)
         protein = "MAAAAAALLLLLLLRKKKKKKKR*"
-        peptides = module._tryptic_digest(protein)
+        peptides = tryptic_digest(protein)
         seq = protein.rstrip("*").upper()
         for pep in peptides:
             assert seq[pep["pos"] : pep["end"]] == pep["peptide"]
@@ -57,11 +55,10 @@ class TestMassSpecModule:
 
     def test_tryptic_digest_min_max_length(self, config):
         """Very short and very long peptides should be filtered out."""
-        module = MassSpecModule(config)
         # Short peptides: MR (2 AA) at start, then a long stretch
         # R at index 1 → fragment "MR" (len 2, filtered), then rest
         protein = "MR" + "A" * 35 + "R"
-        peptides = module._tryptic_digest(protein, missed_cleavages=0)
+        peptides = tryptic_digest(protein, missed_cleavages=0)
         for pep in peptides:
             assert pep["length"] >= 7
             assert pep["length"] <= 30
@@ -72,7 +69,7 @@ class TestMassSpecModule:
 
     def test_annotate_returns_hits_and_summary(self, config):
         """annotate should return dict with 'hits' and 'summary' keys."""
-        module = MassSpecModule(config)
+        module = MassSpecCompare()
         protein = "MAAAAAALLLLLLLRKKKKKKKR*"
         result = module.annotate(protein)
         assert "hits" in result
@@ -86,7 +83,7 @@ class TestMassSpecModule:
 
     def test_unique_to_isoform(self, config):
         """Peptides not found in canonical digest should be flagged unique."""
-        module = MassSpecModule(config)
+        module = MassSpecCompare()
         # Isoform has an extra N-terminal region
         canonical = "MAAAAAALLLLLLLRKKKKKKKR*"
         isoform = "MXXXXXXLLLLLLLR" + canonical.rstrip("*") + "*"
@@ -106,7 +103,7 @@ class TestMassSpecModule:
         didn't provide a canonical, and would look identical to "peptide
         is in canonical".
         """
-        module = MassSpecModule(config)
+        module = MassSpecCompare()
         protein = "MAAAAAALLLLLLLRKKKKKKKR*"
         result = module.annotate(protein)
         for hit in result["hits"]:
@@ -118,12 +115,11 @@ class TestMassSpecModule:
         """Peptides in validated_peptides dict should be marked validated."""
         protein = "MAAAAAALLLLLLLRKKKKKKKR*"
         # First get the peptides to know what to validate
-        module_probe = MassSpecModule(config)
-        probe_result = module_probe._tryptic_digest(protein)
+        probe_result = tryptic_digest(protein)
         first_pep = probe_result[0]["peptide"]
 
         validated = {"TESTGENE": {first_pep}}
-        module = MassSpecModule(config, validated_peptides=validated)
+        module = MassSpecCompare(validated_peptides=validated)
         # A canonical is required for the unique-scoped count: without one,
         # uniqueness is unknown and the summary reports None, not a number.
         result = module.annotate(protein, canonical_protein="MQQQQQR*", gene_name="TESTGENE")
@@ -138,8 +134,8 @@ class TestMassSpecModule:
         truth is that we cannot tell which peptides are unique at all.
         """
         protein = "MAAAAAALLLLLLLRKKKKKKKR*"
-        first_pep = MassSpecModule(config)._tryptic_digest(protein)[0]["peptide"]
-        module = MassSpecModule(config, validated_peptides={"TESTGENE": {first_pep}})
+        first_pep = tryptic_digest(protein)[0]["peptide"]
+        module = MassSpecCompare(validated_peptides={"TESTGENE": {first_pep}})
         result = module.annotate(protein, gene_name="TESTGENE")
         assert result["summary"]["pepquery_run"] is True
         assert result["summary"]["unique_peptides"] is None
@@ -153,9 +149,9 @@ class TestMassSpecModule:
         both the unique total and the score it summarises.
         """
         protein = "MAAAAAALLLLLLLRKKKKKKKR*"
-        shared_pep = MassSpecModule(config)._tryptic_digest(protein)[0]["peptide"]
+        shared_pep = tryptic_digest(protein)[0]["peptide"]
         # Same peptide in the canonical digest -> not unique, but validated.
-        module = MassSpecModule(config, validated_peptides={"TESTGENE": {shared_pep}})
+        module = MassSpecCompare(validated_peptides={"TESTGENE": {shared_pep}})
         result = module.annotate(protein, canonical_protein=protein, gene_name="TESTGENE")
         assert any(h["validated"] and h["unique_to_isoform"] is False for h in result["hits"])
         assert result["summary"]["validated_peptides"] == 0
@@ -164,7 +160,7 @@ class TestMassSpecModule:
         """Empty string returns empty hits; unique/validated are None (unknown)
         when no canonical/gene was supplied.
         """
-        module = MassSpecModule(config)
+        module = MassSpecCompare()
         result = module.annotate("")
         assert result["hits"] == []
         assert result["summary"]["total_peptides"] == 0
@@ -183,7 +179,7 @@ class TestMassSpecModule:
         empty).  Only an actual PepQuery2 precompute should make
         ``pepquery_run`` True.
         """
-        module = MassSpecModule(config)
+        module = MassSpecCompare()
         result = module.annotate("", canonical_protein="MKKKKK*", gene_name="GENE")
         assert result["hits"] == []
         assert result["summary"]["unique_peptides"] == 0
@@ -193,11 +189,8 @@ class TestMassSpecModule:
     def test_validated_peptides_marks_pepquery_run(self, config):
         """Providing a validated-peptides cache flips ``pepquery_run`` True."""
         protein = "MAAAAAALLLLLLLRKKKKKKKR*"
-        module_probe = MassSpecModule(config)
-        first_pep = module_probe._tryptic_digest(protein)[0]["peptide"]
-        module = MassSpecModule(
-            config, validated_peptides={"TESTGENE": {first_pep}}
-        )
+        first_pep = tryptic_digest(protein)[0]["peptide"]
+        module = MassSpecCompare(validated_peptides={"TESTGENE": {first_pep}})
         result = module.annotate(protein, canonical_protein="MQQQQQR*", gene_name="TESTGENE")
         assert result["summary"]["pepquery_run"] is True
         assert result["summary"]["validated_peptides"] >= 1
@@ -205,13 +198,9 @@ class TestMassSpecModule:
     def test_per_psm_metrics_threaded(self, config):
         """New dict schema: per-PSM confidence reaches hits + summary roll-up."""
         protein = "MAAAAAALLLLLLLRKKKKKKKR*"
-        first_pep = MassSpecModule(config)._tryptic_digest(protein)[0]["peptide"]
-        validated = {
-            "TESTGENE": {
-                first_pep: {"hyperscore": 55.0, "pvalue": 1e-4, "n_psms": 3}
-            }
-        }
-        module = MassSpecModule(config, validated_peptides=validated)
+        first_pep = tryptic_digest(protein)[0]["peptide"]
+        validated = {"TESTGENE": {first_pep: {"hyperscore": 55.0, "pvalue": 1e-4, "n_psms": 3}}}
+        module = MassSpecCompare(validated_peptides=validated)
         result = module.annotate(protein, gene_name="TESTGENE")
         hit = next(h for h in result["hits"] if h["peptide"] == first_pep)
         assert hit["pepquery_hyperscore"] == 55.0
@@ -224,8 +213,8 @@ class TestMassSpecModule:
     def test_legacy_set_schema_still_validates(self, config):
         """A legacy set-based cache still marks validation; PSM metrics are None."""
         protein = "MAAAAAALLLLLLLRKKKKKKKR*"
-        first_pep = MassSpecModule(config)._tryptic_digest(protein)[0]["peptide"]
-        module = MassSpecModule(config, validated_peptides={"TESTGENE": {first_pep}})
+        first_pep = tryptic_digest(protein)[0]["peptide"]
+        module = MassSpecCompare(validated_peptides={"TESTGENE": {first_pep}})
         result = module.annotate(protein, gene_name="TESTGENE")
         hit = next(h for h in result["hits"] if h["peptide"] == first_pep)
         assert hit["validated"] is True
@@ -234,12 +223,12 @@ class TestMassSpecModule:
 
     def test_module_scope(self, config):
         """Module SCOPE should be 'C'."""
-        module = MassSpecModule(config)
+        module = MassSpecCompare()
         assert module.SCOPE == "C"
 
     def test_annotate_pure_function(self, config):
         """Two calls with same input should produce identical results."""
-        module = MassSpecModule(config)
+        module = MassSpecCompare()
         protein = "MAAAAAALLLLLLLRKKKKKKKR*"
         result1 = module.annotate(protein)
         result2 = module.annotate(protein)
@@ -250,11 +239,12 @@ class TestMassSpecModule:
         ``pepquery_run=True, validated_peptides=0`` — not pepquery_run=False.
 
         Pre-fix, ``_regroup_by_gene`` skipped genes with no validated peptides,
-        so MassSpecModule couldn't tell "queried + no MS evidence" from "never
+        so MassSpecCompare couldn't tell "queried + no MS evidence" from "never
         queried" — and D3 returned None instead of False for TRNT1 / CDC34 /
         SRSF2.
         """
         from swissisoform.evidence.d3_mass_spec.massspec import _regroup_by_gene
+
         peptide_to_genes = {
             "PEPONE": {"GENE_A"},
             "PEPTWO": {"GENE_A", "GENE_B"},
@@ -274,12 +264,12 @@ class TestMassSpecModule:
         assert set(out["GENE_A"]) == {"PEPONE", "PEPTWO"}
         assert set(out["GENE_B"]) == {"PEPTWO"}
 
-        # And downstream: MassSpecModule on GENE_C now correctly reports
+        # And downstream: MassSpecCompare on GENE_C now correctly reports
         # pepquery_run=True (it ran) + validated_peptides=0 (found nothing) —
         # distinct from None, which means it never ran. The canonical is supplied
         # because the count is unique-scoped: without one, uniqueness is unknown
         # and the answer is None for a third reason.
-        module = MassSpecModule(config, validated_peptides=out)
+        module = MassSpecCompare(validated_peptides=out)
         result = module.annotate(
             "MAAAAAALLLLLLLRKKKKKKKR*", canonical_protein="MQQQQQR*", gene_name="GENE_C"
         )
@@ -318,12 +308,12 @@ class TestDiagnosticPeptides:
         from swissisoform.evidence.d3_mass_spec.massspec import tryptic_digest
 
         full = {p["peptide"] for p in tryptic_digest(self.PROT)}
-        out = diagnostic_peptides(self.PROT, orf_type=None)
+        out = diagnostic_peptides(tryptic_digest(self.PROT), orf_type=None)
         assert {p["peptide"] for p in out} == full
         assert all(p["nme"] is False for p in out)
 
     def test_truncated_keeps_only_start_peptides(self):
-        out = diagnostic_peptides(self.PROT, orf_type=ORFType.TRUNCATED)
+        out = diagnostic_peptides(tryptic_digest(self.PROT), orf_type=ORFType.TRUNCATED)
         # Every kept peptide starts at the new initiator (pos 0) or is its
         # Met-excised twin (pos 1) — nothing downstream of the first cleavage.
         assert {p["pos"] for p in out} <= {0, 1}
@@ -333,19 +323,18 @@ class TestDiagnosticPeptides:
         # Extension = isoform[0:10]; the junction peptide MGATPPGDPTR (0–11)
         # overlaps it and must be kept; the downstream KAAAA… peptide must not.
         dr = DifferentialRegion(isoform_start=0, isoform_end=10)
-        out = diagnostic_peptides(self.PROT, orf_type=ORFType.EXTENDED, diff_region=dr)
+        out = diagnostic_peptides(
+            tryptic_digest(self.PROT), orf_type=ORFType.EXTENDED, diff_region=dr
+        )
         kept = {p["peptide"] for p in out}
         assert any(p.startswith("MGATPP") for p in kept)  # junction-spanning
-        assert all(
-            p["pos"] < 10 and p["end"] > 0 for p in out if not p["nme"]
-        )
+        assert all(p["pos"] < 10 and p["end"] > 0 for p in out if not p["nme"])
 
     def test_extended_without_diff_region_falls_back_to_full(self):
-        full = {
-            p["peptide"]
-            for p in diagnostic_peptides(self.PROT, orf_type=None)
-        }
-        out = diagnostic_peptides(self.PROT, orf_type=ORFType.EXTENDED, diff_region=None)
+        full = {p["peptide"] for p in diagnostic_peptides(tryptic_digest(self.PROT), orf_type=None)}
+        out = diagnostic_peptides(
+            tryptic_digest(self.PROT), orf_type=ORFType.EXTENDED, diff_region=None
+        )
         # Same peptide set as a full digest (NME variants aside).
         assert {p["peptide"] for p in out if not p["nme"]} == full
 
@@ -353,12 +342,12 @@ class TestDiagnosticPeptides:
         from swissisoform.evidence.d3_mass_spec.massspec import tryptic_digest
 
         full = {p["peptide"] for p in tryptic_digest(self.PROT)}
-        out = diagnostic_peptides(self.PROT, orf_type=ORFType.UORF)
+        out = diagnostic_peptides(tryptic_digest(self.PROT), orf_type=ORFType.UORF)
         # Whole-isoform ORFs keep the full digest (all unique by definition).
         assert full <= {p["peptide"] for p in out}
 
     def test_nme_variant_emitted_for_substrate_second_residue(self):
-        out = diagnostic_peptides(self.PROT, orf_type=ORFType.TRUNCATED)
+        out = diagnostic_peptides(tryptic_digest(self.PROT), orf_type=ORFType.TRUNCATED)
         nme = [p for p in out if p["nme"]]
         assert nme, "expected a Met-excised variant (residue 2 = G)"
         for p in nme:
@@ -370,21 +359,76 @@ class TestDiagnosticPeptides:
     def test_no_nme_when_second_residue_not_substrate(self):
         # Second residue K is not an NME substrate.
         prot = "MKAAAAAAAAR"
-        out = diagnostic_peptides(prot, orf_type=ORFType.TRUNCATED)
+        out = diagnostic_peptides(tryptic_digest(prot), orf_type=ORFType.TRUNCATED)
         assert all(p["nme"] is False for p in out)
 
     def test_annotate_passes_orf_context(self, config):
         """annotate() scoped by orf_type matches the helper's isoform set."""
-        module = MassSpecModule(config)
+        module = MassSpecCompare()
         dr = DifferentialRegion(isoform_start=0, isoform_end=10)
-        result = module.annotate(
-            self.PROT, orf_type=ORFType.EXTENDED, diff_region=dr
-        )
+        result = module.annotate(self.PROT, orf_type=ORFType.EXTENDED, diff_region=dr)
         expected = {
             p["peptide"]
             for p in diagnostic_peptides(
-                self.PROT, orf_type=ORFType.EXTENDED, diff_region=dr
+                tryptic_digest(self.PROT), orf_type=ORFType.EXTENDED, diff_region=dr
             )
         }
         assert {h["peptide"] for h in result["hits"]} == expected
         assert all("nme" in h for h in result["hits"])
+
+
+def test_layer_digest_round_trips_with_evidence(tmp_path):
+    """massspec/peptides holds each protein's tryptic_digest; psms keeps its own status."""
+    from swissisoform.hashing import protein_hash
+    from swissisoform.layers import LayerStore
+    from swissisoform.layers.massspec import (
+        read_digest,
+        read_validated,
+        write_peptides,
+        write_psms,
+    )
+
+    prot = "MAAAAAALLLLLLLRKKKKKKKRGGGGGGGGK"
+    digest = tryptic_digest(prot)
+    found, missed = digest[0]["peptide"], digest[1]["peptide"]
+    metrics = {"hyperscore": 30.0, "n_psms": 2, "pvalue": 1e-4}
+    store = LayerStore(tmp_path)
+    write_psms({found: metrics}, store, "collect")
+    write_peptides(
+        {protein_hash(prot): prot},
+        {(found, "ds1"): metrics},
+        store,
+        "collect",
+        searched={found, missed},
+    )
+    assert read_digest(store, protein_hash(prot)) == digest
+    assert read_digest(store, "absent") is None
+    assert read_validated(store, [found]) == {found: metrics}
+    attrs = dict(
+        zip(store.rows("massspec", "peptides")["name"], store.rows("massspec", "peptides")["attrs"])
+    )
+    assert attrs[found]["searched"] is True and attrs[found]["n_psms"] == 2
+    assert attrs[missed]["searched"] is True and attrs[missed]["n_psms"] == 0
+    assert all(a["searched"] is False for n, a in attrs.items() if n not in (found, missed))
+    assert store.status("massspec", "psms", found) == "ok"
+
+
+def test_compare_reads_the_same_with_a_layer_digest(tmp_path):
+    """MassSpecCompare gives one dict whether the digest is inline or from the layer."""
+    from swissisoform.hashing import protein_hash
+    from swissisoform.layers import LayerStore
+    from swissisoform.layers.massspec import read_digest, write_peptides
+
+    iso, can = "MQQKAAAAAAALLLLLLLRKKKKKKKR", "MAAAAAALLLLLLLRKKKKKKKR"
+    store = LayerStore(tmp_path)
+    write_peptides({protein_hash(p): p for p in (iso, can)}, {}, store, "collect")
+    from_layer = MassSpecCompare(digest=lambda p: read_digest(store, protein_hash(p)))
+    dr = DifferentialRegion(isoform_start=0, isoform_end=4)
+    kw = {
+        "canonical_protein": can,
+        "gene_name": "G",
+        "orf_type": ORFType.EXTENDED,
+        "diff_region": dr,
+    }
+    assert from_layer.annotate(iso, **kw) == MassSpecCompare().annotate(iso, **kw)
+    assert from_layer.annotate(can, gene_name="G") == MassSpecCompare().annotate(can, gene_name="G")

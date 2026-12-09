@@ -42,8 +42,8 @@ All Ribo-TISH filtering (counts, significance, dedup, canonical imputation, star
 | Localization | `evidence/l1_localization/localization.py` | ProteinModule | DeepLoc lookup (precomputed) |
 | Clinical | `clinical/module.py` | ProteinModule | gnomAD / ClinVar / COSMIC variants from local DBs, codon-level consequence validation |
 | Mass spec | `evidence/d3_mass_spec/massspec.py` | ProteinModule | Tryptic digest + PepQuery search of isoform-unique peptides |
-| Conservation | `modules/conservation.py` | SiteModule | Zoonomia 241-mammal PhyloP + PhastCons BigWig lookups at the TIS codon (3 nt) and Kozak window (13 nt, strand-aware), plus unique/shared region means and enrichment |
-| Conservation frame | `conservation_frame/` | SiteModule | Primate (25) + mammalian (20) reading-frame integrity over the unique region: MAF parse, per-species start-codon / frameshift / premature-stop / identity, deepest intact species from the HAL species tree (`halStats --tree`). Statuses `not_run` / `no_skeleton` / `no_unique_region` / `no_alignment` / `ok` |
+| Conservation | `modules/conservation.py` | SiteModule | Zoonomia 241-mammal PhyloP + PhastCons exact per-base means at the TIS codon (3 nt) and Kozak window (13 nt, strand-aware), plus unique/shared region means and enrichment (None with a negative side) |
+| Conservation frame | `conservation_frame/` | SiteModule | Primate (25) + mammalian (20) reading-frame integrity over the unique region, with the shared region scored the same way as its baseline (`{clade}_shared_*`): MAF parse, per-species start-codon / frameshift / premature-stop / identity, deepest intact species from the HAL species tree (`halStats --tree`). Statuses `not_run` / `no_skeleton` / `no_unique_region` / `no_alignment` / `ok` |
 | Variant intersection | `modules/variant_intersection.py` | SiteModule | Tags each clinical hit as isoform-unique or shared by genomic membership; emits aggregate + pathogenic-in-unique counts |
 | Variant effect | `modules/varianteffect.py` | SiteModule | Per-variant ESM-C masked-marginal ΔLLR (frame-aware) + AlphaMissense, aggregated over the unique region |
 | PLM VEP | `plm/module.py` | SiteModule | ESM-C per-residue constraint from cached `logP(wt)`, unique vs shared region enrichment |
@@ -66,12 +66,19 @@ GPU precomputes run out-of-band and are read as static inputs: `run_plm_embed.sb
 CATALOG (start list → genes, ORFs, proteins, peptides, generef; protein chunks + gene shards)
   ├─ per protein chunk: BIOPHYSICS MOTIFS LOCALIZATION SIGNALP TARGETP DOMAINS
   ├─ GPU: ESMC → SAE, FOLD → SSE
-  ├─ MASSSPEC_SEARCH (dataset × peptide chunk) → PEPQUERY_COLLECT
+  ├─ MASSSPEC_SEARCH (dataset × peptide chunk) → PEPQUERY_COLLECT (PSMs + every protein's digest)
+  ├─ per protein chunk: PROT_ANNOT (one row per protein from its own layers)
   ├─ per gene shard: VARIANTS (+ AlphaMissense) INITIATION CONSERVATION CONSERVATIONFRAME
-  └─ COMPARE (per shard, reads only layers) → MERGE (workflow/merge.py) → all_paired.parquet
+  └─ COMPARE (per shard) → COLLECT (workflow/collect.py) → prot_annot.parquet + all_paired.parquet
 ```
 
-Each module writes only its own **layer** (`src/swissisoform/layers/`): `FeatureData` / `TrackData` / `VariantData` / `ScalarData` / `PairData` rows keyed by `protein_hash`, genome position or site, through `LayerStore`, with a status per key (`ok` / `no_data` / `not_run`). COMPARE rebuilds every module's dict from the layers (`compare/layered.py`, `workflow/steps.py:compare_shard`), so no module reads another module's output. `scripts/run.py` still runs the same modules in one process for small runs. Work files live in `data/nextflow/<campaign>/`, outputs in `data/output/<campaign>/`.
+Each module writes only its own **layer** (`src/swissisoform/layers/`): `FeatureData` / `TrackData` / `VariantData` / `ScalarData` / `PairData` rows keyed by `protein_hash`, genome position or site, through `LayerStore`, with a status per key (`ok` / `no_data` / `not_run`). No module reads another module's output.
+
+- **`prot_annot.parquet`** (`layers/prot_annot.py`): one row per protein with its identity (genes, TIS ids, roles), each protein module's dict (JSON, plus readable scalar columns and a status), its mass-spec digest with PSM evidence and `searched` flags, and its ESM-C / SAE / fold / SSE status. Genome-keyed layers stay out (they describe a locus, not a protein).
+- **COMPARE** reads protein modules from `prot_annot` and site-level layers directly (`compare/layered.py`, `workflow/steps.py:compare_shard`), and holds every canonical-vs-isoform rule. Mass spec's ORF logic (diagnostic peptides, uniqueness, validation) is `compare/massspec.py:MassSpecCompare`.
+- **FASTA-only:** `--select 'fasta /abs/path.fa'` builds a protein-only catalog (`write_fasta_catalog`): no shards or peptides, so COLLECT publishes `prot_annot.parquet` alone, with `input_labels` from the FASTA headers.
+
+`scripts/run.py` still runs the same modules in one process for small runs. Work files live in `data/nextflow/<campaign>/`, outputs in `data/output/<campaign>/`.
 
 ### External start sites and offline export
 
@@ -96,7 +103,7 @@ Rules the code alone won't teach. Build history lives in `git log`, not here.
 
 **Coordinates and canonicals**
 - Genomic coordinates are **0-based half-open, plus-strand** throughout (`TranscriptCoordinates`, `coords.py`). mRNA-order concerns live in the walker (`orf_exons_from_skeleton`), not in the data.
-- Each TIS's `canonical_protein` comes from **its own transcript's** Annotated row (`_build_canonical_by_tid` in `assembly.py`), not the gene-level longest: Ribo-TISH classifies ORF type relative to each transcript's CDS. `Gene.canonical_protein` stays the gene-level longest.
+- Each TIS's `canonical_protein` comes from **its own transcript's** Annotated row (`_build_canonical_by_tid` in `assembly.py`), not the gene-level longest: Ribo-TISH classifies ORF type relative to each transcript's CDS. `Gene.canonical_protein` stays the gene-level longest. Protein modules run on each TIS's own canonical too (`site.canonical_annotations`), so every `canonical_*` and `cmp_*` column describes the protein the differential region is cut from.
 - Clinical fetchers always return `protein_pos=None`. HGVSp is canonical-frame, which is wrong for alternative TIS, so `ConsequenceValidator` is authoritative.
 
 **Not evaluable ≠ absent**
@@ -106,7 +113,7 @@ Rules the code alone won't teach. Build history lives in `git log`, not here.
 - Criteria are named C/D/L/M/P/S all the way through `ScoringConfig` fields (`c1_pident_min`, `p1_plddt_threshold`, …). **The E/F axis is not criterion numbering and stays**: `"axis": "E"/"F"`, `EXISTENCE_CRITERIA` (C+D) / `FUNCTIONAL_CRITERIA` (L+M+P+S), and the `isoform_scoring_{existence,functional}_*` columns are the two-score framing the site renders.
 
 **Tag layer** (additive, beside `EvidenceScoringModule`, which it never touches)
-- Output: `isoform_tags_states` (struct of bool; **null = not-evaluable**), `isoform_tags_citations`, `isoform_tags_registry_version`, `isoform_tags_registry_sha256` (content hash of the tag definitions; `merge.py` refuses a campaign mixing two builds of one version).
+- Output: `isoform_tags_states` (struct of bool; **null = not-evaluable**), `isoform_tags_citations`, `isoform_tags_registry_version`, `isoform_tags_registry_sha256` (content hash of the tag definitions; `workflow/collect.py` refuses a campaign mixing two builds of one version).
 - The registry is **provisioned reference data** in `data/reference/tags/<version>/`, built by `python scripts/setup/build_tag_registry.py --version <v> --cutoffs config`. `v4` is the default: it and distributions v4 were frozen from `full_catalog_20261009`, the genome-wide rerun after the M1 sign flip and gate (2a48f89) and the variant/PepQuery fixes, and v4 carries per-ORF-type cutoffs. `v3` (from the Aug-12 `full_catalog`) stays marked **provisional** and is kept only as the record of earlier runs. `distributions.DEFAULT_VERSION` and `tags.registry.DEFAULT_VERSION` are the two defaults; every reader and builder takes one of them. `v1` is a historical artifact: rebuilding `--version v1` against today's table would emit reviewed contents under the v1 name.
 - All sixteen criteria are `derived` tags that call the criterion's own scorer, so they equal the criterion **by construction**. Derived tags fire at the scorer's `ScoringConfig`; a registry `cutoff_overrides` entry is logged, not applied, so a tag and its criterion can never disagree (v3's swept S3 cutoff had given 7 of 50 cheeseman50 rows two S3 answers). Threshold forms dropped gates on 5 of 13 criteria.
 - `--cutoffs config` reproduces today's scoring exactly, so build it first: a calibration finding must never be confusable with a wiring bug. Under `--cutoffs distribution`, D1/D3 land between integers and need cutoffs chosen on the integers.
@@ -251,7 +258,7 @@ All modules must:
 
 **ProteinModules** additionally:
 - Implement `annotate(protein: str) -> dict[str, Any]` as a pure function
-- The wiring layer calls this on canonical (→ `gene.canonical_annotations[MODULE_NAME]`) and each isoform (→ `tis.isoform_annotations[MODULE_NAME]`). Mass spec is the exception that still takes the canonical, ORF type and differential region as arguments
+- The wiring layer calls this on canonical (→ `gene.canonical_annotations[MODULE_NAME]`) and each isoform (→ `tis.isoform_annotations[MODULE_NAME]`). Anything that needs the canonical, ORF type or differential region is compare's (e.g. `MassSpecCompare`)
 - Output format:
   - **Scalar**: plain values (float, str, bool)
   - **Positional**: `{"hits": [{name, pos, end, ...}, ...], "summary": {...}}`

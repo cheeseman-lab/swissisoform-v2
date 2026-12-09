@@ -198,7 +198,7 @@ class TestRegroupByGene:
     def test_unvalidated_peptide_absent(self):
         # The unvalidated peptide must not appear in any gene's map, but the
         # queried gene itself stays present with an empty dict — that is how
-        # MassSpecModule tells "queried, no evidence" (D3=False) apart from
+        # MassSpecCompare tells "queried, no evidence" (D3=False) apart from
         # "never queried" (D3=None). See _regroup_by_gene's docstring.
         peptide_to_genes = {"UNVALIDATED": {"GENE_A"}}
         assert _regroup_by_gene({}, peptide_to_genes) == {"GENE_A": {}}
