@@ -127,6 +127,19 @@ class FrameLayer:
             primate, mammalian = self._regions.setdefault(row["key"], ([], []))
             (primate if row["clade"] == "primate" else mammalian).append(_Species(row))
 
+    def species(self, tis_id: str, region: str) -> tuple[list, list] | None:
+        """``(primate, mammalian)`` species rows of one ORF's region; None when not scored."""
+        return self._regions.get(f"{tis_id}|{region}")
+
+    def site_status(self, tis_id: str) -> str:
+        """The ORF's outcome: ``ok``, or why it has no metrics."""
+        return self._store.status(MODULE, "site", tis_id)
+
+    @property
+    def reference(self) -> str | None:
+        """The species the depths are counted from (depth 0); None without a tree."""
+        return next((s for s, d in self._depth_map.items() if d == 0), None)
+
     def _metrics(self, tis_id: str, region: str) -> dict[str, Any] | None:
         from swissisoform.conservation_frame.module import region_metrics
 
