@@ -292,3 +292,45 @@ def test_frame_from_layers_matches_the_module(monkeypatch, tmp_path):
         "no_unique_region",
         "no_alignment",
     }
+
+
+def test_frame_layers_keep_the_species_tree(tmp_path):
+    """The run row keeps the Newick the depths came from, beside the HAL and the depths."""
+    import json
+
+    import pandas as pd
+
+    from swissisoform.layers import LayerStore
+    from swissisoform.layers.frame import MODULE, FrameLayer, frame_layers
+
+    newick = "(((hg38,panTro6)hominid,(rheMac10,calJac4)simian)primate,mm10)euarchontoglires;"
+    fake_hal = tmp_path / "fake.hal"
+    fake_hal.write_bytes(b"")
+    cfg = PipelineConfig(conservation=ConservationConfig(hal_path=fake_hal, hal_tree_newick=newick))
+    mod = ConservationFrameModule(cfg)
+    assert mod.newick == newick
+    store = LayerStore(tmp_path / "with_tree")
+    frame_layers(mod, [], store, "shard_0")
+    meta = store.scalars(MODULE, "meta", "run").values
+    assert sorted(meta.index) == ["depth_map", "hal_path", "newick"]
+    assert meta["newick"] == newick
+    assert meta["hal_path"] == mod.hal_path
+    assert (
+        json.loads(meta["depth_map"])
+        == mod.depth_map
+        == {"hg38": 0, "panTro6": 1, "rheMac10": 2, "calJac4": 2, "mm10": 3}
+    )
+    assert FrameLayer(store).newick == newick
+
+    # No tree: no Newick, as there are no depths.
+    bare = ConservationFrameModule(PipelineConfig(conservation=ConservationConfig()))
+    assert bare.newick is None and bare.depth_map == {}
+    store = LayerStore(tmp_path / "without_tree")
+    frame_layers(bare, [], store, "shard_0")
+    assert FrameLayer(store).newick is None
+
+    # A store written before the Newick was kept reads as no tree.
+    old = LayerStore(tmp_path / "old")
+    old_meta = pd.DataFrame([{"key": "run", "hal_path": None, "depth_map": "{}"}])
+    old.write_rows(MODULE, "meta", "shard_0", old_meta)
+    assert FrameLayer(old).newick is None
