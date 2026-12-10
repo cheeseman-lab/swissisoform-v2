@@ -21,6 +21,7 @@ from typing import Any
 import pandas as pd
 
 from swissisoform.evidence.l1_localization.localization import LocalizationModule
+from swissisoform.layers.module import LayerModule, LayerSpec
 from swissisoform.layers.shapes import FEATURE_COLUMNS, NO_DATA, NOT_RUN, OK
 from swissisoform.layers.store import LayerStore
 from swissisoform.modules.motifs import _MOTIF_NAMES
@@ -333,18 +334,140 @@ def write_module_layers(
     store.write_status(module, part, status)
 
 
+#: Pipeline module -> the prediction table its precomputed tool fills.
+PRECOMPUTED = {
+    "localization": "deeploc",
+    "signalp": "signalp",
+    "targetp": "targetp",
+    "interproscan": "interproscan",
+}
+
+
+def empty_preds() -> dict[str, dict]:
+    """The prediction tables ``build_pipeline`` expects, all empty."""
+    return {"deeploc": {}, "pepquery": {}, "signalp": {}, "targetp": {}, "interproscan": {}}
+
+
+class ProteinModule(LayerModule):
+    """A module that reads only the sequence, run on every protein of a chunk."""
+
+    UNIT = "chunk"
+
+    def __init__(self, adapter: Any, pipeline_module: str, layers: tuple[LayerSpec, ...]) -> None:
+        """*adapter* turns the pipeline module's dict into layer rows and back."""
+        self.MODULE_NAME = adapter.MODULE
+        self.REQUIRES = (pipeline_module,)
+        self.LAYERS = layers
+        self.pipeline_module = pipeline_module
+
+    def annotate(self, catalog: Any, chunk: int) -> dict[str, dict]:
+        """``{protein_hash: the pipeline module's dict}`` for one chunk."""
+        from swissisoform.io.canonical import read_fasta
+        from swissisoform.pipeline import _call_annotate
+        from swissisoform.references import (
+            ALL_GENE_MODULES,
+            ALL_PROTEIN_MODULES,
+            ALL_SITE_MODULES,
+        )
+        from swissisoform.runner import build_pipeline, precompute_protein_tool
+
+        name = self.pipeline_module
+        proteins = read_fasta(catalog.root / "protein_chunks" / f"chunk_{chunk}.fa")
+        preds = empty_preds()
+        if name in PRECOMPUTED:
+            preds[PRECOMPUTED[name]] = precompute_protein_tool(name, dict(proteins))
+        others = {*ALL_PROTEIN_MODULES, *ALL_SITE_MODULES, *ALL_GENE_MODULES} - {name}
+        pipeline = build_pipeline(catalog.config(), preds, ref=None, genes=[], skip=others)
+        return {
+            h: _call_annotate(mod, seq)
+            for h, seq in proteins.items()
+            for mod in pipeline.protein_modules
+        }
+
+    def write_layers(self, catalog: Any, unit: int, store: LayerStore, part: str) -> int:
+        """Run the module on the chunk and write its layers; returns the protein count."""
+        from swissisoform.io.canonical import read_fasta
+
+        results = self.annotate(catalog, unit)
+        seqs = read_fasta(catalog.root / "protein_chunks" / f"chunk_{unit}.fa")
+        if results:
+            write_module_layers(self.MODULE_NAME, results, store, part, dict(seqs))
+        return len(results)
+
+
+def _spec(module: str, name: str, shape: str, description: str, **kw) -> LayerSpec:
+    return LayerSpec(module, name, shape, "protein", description, **kw)
+
+
+def _targeting(adapter: Targeting, tool: str) -> ProteinModule:
+    m = adapter.MODULE
+    return ProteinModule(
+        adapter,
+        m,
+        (
+            _spec(m, "scalars", "scalar", f"{tool} prediction and probabilities"),
+            _spec(m, "peptide", "feature", f"the predicted {tool} peptide"),
+        ),
+    )
+
+
+PROTEIN_MODULES = (
+    ProteinModule(
+        Biophysics,
+        "biophysics",
+        (
+            _spec("biophysics", "scalars", "scalar", "whole-protein properties (pI, GRAVY, ...)"),
+            _spec(
+                "biophysics",
+                "residue",
+                "track",
+                "per-residue hydropathy, charge, disorder and windowed entropy",
+                columns=("hydropathy", "charge", "disorder", "window_entropy"),
+            ),
+            _spec("biophysics", "regions", "feature", "low-complexity and homopolymer runs"),
+        ),
+    ),
+    ProteinModule(
+        Motifs,
+        "motifs",
+        (
+            _spec("motifs", "hits", "feature", "regex motif matches"),
+            _spec("motifs", "flags", "scalar", "RGG-cluster and RG-rich summary of the motif hits"),
+        ),
+    ),
+    ProteinModule(
+        Domains,
+        "interproscan",
+        (
+            _spec("domains", "hits", "feature", "InterProScan matches, type = member database"),
+            _spec("domains", "summary", "scalar", "InterProScan hit counts and run status"),
+        ),
+    ),
+    ProteinModule(
+        Localization,
+        "localization",
+        (_spec("localization", "scalars", "scalar", "DeepLoc class, signals and probabilities"),),
+    ),
+    _targeting(SignalP, "SignalP"),
+    _targeting(TargetP, "TargetP"),
+)
+
 __all__ = [
     "ADAPTERS",
     "LAYER_NAME",
+    "PRECOMPUTED",
+    "PROTEIN_MODULES",
     "Biophysics",
     "BiophysicsLayers",
     "Domains",
     "Localization",
     "Motifs",
+    "ProteinModule",
     "Scalars",
     "SignalP",
     "TargetP",
     "Targeting",
+    "empty_preds",
     "parse_cleavage",
     "write_module_layers",
 ]

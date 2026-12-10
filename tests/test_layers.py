@@ -132,7 +132,7 @@ def test_clinical_variants_are_keyed_by_genome_and_read_back_per_gene(tmp_path: 
 
 
 def test_consolidate_refuses_a_layer_that_is_not_declared(tmp_path: Path) -> None:
-    from swissisoform.layers.module import LAYERS, SPECS, check_manifest
+    from swissisoform.layers.registry import LAYERS, SPECS, check_manifest
 
     assert len(SPECS) == len(LAYERS)  # no layer declared twice
     ok = {"key": ["h1"], "start": [0], "end": [5], "type": ["motif"], "name": ["m"]}
@@ -147,6 +147,44 @@ def test_consolidate_refuses_a_layer_that_is_not_declared(tmp_path: Path) -> Non
         store.consolidate(tmp_path / "bad", strict=True)
     problems = check_manifest(store.consolidate(tmp_path / "loose"))
     assert "motifs/flags: written as feature, declared scalar" in problems
+
+
+def test_every_step_runs_registered_modules_that_declare_their_layers() -> None:
+    from swissisoform.layers.registry import MODULES
+    from swissisoform.workflow.steps import LAYER_MODULES, PROTEIN_STEPS, SHARD_STEPS
+
+    in_steps = {name for names in LAYER_MODULES.values() for name in names}
+    assert in_steps | {"sse", "massspec"} == set(MODULES)  # those two have their own commands
+    assert set(PROTEIN_STEPS) | set(SHARD_STEPS) <= set(LAYER_MODULES)
+    for name, module in MODULES.items():
+        assert module.MODULE_NAME == name and module.LAYERS
+        assert {spec.module for spec in module.LAYERS} == {name}
+    assert {MODULES[n].UNIT for n in PROTEIN_STEPS} == {"chunk"}
+    assert MODULES["variants"].part(3) == "shard_3" and MODULES["motifs"].part(0) == "chunk_0"
+    assert MODULES["sse"].part(Path("x/chunk_7.fa")) == "chunk_7"
+    assert MODULES["massspec"].part(None) == "collect"
+
+
+def test_a_skipped_module_writes_nothing(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from swissisoform.layers import LayerModule, LayerSpec
+
+    class Demo(LayerModule):
+        MODULE_NAME = "demo"
+        UNIT = "shard"
+        REQUIRES = ("clinical",)
+        LAYERS = (LayerSpec("demo", "rows", "scalar", "genome", "demo"),)
+
+        def write_layers(self, catalog, unit, store, part) -> int:
+            store.write_rows("demo", "rows", part, pd.DataFrame({"key": ["chr1"], "n": [unit]}))
+            return 1
+
+    assert Demo().run(SimpleNamespace(skip={"clinical"}), 2, tmp_path / "skipped") == 0
+    assert (tmp_path / "skipped").is_dir() and not any((tmp_path / "skipped").iterdir())
+    assert Demo().run(SimpleNamespace(skip=set()), 2, tmp_path / "ran") == 1
+    assert list(LayerStore(tmp_path / "ran").rows("demo", "rows")["n"]) == [2]
+    assert (tmp_path / "ran" / "demo" / "rows" / "shard_2.parquet").exists()
 
 
 def test_rows_where_filters_before_loading(tmp_path: Path) -> None:

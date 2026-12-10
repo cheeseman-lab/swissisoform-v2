@@ -37,7 +37,6 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from swissisoform.io.atomic import atomic_write
-from swissisoform.layers.module import SPECS, check_manifest
 from swissisoform.layers.shapes import (
     FEATURE_COLUMNS,
     NOT_RUN,
@@ -438,9 +437,11 @@ class LayerStore:
         group. A chromosome's per-unit genome tracks become one track over the
         union of their intervals. Pairs are copied. ``layers.json`` lists each
         layer's shape, columns and key count, with its declared key space,
-        description and units. *strict* refuses a layer ``layers.module`` does not
-        declare, or declares with another shape.
+        description and units. *strict* refuses a layer no module declares
+        (``layers.registry``), or one declared with another shape.
         """
+        from swissisoform.layers.registry import SPECS, check_manifest  # imports this module
+
         dest = LayerStore(out)
         manifest: dict[str, dict] = {}
         for module, layer in self.layers():
@@ -492,7 +493,7 @@ class LayerStore:
             self._tables.clear()  # one layer in memory at a time
         problems = check_manifest(manifest) if strict else []
         if problems:
-            raise ValueError("layers not as declared in layers.module: " + "; ".join(problems))
+            raise ValueError("layers not as their modules declare them: " + "; ".join(problems))
         Path(out).mkdir(parents=True, exist_ok=True)
         text = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
         atomic_write(Path(out) / MANIFEST, lambda tmp: tmp.write_text(text))

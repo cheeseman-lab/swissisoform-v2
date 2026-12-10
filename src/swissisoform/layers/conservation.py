@@ -10,11 +10,16 @@ BigWigs. One ``conservation/bases/<chrom>.npz`` per chromosome, tracks
 
 from __future__ import annotations
 
+import logging
+
 import numpy as np
 import pandas as pd
 
+from swissisoform.layers.module import LayerModule, LayerSpec
 from swissisoform.layers.shapes import OK
 from swissisoform.layers.store import LayerStore
+
+logger = logging.getLogger(__name__)
 
 MODULE = "conservation"
 LAYER = "bases"
@@ -87,4 +92,34 @@ def write_conservation(
     return total
 
 
-__all__ = ["LAYER", "MODULE", "TRACKS", "catalog_regions", "write_conservation"]
+class Conservation(LayerModule):
+    """Per-base PhyloP and PhastCons over the bases the shard's ORFs touch."""
+
+    MODULE_NAME = MODULE
+    UNIT = "shard"
+    REQUIRES = ("conservation",)
+    LAYERS = (
+        LayerSpec(
+            MODULE,
+            LAYER,
+            "track",
+            "genome",
+            "Zoonomia PhyloP and PhastCons over the catalog's ORF exons",
+            columns=tuple(TRACKS),
+        ),
+    )
+
+    def write_layers(self, catalog, unit: int, store: LayerStore, part: str) -> int:
+        """Write the shard's bases; returns how many."""
+        from swissisoform.modules.conservation import ConservationModule
+
+        mod = ConservationModule(catalog.config())
+        if mod._phylop_bw is None or mod._phastcons_bw is None:
+            logger.warning("conservation: BigWigs not configured; layer not written")
+            return 0
+        orfs = catalog.orfs()
+        orfs = orfs[orfs["gene_name"].isin(catalog.shard_genes(unit))]
+        return write_conservation(orfs, mod._phylop_bw, mod._phastcons_bw, store, part)
+
+
+__all__ = ["LAYER", "MODULE", "TRACKS", "Conservation", "catalog_regions", "write_conservation"]

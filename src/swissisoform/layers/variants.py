@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import pandas as pd
 
+from swissisoform.layers.module import LayerModule, LayerSpec
 from swissisoform.layers.shapes import NO_DATA, OK
 from swissisoform.layers.store import LayerStore
 
@@ -84,4 +85,34 @@ def read_variants(store: LayerStore, genes: list[str]) -> dict[str, list[dict]]:
     return out
 
 
-__all__ = ["FETCHED", "LAYER", "MODULE", "NO_LOCUS", "read_variants", "write_variants"]
+class Variants(LayerModule):
+    """Each gene's clinical variants, fetched and validated against its canonical transcript."""
+
+    MODULE_NAME = MODULE
+    UNIT = "shard"
+    REQUIRES = ("clinical",)
+    LAYERS = (
+        LayerSpec(
+            MODULE, LAYER, "variant", "genome", "ClinVar, gnomAD and COSMIC variants per gene"
+        ),
+        LayerSpec(MODULE, FETCHED, "scalar", "genome", "the genes whose variants were fetched"),
+    )
+
+    def write_layers(self, catalog, unit: int, store: LayerStore, part: str) -> int:
+        """Fetch the shard's genes and write their records; returns the record count."""
+        from swissisoform.clinical.module import ClinicalModule
+        from swissisoform.runner import fetch_gene_clinical, variant_validator
+
+        module = ClinicalModule(catalog.config(), validator=variant_validator(catalog.load_cds()))
+        chroms = {}
+        for g in catalog.shard_genes_table(unit).itertuples(index=False):
+            locus = None
+            if not pd.isna(g.locus_chrom):  # a gene without exons has no locus
+                locus = (g.locus_chrom, int(g.locus_start), int(g.locus_end))
+                chroms[g.gene_name] = g.locus_chrom
+            fetch_gene_clinical(module, g.gene_name, g.canonical_transcript_id, locus)
+        write_variants(module._variant_cache, store, part, chroms)
+        return sum(len(v) for v in module._variant_cache.values())
+
+
+__all__ = ["FETCHED", "LAYER", "MODULE", "NO_LOCUS", "Variants", "read_variants", "write_variants"]

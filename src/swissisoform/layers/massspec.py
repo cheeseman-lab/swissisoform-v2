@@ -14,6 +14,7 @@ from typing import Any
 
 import pandas as pd
 
+from swissisoform.layers.module import LayerModule, LayerSpec
 from swissisoform.layers.shapes import OK
 from swissisoform.layers.store import LayerStore
 
@@ -124,10 +125,53 @@ def read_digest(store: LayerStore, protein_hash: str) -> list[dict[str, Any]] | 
     ]
 
 
+class MassSpec(LayerModule):
+    """PepQuery's confident PSMs across the campaign's searches, and every protein's digest."""
+
+    MODULE_NAME = MODULE
+    UNIT = "campaign"
+    LAYERS = (
+        LayerSpec(MODULE, LAYER, "scalar", "peptide", "confident PSMs per peptide"),
+        LayerSpec(
+            MODULE, "psms_by_dataset", "scalar", "peptide", "confident PSMs per peptide and dataset"
+        ),
+        LayerSpec(
+            MODULE, "peptides", "feature", "protein", "tryptic digest with each peptide's evidence"
+        ),
+    )
+
+    def write_layers(self, catalog, unit: list, store: LayerStore, part: str) -> int:
+        """Aggregate the search directories in *unit*; returns the validated peptide count.
+
+        Without a catalog (``None``) only the PSM layers are written.
+        """
+        from pathlib import Path
+
+        from swissisoform.evidence.d3_mass_spec.massspec import (
+            parse_psm_rank_by_dataset,
+            parse_psm_rank_files,
+        )
+
+        rank_files = sorted(
+            p for d in unit for p in Path(d).glob("*/psm_rank.txt") if p.parent.name != "database"
+        )
+        validated = parse_psm_rank_files(rank_files) if rank_files else {}
+        write_psms(validated, store, part)
+        by_dataset = parse_psm_rank_by_dataset(rank_files) if rank_files else {}
+        write_psms_by_dataset(by_dataset, store, part)
+        if catalog is not None:
+            prots = pd.read_parquet(catalog.root / "proteins.parquet")
+            proteins = dict(zip(prots["protein_hash"], prots["sequence"]))
+            searched = set((catalog.root / "peptides.txt").read_text().split())
+            write_peptides(proteins, by_dataset, store, part, searched)
+        return len(validated)
+
+
 __all__ = [
     "LAYER",
     "METRICS",
     "MODULE",
+    "MassSpec",
     "read_digest",
     "read_validated",
     "write_peptides",
