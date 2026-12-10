@@ -50,6 +50,14 @@ MAF_COLUMNS = (
     "Type",
 )
 
+#: ``Sample`` of rows without read evidence (the run's one "cell line").
+EXTERNAL_SAMPLE = "external"
+
+#: The placement audit, written beside the run's outputs: the built rows, and how
+#: each start was placed or why it was skipped.
+ROWS_CSV = "external_tis_rows.csv"
+PLACEMENTS_CSV = "external_tis_placements.csv"
+
 
 @dataclass(frozen=True)
 class StartSite:
@@ -217,7 +225,7 @@ def build_tis_rows(
     tx_annotations: pd.DataFrame,
     *,
     overrides: Mapping[str, str] | None = None,
-    sample: str = "external",
+    sample: str = EXTERNAL_SAMPLE,
 ) -> tuple[pd.DataFrame, list[dict[str, Any]]]:
     """Rows for ``sites`` plus an imputed canonical per transcript.
 
@@ -290,6 +298,34 @@ def build_tis_rows(
         if note["transcript"] in no_canonical and not note["skipped"]:
             note["skipped"] = f"{note['transcript']} has no GENCODE canonical CDS"
     return df[~df["Tid"].isin(no_canonical)].reset_index(drop=True), notes
+
+
+def place_starts(
+    sites: Iterable[StartSite],
+    *,
+    gtf: str | Path,
+    genome: str | Path,
+    protein_fasta: str | Path,
+    overrides: Mapping[str, str] | None = None,
+) -> tuple[pd.DataFrame, list[dict[str, Any]]]:
+    """:func:`build_tis_rows` against the GENCODE references at these paths."""
+    import pysam
+
+    from swissisoform.io.gtf import load_transcript_annotations
+    from swissisoform.pipeline import UpstreamReference
+
+    ref = UpstreamReference.load(gtf_path=gtf, genome_fasta=genome, protein_fasta=protein_fasta)
+    tx = load_transcript_annotations(str(gtf))
+    return build_tis_rows(sites, ref, pysam.FastaFile(str(genome)), tx, overrides=overrides)
+
+
+def write_placement_audit(out: str | Path, rows: pd.DataFrame, notes: list[dict[str, Any]]) -> None:
+    """Write :data:`PLACEMENTS_CSV` into *out*, and :data:`ROWS_CSV` when any row was built."""
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(notes).to_csv(out / PLACEMENTS_CSV, index=False)
+    if not rows.empty:
+        rows.to_csv(out / ROWS_CSV, index=False)
 
 
 # ---------------------------------------------------------------------------

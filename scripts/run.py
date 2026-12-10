@@ -19,12 +19,18 @@ Usage examples:
     # Full catalog
     python scripts/run.py --all --run-name full_catalog
 
+    # Start codons from another caller (MAF-like table, io/external_tis.py)
+    python scripts/run.py --external-starts starts.tsv --run-name my_starts
+
     # Skip GPU-dependent modules cleanly when caches are empty
     python scripts/run.py --genes TP53 --skip-modules plm_vep,structure
 
 The start list is ribotish's release (``--starts-dir``, default
-``references.STARTS_DIR``), read by ``swissisoform.io.starts``. Output is written
-to data/output/<run_name>/ as per-gene + combined paired parquets.
+``references.STARTS_DIR``), read by ``swissisoform.io.starts``. ``--external-starts``
+replaces it with another caller's starts (``io/external_tis.py``: each placed on its
+GENCODE transcript, canonicals imputed, no read evidence) and writes the placement
+audit beside the outputs, or into the catalog. Output is written to
+data/output/<run_name>/ as per-gene + combined paired parquets.
 
 This is a thin preset/gene-list front-end: it resolves the input mode into a
 ``RunSpec`` and delegates the Stage 1–7 orchestration to
@@ -47,7 +53,11 @@ from swissisoform.references import (
     ALL_POST_MODULES,
     ALL_PROTEIN_MODULES,
     ALL_SITE_MODULES,
+    GENOME,
+    GTF,
+    OUT,
     PRESETS,
+    PROTEIN,
     ROOT,
     STARTS_DIR,
 )
@@ -86,6 +96,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Parquet/CSV with specific isoforms (join keys: Tid, GenomePos, StartCodon)",
     )
     mode.add_argument("--all", action="store_true", help="Run on the full catalog (every gene)")
+    mode.add_argument(
+        "--external-starts", type=Path,
+        help="MAF-like table of start codons from another caller (io/external_tis.py) "
+             "instead of the start list; no read evidence, so expression stays None",
+    )
     mode.add_argument(
         "--fasta", type=Path,
         help="Proteins only, no start sites (needs --catalog-out): the workflow writes "
@@ -182,7 +197,7 @@ def resolve_gene_selection(
         return names, None
     if args.isoforms:
         return None, load_isoform_picks(args.isoforms)
-    if args.all:
+    if args.all or args.external_starts:
         return None, None
     if "cheeseman13" in PRESETS:
         logger.info("No input mode specified; defaulting to --preset cheeseman13")
@@ -201,12 +216,40 @@ def derive_run_name(args: argparse.Namespace, gene_names: list[str] | None) -> s
         return "all_samples"
     if args.isoforms:
         return f"{args.isoforms.stem}_e2e"
+    if args.external_starts:
+        return f"{args.external_starts.stem}_e2e"
     if gene_names is not None:
         n = len(gene_names)
         if n <= 3:
             return "_".join(gene_names) + "_e2e"
         return f"{n}gene_e2e"
     return "e2e"
+
+
+def external_start_rows(table: Path, audit_dir: Path) -> pd.DataFrame | None:
+    """The table's starts as start-list rows; writes the placement audit into *audit_dir*.
+
+    None when no start could be placed.
+    """
+    from swissisoform.io.external_tis import (
+        PLACEMENTS_CSV,
+        place_starts,
+        read_maf_starts,
+        write_placement_audit,
+    )
+
+    sites = read_maf_starts(table)
+    rows, notes = place_starts(sites, gtf=GTF, genome=GENOME, protein_fasta=PROTEIN)
+    write_placement_audit(audit_dir, rows, notes)
+    if rows.empty:
+        logger.error("no start in %s could be placed; see %s", table, audit_dir / PLACEMENTS_CSV)
+        return None
+    logger.info(
+        "%d of %d starts placed (+%d imputed canonicals); placements: %s",
+        int((~rows["Imputed"]).sum()), len(sites), int(rows["Imputed"].sum()),
+        audit_dir / PLACEMENTS_CSV,
+    )
+    return rows
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -258,9 +301,21 @@ def main(argv: list[str] | None = None) -> int:
     gene_names, isoform_picks = resolve_gene_selection(args)
     run_name = derive_run_name(args, gene_names)
 
+    restricted_df = None
+    if args.external_starts is not None:
+        from swissisoform.io.external_tis import EXTERNAL_SAMPLE
+
+        restricted_df = external_start_rows(
+            args.external_starts, args.catalog_out or OUT / run_name
+        )
+        if restricted_df is None:
+            return 1
+        gene_names = sorted(restricted_df["Symbol"].unique())
+        cell_lines = [EXTERNAL_SAMPLE]
+
     spec = RunSpec(
         gene_names=gene_names,
-        restricted_df=None,
+        restricted_df=restricted_df,
         cell_lines=cell_lines,
         min_cell_lines=min_cl,
         skip=skip,
@@ -281,6 +336,8 @@ def main(argv: list[str] | None = None) -> int:
             prepared = runner.prepare(spec)
         except runner._EmptyGenes:
             return 1
+        if args.external_starts is not None:
+            prepared.population["starts"]["table"] = str(args.external_starts.resolve())
         write_catalog(
             args.catalog_out, prepared, spec,
             shard_size=args.shard_size,

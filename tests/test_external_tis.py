@@ -277,3 +277,108 @@ def test_expression_kept_without_normalised_count():
     assert list(expr) == ["A"]
     assert expr["A"].raw_count == 16 and expr["A"].cpm is None
     assert expr["A"].initiation_efficiency is None
+
+
+# --- the workflow catalog from an external start table (scripts/run.py) ---------
+
+# A 66-nt mRNA on two exons: CTG extension start at 9, canonical ATG at 18, TAA at 33
+# (in exon 2). Isoform LAAMAAAK (assembly installs the Met), canonical MAAAK.
+CAT_MRNA = "GCCGCCACC" + "CTG" + "GCA" * 2 + "ATG" + "GCA" * 3 + "AAA" + "TAA" + "C" * 30
+CAT_EXONS = [(40, 70), (100, 136)]
+
+
+def _load_run_script():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "run.py"
+    spec = importlib.util.spec_from_file_location("run_script", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_external_starts_build_a_self_contained_catalog(tmp_path, monkeypatch):
+    import functools
+    import json
+
+    import pysam
+
+    from swissisoform.pipeline import UpstreamReference
+    from swissisoform.workflow.catalog import Catalog
+
+    genome = ["T"] * 200
+    gpos = [g for g, _ in iter_coding_positions(CAT_EXONS, "+")]
+    for base, g in zip(CAT_MRNA, gpos, strict=True):
+        genome[g - 1] = base
+    fasta = tmp_path / "genome.fa"
+    fasta.write_text(">chrT\n" + "".join(genome) + "\n")
+    pysam.faidx(str(fasta))
+    sk = TranscriptCoordinates(
+        transcript_id="T.1", chrom="chrT", strand="+", exons=CAT_EXONS, cds_start=58, cds_end=106
+    )
+    canon, _ = tis_row_for_start(
+        StartSite("G", "chrT", "+", 59, 61, "T.1", "Annotated", codon="ATG"),
+        "T.1",
+        sk,
+        pysam.FastaFile(str(fasta)),
+    )
+    ref = SimpleNamespace(
+        exon_skeletons={"T.1": sk},
+        genome_pos=pd.DataFrame({"Tid": ["T.1"], "GenomePos": [canon["GenomePos"]]}),
+        utr_lengths=pd.DataFrame({"Tid": ["T.1"], "Start": [18.0]}),
+        start_codons=pd.DataFrame({"Tid": ["T.1"], "StartCodon": ["ATG"]}),
+        protein_products=pd.DataFrame({"Tid": ["T.1"], "AASeq": ["MAAAK"], "AALen": [5.0]}),
+    )
+    tx = pd.DataFrame(
+        [
+            {
+                "transcript_id": "T.1",
+                "gene_id": "GENE1",
+                "gene_name": "G",
+                "gene_type": "protein_coding",
+                "MANE_Select": True,
+                "transcript_support_level": "1",
+            }
+        ]
+    )
+    monkeypatch.setattr(UpstreamReference, "load", classmethod(lambda cls, **_: ref))
+    monkeypatch.setattr("swissisoform.io.gtf.load_transcript_annotations", lambda *_: tx)
+
+    table = tmp_path / "starts.tsv"
+    table.write_text(
+        "Hugo_Symbol\tChromosome\tStart_Position\tEnd_Position\tStrand\tTranscript_ID\tType"
+        "\tReference_Allele\n"
+        "G\tT\t50\t52\t+\tT.1\tExtended\tCTG\n"
+        "G\tT\t50\t52\t+\tT.1\tExtended\tGTG\n"  # wrong codon: skipped, audited
+    )
+    run = _load_run_script()
+    paths = {"gtf": tmp_path / "x.gtf", "genome": fasta, "protein_fasta": tmp_path / "x.fa"}
+    monkeypatch.setattr(run, "GTF", paths["gtf"])
+    monkeypatch.setattr(run, "GENOME", fasta)
+    monkeypatch.setattr(run, "PROTEIN", paths["protein_fasta"])
+    monkeypatch.setattr(run, "RunSpec", functools.partial(run.RunSpec, **paths))
+    out = tmp_path / "catalog"
+    argv = ["--external-starts", str(table), "--run-name", "ext", "--catalog-out", str(out)]
+    assert run.main([*argv, "--skip-modules", "generef"]) == 0
+
+    notes = pd.read_csv(out / "external_tis_placements.csv")
+    assert notes["skipped"].isna().tolist() == [True, False]
+    rows = pd.read_csv(out / "external_tis_rows.csv")
+    assert rows["Imputed"].tolist() == [False, True]
+
+    cat = Catalog.open(out)
+    assert cat.meta["cell_lines"] == ["external"] and cat.meta["n_tis"] == 1
+    assert cat.meta["population"]["starts"]["table"] == str(table.resolve())
+    # Later steps read the catalog alone: the shard re-assembles from its own frame.
+    (gene,) = cat.assemble_shard(0, ref)
+    (site,) = gene.tis_sites
+    assert site.isoform_protein.rstrip("*") == "MAAMAAAK"
+    assert site.canonical_protein.rstrip("*") == "MAAAK"
+    assert site.orf_exons == [(49, 70), (100, 103)]  # 8 codons, the stop excluded
+    # No read evidence: expression is not evaluable, never zero.
+    assert site.expression == {} and site.tis_pvalue is None
+    (orf,) = cat.shard_sites(0)
+    assert (orf.tis_id, orf.orf_type) == (site.tis_id, site.orf_type)
+    assert orf.orf_exons == site.orf_exons
+    assert json.loads((out / "catalog.json").read_text())["n_shards"] == 1

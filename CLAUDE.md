@@ -77,12 +77,13 @@ Each module writes only its own **layer** (`src/swissisoform/layers/`): `Feature
 - **`prot_annot.parquet`** (`layers/prot_annot.py`): one row per protein with its identity (genes, TIS ids, roles), each protein module's dict (JSON, plus readable scalar columns and a status), its mass-spec digest with PSM evidence and `searched` flags, and its ESM-C / SAE / fold / SSE status. Genome-keyed layers stay out (they describe a locus, not a protein).
 - **COMPARE** reads protein modules from `prot_annot` and site-level layers directly (`compare/layered.py`, `workflow/steps.py:compare_shard`), and holds every canonical-vs-isoform rule. Mass spec's ORF logic (diagnostic peptides, uniqueness, validation) is `compare/massspec.py:MassSpecCompare`.
 - **FASTA-only:** `--select 'fasta /abs/path.fa'` builds a protein-only catalog (`write_fasta_catalog`): no shards or peptides, so COLLECT publishes `prot_annot.parquet` alone, with `input_labels` from the FASTA headers.
+- **External starts:** `--select 'external-starts /abs/path.tsv'` builds a full catalog from another caller's start codons (the table `run_external_starts.py` reads, below) instead of the start list, so every module, genome-keyed ones included, runs on them. The placed rows become the catalog's `starts.parquet`, which later steps re-assemble from; the placement audit lands beside the outputs. No read evidence: expression stays None.
 
 `scripts/run.py` still runs the same modules in one process for small runs. Work files live in `data/nextflow/<campaign>/`, outputs in `data/output/<campaign>/`.
 
 ### External start sites and offline export
 
-- **`scripts/run_external_starts.py`** runs the pipeline on start codons from outside our Ribo-TISH calls (a MAF-like position table, e.g. a screen's design library). `io/external_tis.py` derives each start's `GenomePos` / `Start` / `AASeq` on its GENCODE transcript (override → same ENST at the GTF's version → the gene's MANE when retired; kept only if the codon is exonic and matches), imputes the canonicals, and the rows enter `runner.run` as `restricted_df`. The start list is never read. The rows carry no read evidence, so expression criteria are None. Writes `external_tis_rows.csv` + `external_tis_placements.csv` into the run dir; `export_structures.py --run <run>` re-assembles from the former.
+- **`scripts/run_external_starts.py`** (and `run.py --external-starts`, the same placement as a workflow input mode, without `--select`/`--evidence`/overrides) runs the pipeline on start codons from outside our Ribo-TISH calls (a MAF-like position table, e.g. a screen's design library). `io/external_tis.py` derives each start's `GenomePos` / `Start` / `AASeq` on its GENCODE transcript (override → same ENST at the GTF's version → the gene's MANE when retired; kept only if the codon is exonic and matches), imputes the canonicals, and the rows enter `runner.run` as `restricted_df`. The start list is never read. The rows carry no read evidence, so expression criteria are None. Writes `external_tis_rows.csv` + `external_tis_placements.csv` into the run dir; `export_structures.py --run <run>` re-assembles from the former.
 - **`scripts/export/export_static_html.py`** renders a staged site (`prepare_deploy.sh` output) into one offline HTML file: every page from the Flask test client, in its own iframe, with runtime fetches embedded and pages gzipped. For sharing a run without a Railway deploy.
 
 ### Not built
@@ -99,7 +100,7 @@ Rules the code alone won't teach. Build history lives in `git log`, not here.
 - The release's GENCODE must match swissisoform's references (`references.GTF` etc., v50); `load_starts` refuses another release.
 - Initiation efficiency is ribotish's (`{line}_InitiationEfficiency`), never recomputed here, so the two repos cannot define it differently. None where ribotish has none (no gene RNA-seq reads).
 - `references.parquet` rows count as `present_{line}` (`{line}_Role = "reference"`), as imputed canonicals always did. Imputed rows carry no p-values, so they never count toward D1.
-- External starts (`run_external_starts.py`) bypass the start list through `RunSpec.restricted_df`, and still use swissisoform's own canonical imputation (`io/canonical.py`) and `sourceresolve/mrna.py`.
+- External starts (`run_external_starts.py`, `run.py --external-starts`) bypass the start list through `RunSpec.restricted_df`, and still use swissisoform's own canonical imputation (`io/canonical.py`) and `sourceresolve/mrna.py`.
 
 **Coordinates and canonicals**
 - Genomic coordinates are **0-based half-open, plus-strand** throughout (`TranscriptCoordinates`, `coords.py`). mRNA-order concerns live in the walker (`orf_exons_from_skeleton`), not in the data.

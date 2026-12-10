@@ -60,11 +60,13 @@ sys.path.insert(0, str(ROOT / "src"))
 from swissisoform import runner  # noqa: E402
 from swissisoform.config import ScoringConfig  # noqa: E402
 from swissisoform.io.external_tis import (  # noqa: E402
+    EXTERNAL_SAMPLE,
+    PLACEMENTS_CSV,
     attach_evidence,
-    build_tis_rows,
+    place_starts,
     read_maf_starts,
+    write_placement_audit,
 )
-from swissisoform.io.gtf import load_transcript_annotations  # noqa: E402
 
 logger = logging.getLogger("run_external_starts")
 
@@ -116,8 +118,6 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
 
-    import pysam
-
     sites = read_maf_starts(args.starts)
     if args.select:
         sel = pd.read_csv(args.select)
@@ -137,18 +137,14 @@ def main(argv: list[str] | None = None) -> int:
         logger.error("no starts to run")
         return 1
 
-    ref = runner.UpstreamReference.load(
-        gtf_path=runner.GTF, genome_fasta=runner.GENOME, protein_fasta=runner.PROTEIN
-    )
-    tx = load_transcript_annotations(str(runner.GTF))
-    rows, notes = build_tis_rows(
+    rows, notes = place_starts(
         sites,
-        ref,
-        pysam.FastaFile(str(runner.GENOME)),
-        tx,
+        gtf=runner.GTF,
+        genome=runner.GENOME,
+        protein_fasta=runner.PROTEIN,
         overrides=_overrides(args.transcript_override),
     )
-    samples = ["external"]
+    samples = [EXTERNAL_SAMPLE]
     if args.evidence and not rows.empty:
         manifest = pd.read_csv(args.evidence)
         missing = {"sample", "predict_file"} - set(manifest.columns)
@@ -157,16 +153,14 @@ def main(argv: list[str] | None = None) -> int:
         rows = attach_evidence(rows, manifest)
         samples = list(dict.fromkeys(manifest["sample"]))
     out = runner.OUT / args.run_name
-    out.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame(notes).to_csv(out / "external_tis_placements.csv", index=False)
+    write_placement_audit(out, rows, notes)
     if rows.empty:
-        logger.error("no start could be placed; see %s", out / "external_tis_placements.csv")
+        logger.error("no start could be placed; see %s", out / PLACEMENTS_CSV)
         return 1
-    rows.to_csv(out / "external_tis_rows.csv", index=False)
     n_hit = int((~rows["Imputed"]).sum())
     print(
         f"{n_hit} starts placed (+{int(rows['Imputed'].sum())} imputed canonicals) of "
-        f"{len(sites)}; placements: {out / 'external_tis_placements.csv'}"
+        f"{len(sites)}; placements: {out / PLACEMENTS_CSV}"
     )
     if args.rows_only:
         return 0
