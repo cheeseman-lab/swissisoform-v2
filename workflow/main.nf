@@ -45,6 +45,7 @@ params.outdir        = "${params.data}/output"
 params.shard_size    = 100
 params.protein_chunk = 1500
 params.peptide_chunk = 25                          // best of 25/50/100/250 (benchmark 2026-12-03): fastest, same PSMs and CPU
+params.module_chunk  = ''                          // per module, e.g. 'motifs:15000,biophysics:15000': a multiple of protein_chunk / shard_size
 params.gpu           = true                        // false: read existing GPU caches only
 params.datasets      = 'Deep_29_healthy_human_tissues_PXD010154,GTEx_32_Tissues_Proteome_PXD016999'
 params.rerun         = ''                          // comma-separated step names to redo
@@ -58,14 +59,40 @@ def token(step) {
     rerun.contains(step) ? "${step}@${params.rerun_nonce}" : step
 }
 
-// (step, catalog, unit, rerun token) for each protein chunk.
-def proteinUnits(chunks, step) {
-    chunks.map { c, i -> tuple(step, c, i, token(step)) }
+// Base units (protein chunks or shards) per task of a step: its --module_chunk size
+// over the base size, 1 unless set.
+def perTask(step, base) {
+    def steps = ['biophysics', 'motifs', 'localization', 'signalp', 'targetp', 'domains',
+                 'variants', 'initiation', 'conservation', 'conservationframe']
+    def sizes = (params.module_chunk ?: '').toString().tokenize(',')*.trim()
+        .collectEntries { def kv = it.tokenize(':'); [(kv[0]): kv[1] as int] }
+    if (sizes.keySet() - steps) {
+        error "--module_chunk: unknown steps ${sizes.keySet() - steps}; steps: ${steps.join(', ')}"
+    }
+    def size = sizes.get(step, base)
+    if (size < base || size % base) {
+        error "--module_chunk ${step}:${size} is not a multiple of its base chunk size ${base}"
+    }
+    size.intdiv(base)
 }
 
-// (step, catalog, shard, rerun token, ready) for each shard, once `ready` emits.
+// (step, catalog, chunks, rerun token) for each task's protein chunks.
+def proteinUnits(chunks, step) {
+    chunks.buffer(size: perTask(step, params.protein_chunk), remainder: true)
+        .map { b -> tuple(step, b[0][0], b.collect { it[1] }, token(step)) }
+}
+
+// (step, catalog, shards, rerun token, ready) for each task's shards, once `ready` emits.
 def shardUnits(shards, step, ready) {
-    shards.combine(ready).map { c, k, r -> tuple(step, c, k, token(step), r) }
+    shards.buffer(size: perTask(step, params.shard_size), remainder: true)
+        .map { b -> tuple(b[0][0], b.collect { it[1] }) }
+        .combine(ready).map { c, ks, r -> tuple(step, c, ks, token(step), r) }
+}
+
+// (unit, directory) for every unit a module's tasks wrote (<step>_<chunk|shard>_<i>.parquet).
+def byUnit(dirs) {
+    dirs.flatMap { d -> (d instanceof List ? d : [d]).collect { p ->
+        tuple(p.name.tokenize('_.')[-2] as int, p) } }
 }
 
 // Shell prelude of the GPU processes: the esm 3.5 env (swissisoform-v2-esm), importing
@@ -385,14 +412,14 @@ workflow {
     gpu_ready = sae_ready.mix(fold_ready).map { it[1] }.unique().toSortedList().map { it.join(',') }
 
     // ── Protein modules: once per unique protein, per chunk ──
-    protein_units = BIOPHYSICS(proteinUnits(chunks, 'biophysics'))
+    protein_units = byUnit(BIOPHYSICS(proteinUnits(chunks, 'biophysics'))
         .mix(
             MOTIFS(proteinUnits(chunks, 'motifs')),
             LOCALIZATION(proteinUnits(chunks, 'localization')),
             SIGNALP(proteinUnits(chunks, 'signalp')),
             TARGETP(proteinUnits(chunks, 'targetp')),
             DOMAINS(proteinUnits(chunks, 'domains'))
-        )
+        ))
     protein_results = protein_units.groupTuple(size: 6)  // one directory per protein module, per chunk
     sse_units = SSE(chunks.map { c, i -> tuple(i, c) }.join(fold_ready)
             .map { i, c, r -> tuple(i, chunkFasta(c, i), c, token('sse'), r) })
@@ -401,12 +428,12 @@ workflow {
     // ── Shard modules: none reads a GPU cache, so all start with the catalog ──
     shards = catalog.flatMap { c -> (0..<catalogMeta(c).n_shards).collect { k -> tuple(c, k) } }
     now = Channel.value('none')
-    shard_units = VARIANTS(shardUnits(shards, 'variants', now))
+    shard_units = byUnit(VARIANTS(shardUnits(shards, 'variants', now))
         .mix(
             INITIATION(shardUnits(shards, 'initiation', now)),
             CONSERVATION(shardUnits(shards, 'conservation', now)),
             CONSERVATIONFRAME(shardUnits(shards, 'conservationframe', now))
-        )
+        ))
     shard_results = shard_units.groupTuple(size: 4)  // one result per shard module
 
     // ── PepQuery: peptide chunk × dataset on its own partition ──
