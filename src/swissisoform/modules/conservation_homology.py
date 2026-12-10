@@ -18,11 +18,12 @@ from pathlib import Path
 from typing import Any
 
 from swissisoform.config import PipelineConfig
+from swissisoform.paths import SCRATCH
 
 logger = logging.getLogger(__name__)
 
 # One cache root for all transient scratch (never the repo root or /tmp).
-_SCRATCH_ROOT = Path(__file__).resolve().parents[3] / "data" / "cache" / "tmp"
+_SCRATCH_ROOT = SCRATCH
 
 # ---------------------------------------------------------------------------
 # Constants

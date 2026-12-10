@@ -24,6 +24,8 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from swissisoform.paths import REFERENCE
+
 logger = logging.getLogger(__name__)
 
 ATLAS_BASE_URL = "https://biohub.ai/esm/protein/api/v1alpha1/features"
@@ -53,8 +55,7 @@ def atlas_provenance(model_size: str = "6b") -> str:
 
 DEFAULT_CODEBOOK_DIM = 16384
 DEFAULT_ATLAS_PATH = (
-    Path(__file__).resolve().parents[3]
-    / "data" / "reference" / "sae_atlas" / "esmc6b_layer60_features.json"
+    REFERENCE / "sae_atlas" / "esmc6b_layer60_features.json"
 )
 # Fields the bulk ``/features`` listing returns per item. (The per-feature
 # ``/features/{idx}`` endpoint adds summary/category/uniref stats, but the bulk

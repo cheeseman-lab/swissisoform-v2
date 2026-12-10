@@ -36,6 +36,7 @@ from typing import Any
 
 from swissisoform.hashing import protein_hash
 from swissisoform.io.atomic import append_once, atomic_write
+from swissisoform.paths import CACHE
 from swissisoform.weights import ESMC_6B, ESMC_300M, ESMC_600M, Weights
 
 logger = logging.getLogger(__name__)
@@ -56,7 +57,7 @@ ESMC_MODEL_IDS: dict[str, str] = {size: w.repo for size, w in ESMC_WEIGHTS.items
 DEFAULT_MODEL_SIZE = "6b"
 DEFAULT_MODEL_ID = ESMC_MODEL_IDS[DEFAULT_MODEL_SIZE]
 
-_CACHE_ROOT = Path(__file__).resolve().parents[3] / "data" / "cache"
+_CACHE_ROOT = CACHE
 
 
 def _size_dir(model_size: str) -> str:

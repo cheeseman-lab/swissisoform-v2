@@ -41,7 +41,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from swissisoform.setup._common import ROOT, SIDECAR_FILE, sha256_file
+from swissisoform.paths import REFERENCE
+from swissisoform.setup._common import ROOT, SIDECAR_FILE, rel_to_root, sha256_file
 
 
 def _load_dotenv(path: Path) -> None:
@@ -65,7 +66,7 @@ def _load_dotenv(path: Path) -> None:
 
 logger = logging.getLogger("setup_databases")
 
-REF = ROOT / "data" / "reference"
+REF = REFERENCE
 
 # ---------------------------------------------------------------------------
 # Provenance sidecars
@@ -93,7 +94,7 @@ def write_sidecar(
         "source_url": source_url,
         "version": version,
         "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "artifact": str(artifact.relative_to(ROOT)),
+        "artifact": rel_to_root(artifact),
     }
     if artifact.is_dir():
         files = sorted(f for f in artifact.rglob("*") if f.is_file())
@@ -498,7 +499,7 @@ Before running `setup_databases.py cosmic`, you must:
 
 The script will download three {COSMIC_VERSION} GRCh38 VCF tar archives,
 extract them, parse INFO fields, and produce a combined parquet at:
-    {COSMIC_PARQUET.relative_to(ROOT)}
+    {rel_to_root(COSMIC_PARQUET)}
 """
 
 
@@ -1548,7 +1549,7 @@ def setup_interproscan(refresh: bool = False) -> None:
         artifact=tsv_candidates[0],
         extra={
             "install_mode": "nextflow+singularity",
-            "datadir": str(INTERPROSCAN_DATADIR.relative_to(ROOT)),
+            "datadir": rel_to_root(INTERPROSCAN_DATADIR),
             "datadir_size_bytes": sum(
                 f.stat().st_size for f in INTERPROSCAN_DATADIR.rglob("*") if f.is_file()
             ),
@@ -1617,7 +1618,7 @@ def setup_alphamissense(refresh: bool = False) -> None:
         source_url=ALPHAMISSENSE_URL,
         version="AlphaMissense_hg38 (Cheng et al. 2023)",
         artifact=ALPHAMISSENSE_GZ,
-        extra={"index": str(ALPHAMISSENSE_TBI.relative_to(ROOT)), "licence": "CC BY-NC-SA 4.0"},
+        extra={"index": rel_to_root(ALPHAMISSENSE_TBI), "licence": "CC BY-NC-SA 4.0"},
     )
     logger.info("alphamissense: indexed + sidecar written")
 

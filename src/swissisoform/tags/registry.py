@@ -48,9 +48,9 @@ from typing import Any
 import pandas as pd
 
 from swissisoform.contract import stratum_label
+from swissisoform.paths import REFERENCE
 
-ROOT = Path(__file__).resolve().parents[3]
-REF_DIR = ROOT / "data" / "reference" / "tags"
+REF_DIR = REFERENCE / "tags"
 # v3 is the current vocabulary: v2's 44 tags plus S2_biophysics and S3_sae,
 # readmitted after the judge study showed their absence was what the tags arm
 # was being marked down for — 85% of its losses in Structural Characteristics
