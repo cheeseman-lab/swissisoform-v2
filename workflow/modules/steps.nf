@@ -5,48 +5,54 @@
  * The science is in `swissiso module run <step>` (workflow/steps.py).
  */
 
-// A protein module over one protein chunk.
+// A protein module over one or more protein chunks (main.nf's params.module_chunk),
+// one output directory per chunk.
 process PROTEIN_MODULE {
-    tag "${step} chunk ${chunk}"
+    tag "${step} chunk ${chunks.join(',')}"
     label 'step'
 
     input:
-    tuple val(step), path(catalog), val(chunk), val(rerun)
+    tuple val(step), path(catalog), val(chunks), val(rerun)
 
     output:
-    tuple val(chunk), path("${step}_chunk_${chunk}.parquet")
+    path "${step}_chunk_*.parquet"
 
     script:
     """
-    swissiso module run ${step} --catalog ${catalog} --unit ${chunk} \\
-        --out ${step}_chunk_${chunk}.parquet
+    for i in ${chunks.join(' ')}; do
+        swissiso module run ${step} --catalog ${catalog} --unit \$i \\
+            --out ${step}_chunk_\$i.parquet
+    done
     """
 
     stub:
     """
-    mkdir ${step}_chunk_${chunk}.parquet
+    for i in ${chunks.join(' ')}; do mkdir ${step}_chunk_\$i.parquet; done
     """
 }
 
-// A shard module over one gene shard, once `ready` (its GPU cache) has emitted.
+// A shard module over one or more gene shards, once `ready` (its GPU cache) has
+// emitted; one output directory per shard.
 process SHARD_MODULE {
-    tag "${step} shard ${shard}"
+    tag "${step} shard ${shards.join(',')}"
     label 'step'
 
     input:
-    tuple val(step), path(catalog), val(shard), val(rerun), val(ready)
+    tuple val(step), path(catalog), val(shards), val(rerun), val(ready)
 
     output:
-    tuple val(shard), path("${step}_shard_${shard}.parquet")
+    path "${step}_shard_*.parquet"
 
     script:
     """
-    swissiso module run ${step} --catalog ${catalog} --unit ${shard} \\
-        --out ${step}_shard_${shard}.parquet
+    for k in ${shards.join(' ')}; do
+        swissiso module run ${step} --catalog ${catalog} --unit \$k \\
+            --out ${step}_shard_\$k.parquet
+    done
     """
 
     stub:
     """
-    mkdir ${step}_shard_${shard}.parquet
+    for k in ${shards.join(' ')}; do mkdir ${step}_shard_\$k.parquet; done
     """
 }
