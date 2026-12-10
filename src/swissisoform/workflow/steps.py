@@ -142,36 +142,39 @@ def run_frame_step(catalog: Catalog, shard: int, out: Path) -> int:
     Path(out).mkdir(parents=True, exist_ok=True)
     if "conservation_frame" in catalog.skip:
         return 0
-    genes = catalog.assemble_shard(shard, catalog.load_reference())
-    sites = [s for g in genes for s in g.tis_sites]
     module = ConservationFrameModule(catalog.config())
-    return len(frame_layers(module, sites, out, f"shard_{shard}"))
+    return len(frame_layers(module, catalog.shard_sites(shard), out, f"shard_{shard}"))
 
 
 def run_variants_step(catalog: Catalog, shard: int, out: Path) -> int:
     """Fetch and validate each gene's clinical variants and write them as a layer."""
+    import pandas as pd
+
     from swissisoform.clinical.module import ClinicalModule
     from swissisoform.layers import LayerStore
     from swissisoform.layers.variants import write_variants
-    from swissisoform.runner import fetch_clinical, variant_validator
+    from swissisoform.runner import fetch_gene_clinical, variant_validator
 
     if "clinical" in catalog.skip:
         Path(out).mkdir(parents=True, exist_ok=True)
         return 0
-    ref = catalog.load_reference()
-    genes = catalog.assemble_shard(shard, ref)
     cfg = catalog.config()
-    module = ClinicalModule(cfg, validator=variant_validator(ref))
-    fetch_clinical(module, genes)
+    module = ClinicalModule(cfg, validator=variant_validator(catalog.load_cds()))
+    for g in catalog.shard_genes_table(shard).itertuples(index=False):
+        locus = None
+        if not pd.isna(g.locus_chrom):  # a gene without exons has no locus
+            locus = (g.locus_chrom, int(g.locus_start), int(g.locus_end))
+        fetch_gene_clinical(module, g.gene_name, g.canonical_transcript_id, locus)
     store = LayerStore(out)
     write_variants(module._variant_cache, store, f"shard_{shard}")
     am_db = cfg.clinical.alphamissense_db if cfg.clinical else None
     if am_db is not None and "varianteffect" not in catalog.skip:
         from swissisoform.clinical.alphamissense import AlphaMissenseLookup
         from swissisoform.layers.alphamissense import write_alphamissense
-        from swissisoform.workflow.catalog import orf_frame
 
-        write_alphamissense(orf_frame(genes), AlphaMissenseLookup(am_db), store, f"shard_{shard}")
+        write_alphamissense(
+            catalog.shard_orfs(shard), AlphaMissenseLookup(am_db), store, f"shard_{shard}"
+        )
     return sum(len(v) for v in module._variant_cache.values())
 
 
