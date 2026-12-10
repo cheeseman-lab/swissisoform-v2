@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from swissisoform.config import ScoringConfig
@@ -108,6 +109,19 @@ def test_summarise_separates_longest_from_longest_confident():
 def test_annotate_sse_missing_file_returns_none():
     assert annotate_sse(None) is None
     assert annotate_sse("/nonexistent/model.cif") is None
+
+
+@pytest.mark.parametrize("codes", [[0, 1, 1, 2, -1], ["c", "a", "a", "b", ""]])
+def test_annotate_sse_reads_both_biotite_alphabets(tmp_path, monkeypatch, codes):
+    pdbx = pytest.importorskip("biotite.structure.io.pdbx")
+    import biotite.structure as struc
+
+    cif = tmp_path / "model.cif"
+    cif.write_text("")
+    monkeypatch.setattr(pdbx.CIFFile, "read", lambda path: None)
+    monkeypatch.setattr(pdbx, "get_structure", lambda cif, model: None)
+    monkeypatch.setattr(struc, "annotate_sse", lambda structure: np.array(codes))
+    assert annotate_sse(cif) == "caab"
 
 
 # ── P3 scorer ─────────────────────────────────────────────────────────────
