@@ -1,8 +1,10 @@
 """``prot_annot``: one row per protein, what that protein's own layers say.
 
 Built per protein chunk by PROT_ANNOT from the chunk's protein-module layers, the
-SSE and mass-spec layers and the GPU caches; COLLECT concatenates the chunks into
-``prot_annot.parquet``. Compare reads protein-level results from it.
+SSE layers and the GPU caches; COLLECT concatenates the chunks into
+``prot_annot.parquet`` and adds each protein's mass-spec digest with its PSM
+evidence (:func:`add_massspec`), so no chunk waits for the PepQuery searches.
+Compare reads protein-level results from it.
 
 Per module two views of the same result:
 
@@ -68,9 +70,9 @@ def _identity(orfs: pd.DataFrame | None) -> dict[str, dict[str, list]]:
     return {h: {k: sorted(v) for k, v in d.items()} for h, d in out.items()}
 
 
-def _massspec(store: LayerStore, h: str, df: pd.DataFrame | None) -> dict[str, Any]:
+def _massspec(store: LayerStore | None, h: str, df: pd.DataFrame | None) -> dict[str, Any]:
     """*df*: the protein's ``peptides`` rows (read once for the chunk)."""
-    if store.status(MS_MODULE, "peptides", h) != OK or df is None:
+    if store is None or store.status(MS_MODULE, "peptides", h) != OK or df is None:
         return {"massspec_status": NOT_RUN, "massspec_peptides": None}
     peps = []
     for name, a, b, score, attrs in zip(
@@ -140,9 +142,6 @@ def build_prot_annot(
         zip(*(inputs[c] for c in ("label", "protein_hash"))) if inputs is not None else ()
     ):
         labels.setdefault(h, []).append(label)
-    # One read of the (campaign-wide) peptides layer for the chunk, not one per protein.
-    peptides = store.rows(MS_MODULE, "peptides", sorted(proteins))
-    by_protein = dict(tuple(peptides.groupby("key", sort=False))) if not peptides.empty else {}
     rows = []
     for h, seq in sorted(proteins.items()):
         row: dict[str, Any] = {"protein_hash": h, "sequence": seq, "length": len(seq)}
@@ -162,18 +161,42 @@ def build_prot_annot(
                     row[f"{m}_n_hits"] = len(v)
                 elif not isinstance(v, (dict, list)):
                     row[f"{m}_{k}"] = _plain(v) if isinstance(v, np.generic) else v
-        row |= _massspec(store, h, by_protein.get(h, peptides.iloc[:0]))
         row |= _gpu(store, h)
         rows.append(row)
     return pd.DataFrame(rows)
 
 
+def add_massspec(table: pd.DataFrame, store: LayerStore | None) -> pd.DataFrame:
+    """*table* (``build_prot_annot``'s) with each protein's mass-spec columns.
+
+    *store* holds PEPQUERY_COLLECT's ``massspec`` layers (None: ``not_run``). The
+    columns go before the GPU ones.
+    """
+    if table.empty:
+        return table
+    hashes = list(table["protein_hash"])
+    # One read of the (campaign-wide) peptides layer for the chunk, not one per protein.
+    peptides = (
+        store.rows(MS_MODULE, "peptides", sorted(hashes))
+        if store is not None
+        else pd.DataFrame(columns=["key"])
+    )
+    by_protein = dict(tuple(peptides.groupby("key", sort=False))) if not peptides.empty else {}
+    ms = pd.DataFrame(
+        [_massspec(store, h, by_protein.get(h, peptides.iloc[:0])) for h in hashes],
+        index=table.index,
+    )
+    cols = list(table.columns)
+    at = cols.index("esmc_status") if "esmc_status" in cols else len(cols)
+    return pd.concat([table.iloc[:, :at], ms, table.iloc[:, at:]], axis=1)
+
+
 class ProtAnnot:
-    """``prot_annot`` read back: each protein's module dicts and its tryptic digest."""
+    """``prot_annot`` read back: each protein's module dicts."""
 
     def __init__(self, paths: Iterable[Path]) -> None:
         """Read the ``prot_annot`` parquet(s) at *paths* (the chunks, or the collected file)."""
-        cols = ["protein_hash", *MODULES, "massspec_peptides"]
+        cols = ["protein_hash", *MODULES]
         frames = [pd.read_parquet(p, columns=cols) for p in paths]
         df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=cols)
         if df["protein_hash"].duplicated().any():
@@ -188,12 +211,5 @@ class ProtAnnot:
         """Module *name*'s dict for protein *h*, as its layers gave it."""
         return json.loads(self._rows[h][name])
 
-    def digest(self, h: str) -> list[dict[str, Any]] | None:
-        """Protein *h*'s tryptic digest (``tryptic_digest``'s rows); None without mass spec."""
-        peps = self._rows[h]["massspec_peptides"]
-        if peps is None or (isinstance(peps, float) and np.isnan(peps)):
-            return None
-        return [{k: p[k] for k in ("peptide", "pos", "end", "length")} for p in json.loads(peps)]
 
-
-__all__ = ["MODULES", "ProtAnnot", "build_prot_annot"]
+__all__ = ["MODULES", "ProtAnnot", "add_massspec", "build_prot_annot"]

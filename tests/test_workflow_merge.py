@@ -388,7 +388,9 @@ def test_prot_annot_collects_every_catalog_protein_once(campaign: Path, tmp_path
         pd.DataFrame({"protein_hash": hashes, "length": [1] * len(hashes)}).to_parquet(chunks[-1])
     dest = tmp_path / "merged"
     assert merge.collect_prot_annot(chunks, src, dest) == 0
-    assert list(pd.read_parquet(dest / "prot_annot.parquet")["protein_hash"]) == ["a", "b", "c"]
+    got = pd.read_parquet(dest / "prot_annot.parquet")
+    assert list(got["protein_hash"]) == ["a", "b", "c"]
+    assert list(got["massspec_status"]) == ["not_run"] * 3  # no PepQuery layers given
     # A protein missing, or listed twice, fails the collect.
     assert merge.collect_prot_annot(chunks[:1], src, tmp_path / "m2") == 1
     assert merge.collect_prot_annot([chunks[0], chunks[0], chunks[1]], src, tmp_path / "m3") == 1

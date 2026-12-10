@@ -2,7 +2,8 @@
 """Collect one campaign into data/output/<campaign>/: prot_annot.parquet and all_paired.parquet.
 
 ``prot_annot.parquet`` is the protein chunks' tables concatenated, checked to hold
-every catalog protein exactly once (``--prot-annot``). ``all_paired.parquet``
+every catalog protein exactly once (``--prot-annot``), with each protein's mass-spec
+digest and PSM evidence from the PepQuery layers (``--pepquery``). ``all_paired.parquet``
 merges the per-shard annotate outputs, as below; a campaign with no shards (a
 FASTA-only run) has none.
 
@@ -383,12 +384,20 @@ def merge_campaign(
     return 1, report
 
 
-def collect_prot_annot(paths: list[Path], catalog_dir: Path, dest: Path) -> int:
+def collect_prot_annot(
+    paths: list[Path], catalog_dir: Path, dest: Path, pepquery: Path | None = None
+) -> int:
     """Concatenate the chunks' prot_annot into ``dest/prot_annot.parquet``; 0 when complete.
 
-    Every protein of the catalog's ``proteins.parquet`` must appear exactly once.
+    Every protein of the catalog's ``proteins.parquet`` must appear exactly once. Each
+    chunk gets its mass-spec columns from the ``massspec`` layers at *pepquery*
+    (``not_run`` without).
     """
-    frames = [pd.read_parquet(p) for p in sorted(paths)]
+    from swissisoform.layers import LayerStore
+    from swissisoform.layers.prot_annot import add_massspec
+
+    store = LayerStore(pepquery) if pepquery is not None else None
+    frames = [add_massspec(pd.read_parquet(p), store) for p in sorted(paths)]
     df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=["protein_hash"])
     want = set(pd.read_parquet(catalog_dir / "proteins.parquet")["protein_hash"])
     have = df["protein_hash"]
@@ -431,6 +440,10 @@ def main() -> int:
         "--prot-annot", type=Path, nargs="*", default=None,
         help="Every protein chunk's prot_annot table, concatenated into prot_annot.parquet.",
     )
+    ap.add_argument(
+        "--pepquery", type=Path, default=None,
+        help="PEPQUERY_COLLECT's layer directory: each protein's digest and PSM evidence.",
+    )
     a = ap.parse_args()
     if not a.campaign:
         print("ERROR: --campaign (or SWISSISO_CAMPAIGN) is required")
@@ -439,7 +452,7 @@ def main() -> int:
     dest = a.dest if a.dest is not None else src
     code = 0
     if a.prot_annot is not None:
-        code = collect_prot_annot(a.prot_annot, src, dest)
+        code = collect_prot_annot(a.prot_annot, src, dest, a.pepquery)
     if int(read_manifest(src / "split_manifest.txt")["n_shards"]) == 0:
         return code  # FASTA-only: no start sites, no all_paired
     merged, _ = merge_campaign(a.campaign, a.output_root, a.allow_partial, a.dest)

@@ -5,9 +5,8 @@ selection as a normal run).
 
     swissiso module run <step> --catalog <dir> --unit <k> --out <file.parquet>
     swissiso pepquery search --peptides <chunk.txt> --dataset <name> --cpu N --out <dir>
-    swissiso pepquery collect --searches <dir>... --out <layer dir>
-    swissiso prot-annot --catalog <dir> --chunk <i> --layers <dir>... [--pepquery <dir>]
-        --out <file>
+    swissiso pepquery collect --searches [<dir>...] --out <layer dir>
+    swissiso prot-annot --catalog <dir> --chunk <i> --layers <dir>... --out <file>
     swissiso compare --catalog <dir> --shard <k> --layers <dir>... [--pepquery <dir>]
         [--prot-annot <file>...] --out <dir>
     swissiso steps [--unit protein|shard]
@@ -48,7 +47,8 @@ def _parser() -> argparse.ArgumentParser:
     search.add_argument("--cpu", type=int, default=None)
     search.add_argument("--out", type=Path, required=True)
     coll = pq_sub.add_parser("collect")
-    coll.add_argument("--searches", type=Path, nargs="+", required=True)
+    coll.add_argument("--searches", type=Path, nargs="*", default=[],
+                      help="every search directory (none: nothing was searched)")
     coll.add_argument("--catalog", type=Path, default=None, help="also write per-protein peptides")
     coll.add_argument("--out", type=Path, required=True)
 
@@ -57,7 +57,6 @@ def _parser() -> argparse.ArgumentParser:
     pa.add_argument("--chunk", type=int, required=True)
     pa.add_argument("--layers", type=Path, nargs="*", default=[],
                     help="the chunk's protein-step directories and every SSE directory")
-    pa.add_argument("--pepquery", type=Path, default=None)
     pa.add_argument("--out", type=Path, required=True)
 
     cmp_ = sub.add_parser("compare", help="read a shard's layers; compare, score, write")
@@ -138,8 +137,7 @@ def main(argv: list[str] | None = None) -> int:
         from swissisoform.workflow.catalog import Catalog
         from swissisoform.workflow.steps import run_prot_annot_step
 
-        n = run_prot_annot_step(Catalog.open(args.catalog), args.chunk, args.layers,
-                                args.pepquery, args.out)
+        n = run_prot_annot_step(Catalog.open(args.catalog), args.chunk, args.layers, args.out)
         logging.getLogger(__name__).info("prot-annot chunk %d: %d proteins", args.chunk, n)
         return 0
 

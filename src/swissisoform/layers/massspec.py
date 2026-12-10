@@ -37,6 +37,11 @@ def _plain(v):
     return v.item() if hasattr(v, "item") else v
 
 
+def searched_any(store: LayerStore) -> bool:
+    """Whether any search reached PEPQUERY_COLLECT (it wrote the ``psms`` layer)."""
+    return (MODULE, LAYER) in store.layers()
+
+
 def read_validated(store: LayerStore, peptides: list[str] | None = None) -> dict[str, dict]:
     """The confident peptides (all, or those in *peptides*) with their metrics."""
     df = store.rows(MODULE, LAYER, peptides)
@@ -143,7 +148,9 @@ class MassSpec(LayerModule):
     def write_layers(self, catalog, unit: list, store: LayerStore, part: str) -> int:
         """Aggregate the search directories in *unit*; returns the validated peptide count.
 
-        Without a catalog (``None``) only the PSM layers are written.
+        Without a catalog (``None``) only the PSM layers are written. Without a
+        search directory nothing was searched: no PSM layers, so compare reads mass
+        spec as not evaluated rather than absent, and no peptide is ``searched``.
         """
         from pathlib import Path
 
@@ -156,13 +163,14 @@ class MassSpec(LayerModule):
             p for d in unit for p in Path(d).glob("*/psm_rank.txt") if p.parent.name != "database"
         )
         validated = parse_psm_rank_files(rank_files) if rank_files else {}
-        write_psms(validated, store, part)
         by_dataset = parse_psm_rank_by_dataset(rank_files) if rank_files else {}
-        write_psms_by_dataset(by_dataset, store, part)
+        if unit:
+            write_psms(validated, store, part)
+            write_psms_by_dataset(by_dataset, store, part)
         if catalog is not None:
             prots = pd.read_parquet(catalog.root / "proteins.parquet")
             proteins = dict(zip(prots["protein_hash"], prots["sequence"]))
-            searched = set((catalog.root / "peptides.txt").read_text().split())
+            searched = set((catalog.root / "peptides.txt").read_text().split()) if unit else set()
             write_peptides(proteins, by_dataset, store, part, searched)
         return len(validated)
 
@@ -174,6 +182,7 @@ __all__ = [
     "MassSpec",
     "read_digest",
     "read_validated",
+    "searched_any",
     "write_peptides",
     "write_psms",
     "write_psms_by_dataset",

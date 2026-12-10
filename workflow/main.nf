@@ -8,13 +8,14 @@
  *   CATALOG ─► protein chunks, peptide chunks, gene shards
  *     ├─► per protein chunk: BIOPHYSICS, MOTIFS, LOCALIZATION, SIGNALP, TARGETP, DOMAINS ─┐
  *     ├─► per protein chunk: ESMC (GPU) ─► SAE (GPU) ─────────────────────────────────────┼─► PROT_ANNOT (per chunk)
- *     ├─► per protein chunk: FOLD (GPU) ─► SSE ───────────────────────────────────────────┤
- *     ├─► MASSSPEC_SEARCH (peptide chunk × dataset) ─► PEPQUERY_COLLECT ──────────────────┘
+ *     ├─► per protein chunk: FOLD (GPU) ─► SSE ───────────────────────────────────────────┘
+ *     ├─► MASSSPEC_SEARCH (peptide chunk × dataset) ─► PEPQUERY_COLLECT ─► COMPARE, COLLECT
  *     └─► per shard: VARIANTS, INITIATION, CONSERVATION, CONSERVATIONFRAME ─► COMPARE (per shard) ─► COLLECT
  *
  * One process per module (modules/steps.nf, included under each module's name).
  * The GPU steps and the protein modules run over the same protein chunks, so a
- * chunk's PROT_ANNOT waits for that chunk's GPU tasks and no other's. COMPARE reads
+ * chunk's PROT_ANNOT waits for that chunk's GPU tasks and no other's, and not for
+ * PepQuery: COLLECT adds each protein's mass spec to prot_annot. COMPARE reads
  * proteins from every chunk, so it waits for all of them.
  *
  * LAYERS writes every step's layers as one store, <campaign>/layers/: the positional
@@ -252,8 +253,7 @@ process PEPQUERY_COLLECT {
     script:
     def dirs = searches ? 'searches/*' : ''
     """
-    mkdir -p searches
-    swissiso pepquery collect --searches searches ${dirs} --catalog ${catalog} --out pepquery
+    swissiso pepquery collect --searches ${dirs} --catalog ${catalog} --out pepquery
     """
 
     stub:
@@ -263,13 +263,13 @@ process PEPQUERY_COLLECT {
 }
 
 
-// One row per protein of a chunk, from its module, SSE, mass-spec and GPU layers.
+// One row per protein of a chunk, from its module, SSE and GPU layers (mass spec: COLLECT).
 process PROT_ANNOT {
     tag "chunk ${chunk}"
     label 'step'
 
     input:
-    tuple val(chunk), path(steps, stageAs: 'steps/*'), path(sse, stageAs: 'sse/*'), val(sae_ready), path(catalog), path(validated)
+    tuple val(chunk), path(steps, stageAs: 'steps/*'), path(sse, stageAs: 'sse/*'), val(sae_ready), path(catalog)
 
     output:
     path "prot_annot_${chunk}.parquet"
@@ -277,7 +277,7 @@ process PROT_ANNOT {
     script:
     """
     swissiso prot-annot --catalog ${catalog} --chunk ${chunk} \\
-        --layers steps/* sse/* --pepquery ${validated} --out prot_annot_${chunk}.parquet
+        --layers steps/* sse/* --out prot_annot_${chunk}.parquet
     """
 
     stub:
@@ -335,7 +335,7 @@ process LAYERS {
 }
 
 
-// prot_annot.parquet from the chunks, and all_paired.parquet from the shards.
+// prot_annot.parquet from the chunks and the PepQuery layers, and all_paired.parquet from the shards.
 process COLLECT {
     label 'merge'
     publishDir "${params.outdir}/${params.campaign}", mode: 'copy',
@@ -345,6 +345,7 @@ process COLLECT {
     path catalog, stageAs: "${params.campaign}"
     path shards
     path prot_annot, stageAs: 'prot_annot/*'
+    path validated
 
     output:
     path 'merged/*'
@@ -352,7 +353,7 @@ process COLLECT {
     script:
     """
     python ${params.repo}/workflow/collect.py --campaign ${params.campaign} \\
-        --output-root . --dest merged --prot-annot prot_annot/*
+        --output-root . --dest merged --prot-annot prot_annot/* --pepquery ${validated}
     """
 
     stub:
@@ -418,7 +419,7 @@ workflow {
 
     // ── prot_annot per protein chunk, once that chunk's module, SSE and GPU layers exist ──
     prot_annot = PROT_ANNOT(
-        protein_results.join(sse_units).join(sae_ready).combine(catalog).combine(validated)
+        protein_results.join(sse_units).join(sae_ready).combine(catalog)
     ).collect()
 
     // ── Compare per shard, then collect prot_annot.parquet and all_paired.parquet ──
@@ -427,6 +428,6 @@ workflow {
             .combine(prot_annot.map { [it] }).combine(validated)
             .combine(gpu_ready)   // compare reads the esmc, sae and fold layers
     )
-    COLLECT(catalog, compared.collect().ifEmpty([]), prot_annot)
+    COLLECT(catalog, compared.collect().ifEmpty([]), prot_annot, validated)
     LAYERS(protein_units.map { it[1] }.mix(shard_units.map { it[1] }, sse_units.map { it[1] }, validated).collect())
 }

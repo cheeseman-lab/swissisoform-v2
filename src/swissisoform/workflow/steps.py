@@ -121,10 +121,12 @@ def run_step(step: str, catalog: Catalog, unit: int, out: Path) -> int:
 # ── Compare ──────────────────────────────────────────────────────────────
 
 
-def run_prot_annot_step(
-    catalog: Catalog, chunk: int, layer_dirs: list[Path], pepquery: Path | None, out: Path
-) -> int:
-    """``prot_annot`` for one protein chunk, from its module, SSE, mass-spec and GPU layers."""
+def run_prot_annot_step(catalog: Catalog, chunk: int, layer_dirs: list[Path], out: Path) -> int:
+    """``prot_annot`` for one protein chunk, from its module, SSE and GPU layers.
+
+    No mass spec: COLLECT adds it (``prot_annot.add_massspec``), so the chunk does
+    not wait for the PepQuery searches.
+    """
     import pandas as pd
 
     from swissisoform.layers import LayerStore
@@ -132,8 +134,7 @@ def run_prot_annot_step(
     from swissisoform.layers.sources import gpu_sources
 
     proteins = read_fasta(catalog.root / "protein_chunks" / f"chunk_{chunk}.fa")
-    roots = [*layer_dirs, *([pepquery] if pepquery else [])]
-    store = LayerStore(catalog.root / "layers", extra_roots=roots, **gpu_sources())
+    store = LayerStore(catalog.root / "layers", extra_roots=layer_dirs, **gpu_sources())
     orfs = catalog.orfs() if (catalog.root / "orfs.parquet").exists() else None
     inputs_path = catalog.root / "inputs.parquet"
     inputs = pd.read_parquet(inputs_path) if inputs_path.exists() else None  # FASTA catalog
@@ -179,10 +180,13 @@ def _massspec_peptides(genes: list, pepquery: Path | None) -> dict:
     if not peptides_by_gene or pepquery is None:
         return {}
     from swissisoform.layers import LayerStore
-    from swissisoform.layers.massspec import read_validated
+    from swissisoform.layers.massspec import read_validated, searched_any
 
+    store = LayerStore(pepquery)
+    if not searched_any(store):  # nothing searched: not evaluated, not "no evidence"
+        return {}
     shard_peptides = sorted({p for peps in peptides_by_gene.values() for p in peps})
-    validated = read_validated(LayerStore(pepquery), shard_peptides)
+    validated = read_validated(store, shard_peptides)
     peptide_to_genes: dict[str, set[str]] = {}
     for gene, peps in peptides_by_gene.items():
         for pep in peps:
@@ -208,18 +212,6 @@ def _massspec_digest(pepquery: Path | None) -> Callable[[str], list[dict]]:
         got = read_digest(store, protein_hash(protein))
         if got is None:
             raise ValueError(f"no massspec/peptides digest for {protein_hash(protein)}")
-        return got
-
-    return digest
-
-
-def _prot_annot_digest(table: Any) -> Callable[[str], list[dict]]:
-    """Each protein's tryptic digest from ``prot_annot``."""
-
-    def digest(protein: str) -> list[dict]:
-        got = table.digest(protein_hash(protein))
-        if got is None:
-            raise ValueError(f"no mass-spec digest in prot_annot for {protein_hash(protein)}")
         return got
 
     return digest
@@ -266,7 +258,7 @@ def compare_shard(
             protein_mods.append(
                 MassSpecCompare(
                     validated_peptides=_massspec_peptides(genes, pepquery_json),
-                    digest=_prot_annot_digest(table) if table else _massspec_digest(pepquery_json),
+                    digest=_massspec_digest(pepquery_json),
                 )
             )
         elif table is not None:
