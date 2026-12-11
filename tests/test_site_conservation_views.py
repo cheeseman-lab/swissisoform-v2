@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
+import pandas as pd
 import pytest
 
 from swissisoform.conservation_frame.frame import SpeciesFrameResult, analyze_species
@@ -18,6 +21,7 @@ from swissisoform.site.conservation_views import (
     prune_tree,
     residue_conservation,
     species_tree_view,
+    write_conservation_views,
 )
 
 
@@ -187,3 +191,44 @@ def test_prune_tree_drops_unkept_leaves_and_unary_nodes():
         "children": [{"name": "a", "children": []}, {"name": "d", "children": []}],
     }
     assert prune_tree(root, set()) is None
+
+
+def test_write_conservation_views(tmp_path):
+    """One row per ORF the site shows, both views as strict JSON, from the store alone."""
+    root = tmp_path / "layers"
+    store = LayerStore(root)
+    values = np.column_stack([np.arange(12, dtype=float), np.full(12, 0.5)])
+    values[3:6, 0] = np.nan
+    store.write_genome_track(MODULE, LAYER, "chr1", [(100, 112)], values, TRACKS)
+    store.write_status(MODULE, "shard_0", [("chr1", LAYER, OK)])
+    ref = "ATGAAACCCGGGTAA"
+    write_frame_layers(
+        {("t1", "unique"): ([_species("panTro6", ref, ref)], [_species("mm10", ref, "-" * 15)])},
+        store,
+        "shard_0",
+        site_status={"t1": OK},
+        depth_map={"hg38": 0, "panTro6": 1, "mm10": 3},
+        newick=NEWICK,
+    )
+    orfs = pd.DataFrame(
+        [
+            _orf("extended", [(100, 109)], [(103, 109)]),
+            _orf("uorf", [(100, 106)], None) | {"tis_id": "t2"},
+            _orf("uorf", [(100, 106)], None) | {"tis_id": "t3"},
+        ]
+    )
+    out = tmp_path / "site" / "conservation_views.parquet"
+    assert write_conservation_views(root, orfs, out, tis_ids=["t1", "t2"]) == 2
+    df = pd.read_parquet(out).set_index("tis_id")
+    assert list(df.index) == ["t1", "t2"]
+    t1 = json.loads(df.loc["t1", "residues"])
+    assert t1["tracks"]["phylop"] == [1.0, None, 7.0]  # the NaN codon is null, not 0
+    tree = json.loads(df.loc["t1", "species_tree"])
+    assert tree["orf_type"] == "extended" and tree["reference"] == "hg38"
+    assert {s: leaf["outcome"] for s, leaf in tree["leaves"].items()} == {
+        "panTro6": "intact",
+        "mm10": "not_aligned",
+    }
+    # Scored by the conservation track, never by the frame module: says so.
+    t2 = json.loads(df.loc["t2", "species_tree"])
+    assert t2["status"] == "not_run" and t2["tree"] is None

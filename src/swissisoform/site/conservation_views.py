@@ -10,16 +10,23 @@ to draw:
   leaf with its reading-frame result over the unique region (issue #5). From the
   ``conservationframe`` layers (``FrameLayer``).
 
+:func:`write_conservation_views` writes both for every ORF of a run into one
+parquet (``scripts/site/build_conservation_views.py``), which ``prepare_deploy.sh``
+stages: the site reads that file, never the store.
+
 A value that could not be read is None, never 0: a residue with no extracted base,
 a species that did not align, an ORF the frame module did not score.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import json
+from collections.abc import Iterable, Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pandas as pd
 
 from swissisoform.conservation_frame.tree import Node, parse_newick
 from swissisoform.contract import FRAME_OUTCOMES, SEPARATE_ORF_TYPES
@@ -181,6 +188,51 @@ def species_tree_view(frame: FrameLayer, tis_id: str, region: str = "unique") ->
     }
 
 
+def conservation_views(store: LayerStore, orfs: pd.DataFrame) -> pd.DataFrame:
+    """Both views for each row of the catalog's ``orfs`` table, as JSON text.
+
+    Returns:
+        One row per ORF: ``tis_id``, ``residues`` (:func:`isoform_conservation`)
+        and ``species_tree`` (:func:`species_tree_view`, with the ORF's
+        ``orf_type`` so the figure can name the region).
+    """
+    frame = FrameLayer(store)
+    rows = []
+    for orf in orfs.to_dict("records"):
+        tis_id = str(orf["tis_id"])
+        tree = {**species_tree_view(frame, tis_id), "orf_type": str(orf["orf_type"])}
+        rows.append(
+            {
+                "tis_id": tis_id,
+                "residues": json.dumps(isoform_conservation(store, orf), allow_nan=False),
+                "species_tree": json.dumps(tree, allow_nan=False),
+            }
+        )
+    return pd.DataFrame(rows, columns=["tis_id", "residues", "species_tree"])
+
+
+def write_conservation_views(
+    layers: Path, orfs: pd.DataFrame, out: Path, tis_ids: Iterable[str] | None = None
+) -> int:
+    """Write :func:`conservation_views` of *orfs* (only *tis_ids*, when given) to *out*.
+
+    Args:
+        layers: A campaign's published layer store (``<run>/layers``).
+        orfs: The catalog's ``orfs.parquet``.
+        out: Output parquet path.
+        tis_ids: The ORFs the site shows (``all_paired.parquet``'s ``tis_id``).
+
+    Returns:
+        The number of ORFs written.
+    """
+    if tis_ids is not None:
+        orfs = orfs[orfs["tis_id"].isin(set(tis_ids))]
+    df = conservation_views(LayerStore(layers), orfs)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    df.to_parquet(out, index=False)
+    return len(df)
+
+
 def _intervals(v: Any) -> list[tuple[int, int]]:
     return [(int(a), int(b)) for a, b in (v if v is not None else [])]
 
@@ -192,9 +244,11 @@ def _plain(v: Any) -> Any:
 
 __all__ = [
     "FRAME_OUTCOMES",
+    "conservation_views",
     "frame_outcome",
     "isoform_conservation",
     "prune_tree",
     "residue_conservation",
     "species_tree_view",
+    "write_conservation_views",
 ]
