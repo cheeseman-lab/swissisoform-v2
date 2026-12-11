@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 import pytest
@@ -17,9 +16,9 @@ from swissisoform_site.plots.conservation import (
 
 from swissisoform.contract import FRAME_OUTCOMES
 
-ISOFORM_PAGE_JS = (
-    Path(__file__).resolve().parents[1] / "website/src/swissisoform_site/static/js/isoform_page.js"
-)
+SITE = Path(__file__).resolve().parents[1] / "website/src/swissisoform_site"
+ISOFORM_PAGE_JS = SITE / "static/js/isoform_page.js"
+ISOFORM_PAGE_HTML = SITE / "templates/isoform.html"
 
 
 def _track_view(**kw):
@@ -45,7 +44,8 @@ def test_conservation_figure_draws_gaps_and_shades_the_unique_region():
     (shade,) = fig["layout"]["shapes"]
     assert (shade["x0"], shade["x1"]) == (0.5, 2.5)
     assert fig["layout"]["annotations"][0]["text"] == "extension"
-    assert "1 of 4 residues without values" in fig["layout"]["xaxis"]["title"]["text"]
+    title = fig["layout"]["xaxis"]["title"]["text"]
+    assert "no phyloP for 1 of 4 residues" in title and "no phastCons for 1 of 4" in title
 
 
 def test_conservation_figure_truncation_and_not_evaluable():
@@ -59,11 +59,16 @@ def test_conservation_figure_truncation_and_not_evaluable():
     assert empty["data"] == [] and "not_run" in empty["layout"]["annotations"][0]["text"]
 
 
-def test_phylop_trace_matches_the_page_toggle():
-    """``isoform_page.js`` restyles traces whose name starts with its phyloP prefix."""
-    prefix = re.search(r'phylop:\s*"([^"]+)"', ISOFORM_PAGE_JS.read_text()).group(1)
-    names = [t["name"] for t in build_conservation_figure(_track_view())["data"]]
-    assert [n for n in names if n.startswith(prefix)] == ["phyloP"]
+def test_page_script_draws_into_the_panel_the_template_renders():
+    """``isoform_page.js`` reads the figure JSON and targets divs ``isoform.html`` renders."""
+    js = ISOFORM_PAGE_JS.read_text()
+    html = ISOFORM_PAGE_HTML.read_text()
+    assert 'getElementById("conservation-figures")' in js
+    assert 'id="conservation-figures"' in html
+    for div in ("graph-conservation", "graph-species-tree"):
+        assert f'id="{div}"' in html and f'"{div}":' in html
+    # The overlay toggles it once had restyled graphs no page renders any more.
+    assert "graph-transcript" not in js and "graph-protein" not in js
 
 
 def _leaf(outcome, aligned=True, **kw):
@@ -127,3 +132,29 @@ def test_species_tree_figure_says_why_it_is_empty():
 
 def test_every_outcome_has_a_style():
     assert set(FRAME_OUTCOME_STYLE) == set(FRAME_OUTCOMES)
+
+
+def test_staged_views_lookup_tells_not_built_from_built(tmp_path):
+    """A run with no staged file, or no row for the isoform, is None: never an empty view."""
+    import json
+
+    import pandas as pd
+    from swissisoform_site.data import _conservation_views_df, conservation_views_for_isoform
+
+    path = tmp_path / "conservation_views.parquet"
+    _conservation_views_df.cache_clear()
+    assert conservation_views_for_isoform(path, "t1") is None
+    residues = _track_view(status="not_run", tracks={"phylop": [], "phastcons": []})
+    pd.DataFrame(
+        {
+            "tis_id": ["t1"],
+            "residues": [json.dumps(residues)],
+            "species_tree": [json.dumps(_tree_view())],
+        }
+    ).to_parquet(path, index=False)
+    _conservation_views_df.cache_clear()
+    got = conservation_views_for_isoform(path, "t1")
+    assert got["residues"]["status"] == "not_run"
+    assert got["species_tree"]["leaves"]["mm10"]["pident"] is None
+    assert conservation_views_for_isoform(path, "t2") is None
+    _conservation_views_df.cache_clear()

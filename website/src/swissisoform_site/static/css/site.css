@@ -458,6 +458,7 @@
 }
 .domain-toggle:hover { background: #e2e8f0; }
 .iso-panel .plotly-graph { width: 100%; min-height: 280px; }
+.iso-panel-conservation .plotly-graph { min-height: 0; }  /* each figure carries its height */
 .iso-panel-folding .folding-placeholder { min-height: 280px; display: flex; align-items: center; justify-content: center; }
 /* Dual Mol* lives below the two graph rows; its inner ``.folding-grid``
    is the 2-col side-by-side viewer layout. */

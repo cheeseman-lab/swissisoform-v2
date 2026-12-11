@@ -5,8 +5,9 @@
 //     containing the tile's body content (cloned from its <template>).
 //     The 12-tile grid stays unchanged underneath — no DOM reflow.
 //     Modal closes on Esc (native), the X button, or backdrop click.
-//   - Overlay toggles: variant/domain/motif/phyloP checkboxes restyle both
-//     plots via Plotly.restyle. No-op if the toggle DOM isn't present.
+//   - Conservation panel: draws the per-residue track and the species tree
+//     from the figure JSON the server embeds (#conservation-figures), once the
+//     deferred Plotly bundle has loaded. No-op if the panel has no figures.
 
 (function () {
   // Evidence modal lightbox
@@ -62,33 +63,31 @@
     if (modalBody) modalBody.innerHTML = "";
   });
 
-  // Overlay toggles (no-op if .overlay-toggles is not in the DOM)
-  function restyleByPrefix(divId, prefix, visible) {
-    const gd = document.getElementById(divId);
-    if (!gd || !gd.data) return;
-    const indices = gd.data
-      .map((tr, i) => (tr.name || "").startsWith(prefix) ? i : -1)
-      .filter((i) => i >= 0);
-    if (indices.length === 0) return;
-    Plotly.restyle(gd, { visible: visible ? true : "legendonly" }, indices);
-  }
-
-  const PREFIXES = {
-    variants: "variant ",
-    domains: "domain:",
-    motifs: "motif:",
-    phylop: "phyloP",
-  };
-
-  document.querySelectorAll(".overlay-toggles input[type=checkbox]").forEach((cb) => {
-    cb.addEventListener("change", () => {
-      const key = cb.getAttribute("data-overlay");
-      const prefix = PREFIXES[key];
-      if (!prefix) return;
-      restyleByPrefix("graph-transcript", prefix, cb.checked);
-      restyleByPrefix("graph-protein", prefix, cb.checked);
+  // Conservation figures. Plotly is a deferred script, so it may not exist yet
+  // when this (non-deferred) script runs; deferred scripts finish before
+  // DOMContentLoaded, so wait for that, then poll as the gene page does.
+  function renderConservation() {
+    const blob = document.getElementById("conservation-figures");
+    if (!blob) return;
+    const figs = JSON.parse(blob.textContent);
+    Object.keys(figs).forEach((divId) => {
+      const fig = figs[divId];
+      if (fig && document.getElementById(divId)) {
+        Plotly.react(divId, fig.data, fig.layout, { responsive: true });
+      }
     });
-  });
+  }
+  if (document.getElementById("conservation-figures")) {
+    if (window.Plotly) renderConservation();
+    else {
+      document.addEventListener("DOMContentLoaded", () => {
+        if (window.Plotly) { renderConservation(); return; }
+        const t = setInterval(() => {
+          if (window.Plotly) { clearInterval(t); renderConservation(); }
+        }, 30);
+      });
+    }
+  }
 
   // Sortable variant tables. Each column header toggles asc/desc; missing/empty
   // sort keys always sink to the bottom. Keys come from each cell's data-sort

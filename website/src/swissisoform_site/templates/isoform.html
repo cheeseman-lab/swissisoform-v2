@@ -89,6 +89,28 @@
       <h2 class="iso-panel-h">Folding</h2>
       {% include "_folding_panel.html" %}
     </div>
+    {# Built from the run's layer store by build_website.sh's conservation stage;
+       a figure whose data could not be read says why. None = never built. #}
+    <div class="iso-panel iso-panel-conservation">
+      <h2 class="iso-panel-h">Conservation</h2>
+      {% if conservation_figure %}
+        <p class="protein-caption">
+          Zoonomia 241-mammal phyloP (bars; orange = faster than neutral) and phastCons
+          (line), each residue the mean of its codon's bases, the {{ region_name }} shaded.
+          A residue with no extracted value is a gap. Click a legend entry to hide it.
+        </p>
+        <div id="graph-conservation" class="plotly-graph"></div>
+        <p class="protein-caption">
+          Species tree of the primate and mammalian species the reading frame was scored
+          in, each coloured by its frame over the {{ region_name }}. A species that did not
+          align is open grey: not evaluable, not a broken frame.
+        </p>
+        <div id="graph-species-tree" class="plotly-graph"></div>
+        <script type="application/json" id="conservation-figures">{{ {"graph-conservation": conservation_figure, "graph-species-tree": species_tree_figure}|tojson }}</script>
+      {% else %}
+        <p class="empty">Conservation views were not built for this run.</p>
+      {% endif %}
+    </div>
   </section>
 
   <!-- Evidence cards — six thematic groups (Conservation / Detection /

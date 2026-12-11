@@ -92,8 +92,8 @@ def _runs(flags: list[bool]) -> list[tuple[int, int]]:
 def build_conservation_figure(view: dict[str, Any]) -> dict[str, Any]:
     """Per-residue PhyloP (bars) and PhastCons (line) over one ORF, unique region shaded.
 
-    *view* is ``conservation_views.isoform_conservation``'s dict. The PhyloP trace is
-    named ``phyloP`` so the page's overlay toggle (``isoform_page.js``) finds it.
+    *view* is ``conservation_views.isoform_conservation``'s dict. Each track is a
+    legend entry, so a click on it hides or shows the track.
     """
     status = view.get("status")
     tracks = view.get("tracks") or {}
@@ -160,9 +160,10 @@ def build_conservation_figure(view: dict[str, Any]) -> dict[str, Any]:
             }
         )
     notes = []
-    n_missing = sum(v is None for v in phylop)
-    if n_missing:
-        notes.append(f"{n_missing} of {n} residues without values (gaps)")
+    for label, values in (("phyloP", phylop), ("phastCons", phastcons)):
+        n_missing = sum(v is None for v in values)
+        if n_missing:
+            notes.append(f"no {label} for {n_missing} of {n} residues (gaps)")
     if unique is None:
         notes.append(f"{noun} not derivable")
     axis_title = "Canonical residue" if frame == "canonical" else "Isoform residue"
