@@ -45,7 +45,7 @@ params.shard_size    = 100
 params.protein_chunk = 1500
 params.peptide_chunk = 25                          // best of 25/50/100/250 (benchmark 2026-12-03): fastest, same PSMs and CPU
 params.gpu           = true                        // false: read existing GPU caches only
-params.datasets      = 'Deep_29_healthy_human_tissues_PXD010154,GTEx_32_Tissues_Proteome_PXD016999'
+params.datasets      = 'Deep_29_healthy_human_tissues_PXD010154,GTEx_32_Tissues_Proteome_PXD016999'  // false: no searches, digests only
 params.rerun         = ''                          // comma-separated step names to redo
 params.rerun_nonce   = new Date().format("yyyyMMdd'T'HHmmss")
 
@@ -409,7 +409,7 @@ workflow {
     shard_results = shard_units.groupTuple(size: 4)  // one result per shard module
 
     // ── PepQuery: peptide chunk × dataset on its own partition ──
-    datasets = params.datasets.tokenize(',')
+    datasets = params.datasets instanceof CharSequence ? params.datasets.tokenize(',') : []
     search_units = catalog.flatMap { c ->
         def n = catalogMeta(c).n_peptides ? catalogMeta(c).n_peptide_chunks : 0
         (0..<n).collectMany { i -> datasets.collect { d -> tuple(c, i, d, token('massspec')) } }
