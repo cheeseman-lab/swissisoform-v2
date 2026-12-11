@@ -85,7 +85,7 @@ class StructureConfig:
     """Configuration for structure prediction (Module 7).
 
     Attributes:
-        backend: Folding backend ('esmfold2' default, 'boltz', or 'chai').
+        backend: Folding backend ('esmfold2' default, 'cfef2', 'boltz', or 'chai').
         device: Compute device ('cuda' or 'cpu').
         batch_size: Number of sequences per prediction batch.
     """

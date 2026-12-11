@@ -10,12 +10,12 @@
 #SBATCH --output=logs/%x_%j.out
 #SBATCH --error=logs/%x_%j.err
 
-# Precompute ESMFold2 (default), Boltz-2 or Chai-1 structures for a FASTA of
-# proteins. Caches per-protein under
-# data/cache/structure/<backend>/<hash>/{model.cif, confidence.json, metrics.json}.
+# Precompute ESMFold2 (default), cf-ef2 (ESMFold2-Fast in C++/CUDA), Boltz-2 or
+# Chai-1 structures for a FASTA of proteins. Caches per-protein under
+# data/cache/structure/<backend dir>/<hash>/{model.cif, confidence.json, metrics.json}.
 #
 # Usage:
-#   sbatch scripts/slurm/run_fold.sbatch <fasta_path> [esmfold2|boltz|chai]
+#   sbatch scripts/slurm/run_fold.sbatch <fasta_path> [esmfold2|cfef2|boltz|chai]
 # Defaults: data/cache/proteins.fa, backend=esmfold2.
 
 set -euo pipefail
@@ -23,11 +23,14 @@ set -euo pipefail
 cd "${SLURM_SUBMIT_DIR:-.}"
 
 eval "$(conda shell.bash hook)"
-# ESMFold2 runs in the esm 3.5 GPU env (create_envs.sh --esm); Boltz-2 / Chai-1
-# keep the -fold env.
+# ESMFold2 runs in the esm 3.5 GPU env (create_envs.sh --esm); cf-ef2 is a binary
+# (scripts/setup/build_cf_ef2.sh) driven from the CPU env; Boltz-2 / Chai-1 keep
+# the -fold env.
 source scripts/slurm/activate_gpu_env.sh
 if [[ "${2:-esmfold2}" == "esmfold2" ]]; then
     activate_gpu_env fold swissisoform-v2-esm esm.models.esmfold2
+elif [[ "${2:-}" == "cfef2" ]]; then
+    activate_gpu_env fold swissisoform-v2 biotite
 else
     activate_gpu_env fold swissisoform-v2-fold boltz
 fi
