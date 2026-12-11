@@ -27,17 +27,23 @@ class Model:
     flags: tuple[str, ...]
     # False: the program has no --batch, so each protein is a process of its own.
     batch: bool = True
+    # The name fetch-weights knows the model by, where it is not the model's name here.
+    weights: str | None = None
 
 
 MODELS: dict[str, Model] = {
     # ESMFold2-Fast at the esm package backend's settings: --passes = its 8 loops + 1,
     # --steps = its 100 sampling steps. FP8 (compute capability 8.9 on, e.g. an L40S)
     # approximates the 16-bit path; without it every card folds as an A100 does.
-    "ef2-fast": Model("cf-ef2", "ef2", ("--model=ef2-fast", "--passes=9", "--steps=100", "--no-fp8")),
+    "ef2-fast": Model(
+        "cf-ef2", "ef2", ("--model=ef2-fast", "--passes=9", "--steps=100", "--no-fp8")
+    ),
     "boltz2": Model("cf-af3", "af3", ("--model=boltz2",)),
     "chai1": Model("cf-af3", "af3", ("--model=chai1",)),
     "protenix2": Model("cf-af3", "af3", ("--model=protenix2",)),
-    "af2": Model("cf-af2", "af2", (), batch=False),
+    "af2": Model(
+        "cf-af2", "af2", ("--model=model_1_ptm",), batch=False, weights="model_1_ptm"
+    ),
 }
 
 

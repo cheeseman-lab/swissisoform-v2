@@ -57,7 +57,7 @@ import sys
 
 from swissisoform.structure import colabfold
 
-models = [name for name, m in colabfold.MODELS.items() if m.port in sys.argv[1:]]
+models = [m.weights or name for name, m in colabfold.MODELS.items() if m.port in sys.argv[1:]]
 print(colabfold.REVISION, colabfold.SOURCE_DIR, colabfold.WEIGHTS_DIR, " ".join(models), sep="\n")
 PY
 )
