@@ -191,7 +191,7 @@ process GPU_CACHED {
     script:
     """
     swissiso gpu link --proteins ${chunk} --out cached_${i} --missing missing_${i}.json \\
-        --model-size 6b --backend esmfold2
+        --model-size 6b
     """
 
     stub:

@@ -92,7 +92,7 @@ def _parser() -> argparse.ArgumentParser:
     link.add_argument("--missing", type=Path, default=None,
                       help="write {kind: proteins its GPU step would compute} here")
     link.add_argument("--model-size", default=None, help="the ESMC / SAE step's (default 6b)")
-    link.add_argument("--backend", default=None, help="the FOLD step's (default esmfold2)")
+    link.add_argument("--backend", default=None, help="the FOLD step's (default: fold.DEFAULT_BACKEND)")
     link.add_argument("--cache", type=Path, default=None,
                       help="the shared cache (default data/cache)")
     mrg = gpu_sub.add_parser("merge", help="one root from several, later roots winning")
