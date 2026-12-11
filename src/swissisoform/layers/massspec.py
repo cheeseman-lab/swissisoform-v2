@@ -130,6 +130,20 @@ def read_digest(store: LayerStore, protein_hash: str) -> list[dict[str, Any]] | 
     ]
 
 
+def read_digests(store: LayerStore) -> dict[str, list[dict[str, Any]]]:
+    """Every protein's digest from ``peptides`` in one read, keyed by protein hash.
+
+    A protein with no peptide rows is absent: ask :func:`read_digest` for it.
+    """
+    df = store.rows(MODULE, "peptides")
+    out: dict[str, list[dict[str, Any]]] = {}
+    for key, n, a, b in zip(df["key"], df["name"], df["start"], df["end"]):
+        out.setdefault(key, []).append(
+            {"peptide": n, "pos": int(a), "end": int(b), "length": int(b) - int(a)}
+        )
+    return out
+
+
 class MassSpec(LayerModule):
     """PepQuery's confident PSMs across the campaign's searches, and every protein's digest."""
 
@@ -181,6 +195,7 @@ __all__ = [
     "MODULE",
     "MassSpec",
     "read_digest",
+    "read_digests",
     "read_validated",
     "searched_any",
     "write_peptides",

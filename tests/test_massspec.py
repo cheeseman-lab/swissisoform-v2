@@ -383,6 +383,7 @@ def test_layer_digest_round_trips_with_evidence(tmp_path):
     from swissisoform.layers import LayerStore
     from swissisoform.layers.massspec import (
         read_digest,
+        read_digests,
         read_validated,
         write_peptides,
         write_psms,
@@ -403,6 +404,7 @@ def test_layer_digest_round_trips_with_evidence(tmp_path):
     )
     assert read_digest(store, protein_hash(prot)) == digest
     assert read_digest(store, "absent") is None
+    assert read_digests(store) == {protein_hash(prot): digest}
     assert read_validated(store, [found]) == {found: metrics}
     attrs = dict(
         zip(store.rows("massspec", "peptides")["name"], store.rows("massspec", "peptides")["attrs"])

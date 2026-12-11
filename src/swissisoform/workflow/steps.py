@@ -204,14 +204,20 @@ def _massspec_digest(pepquery: Path | None) -> Callable[[str], list[dict]]:
     if pepquery is None:
         return tryptic_digest
     from swissisoform.layers import LayerStore
-    from swissisoform.layers.massspec import read_digest
+    from swissisoform.layers.massspec import read_digest, read_digests
 
     store = LayerStore(pepquery)
+    digests: dict[str, list[dict]] = {}
 
     def digest(protein: str) -> list[dict]:
-        got = read_digest(store, protein_hash(protein))
+        if not digests:
+            digests.update(read_digests(store))
+        h = protein_hash(protein)
+        got = digests.get(h)
         if got is None:
-            raise ValueError(f"no massspec/peptides digest for {protein_hash(protein)}")
+            got = digests[h] = read_digest(store, h)
+        if got is None:
+            raise ValueError(f"no massspec/peptides digest for {h}")
         return got
 
     return digest
