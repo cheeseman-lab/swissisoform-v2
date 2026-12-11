@@ -52,31 +52,19 @@ import logging
 import sys
 from pathlib import Path
 
-import pandas as pd
-
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from swissisoform import runner  # noqa: E402
 from swissisoform.config import ScoringConfig  # noqa: E402
 from swissisoform.io.external_tis import (  # noqa: E402
-    attach_evidence,
-    build_tis_rows,
-    read_maf_starts,
+    PLACEMENTS_CSV,
+    load_external_starts,
+    parse_overrides,
+    write_placement_audit,
 )
-from swissisoform.io.gtf import load_transcript_annotations  # noqa: E402
 
 logger = logging.getLogger("run_external_starts")
-
-
-def _overrides(pairs: list[str]) -> dict[str, str]:
-    out = {}
-    for p in pairs:
-        gene, _, tid = p.partition("=")
-        if not gene or not tid:
-            raise SystemExit(f"--transcript-override expects GENE=TRANSCRIPT, got {p!r}")
-        out[gene] = tid
-    return out
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -116,57 +104,27 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
 
-    import pysam
-
-    sites = read_maf_starts(args.starts)
-    if args.select:
-        sel = pd.read_csv(args.select)
-        keys = set(
-            zip(
-                sel["gene"],
-                sel["codon_start"].astype(int),
-                sel["codon_end"].astype(int),
-                strict=True,
-            )
-        )
-        sites = [s for s in sites if (s.gene, s.codon_start, s.codon_end) in keys]
-        found = {(s.gene, s.codon_start, s.codon_end) for s in sites}
-        for k in sorted(keys - found):
-            logger.warning("selected start %s not in %s", k, args.starts)
-    if not sites:
+    rows, notes, samples = load_external_starts(
+        args.starts,
+        gtf=runner.GTF,
+        genome=runner.GENOME,
+        protein_fasta=runner.PROTEIN,
+        keep=args.select,
+        overrides=parse_overrides(args.transcript_override),
+        evidence=args.evidence,
+    )
+    if not notes:
         logger.error("no starts to run")
         return 1
-
-    ref = runner.UpstreamReference.load(
-        gtf_path=runner.GTF, genome_fasta=runner.GENOME, protein_fasta=runner.PROTEIN
-    )
-    tx = load_transcript_annotations(str(runner.GTF))
-    rows, notes = build_tis_rows(
-        sites,
-        ref,
-        pysam.FastaFile(str(runner.GENOME)),
-        tx,
-        overrides=_overrides(args.transcript_override),
-    )
-    samples = ["external"]
-    if args.evidence and not rows.empty:
-        manifest = pd.read_csv(args.evidence)
-        missing = {"sample", "predict_file"} - set(manifest.columns)
-        if missing:
-            raise SystemExit(f"{args.evidence}: missing columns {sorted(missing)}")
-        rows = attach_evidence(rows, manifest)
-        samples = list(dict.fromkeys(manifest["sample"]))
     out = runner.OUT / args.run_name
-    out.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame(notes).to_csv(out / "external_tis_placements.csv", index=False)
+    write_placement_audit(out, rows, notes)
     if rows.empty:
-        logger.error("no start could be placed; see %s", out / "external_tis_placements.csv")
+        logger.error("no start could be placed; see %s", out / PLACEMENTS_CSV)
         return 1
-    rows.to_csv(out / "external_tis_rows.csv", index=False)
     n_hit = int((~rows["Imputed"]).sum())
     print(
         f"{n_hit} starts placed (+{int(rows['Imputed'].sum())} imputed canonicals) of "
-        f"{len(sites)}; placements: {out / 'external_tis_placements.csv'}"
+        f"{len(notes)}; placements: {out / PLACEMENTS_CSV}"
     )
     if args.rows_only:
         return 0

@@ -277,3 +277,182 @@ def test_expression_kept_without_normalised_count():
     assert list(expr) == ["A"]
     assert expr["A"].raw_count == 16 and expr["A"].cpm is None
     assert expr["A"].initiation_efficiency is None
+
+
+# --- the workflow catalog from an external start table (scripts/run.py) ---------
+
+# A 66-nt mRNA on two exons: CTG extension start at 9, canonical ATG at 18, TAA at 33
+# (in exon 2). Isoform LAAMAAAK (assembly installs the Met), canonical MAAAK. T.2 has
+# T.1's exons, for the transcript override.
+CAT_MRNA = "GCCGCCACC" + "CTG" + "GCA" * 2 + "ATG" + "GCA" * 3 + "AAA" + "TAA" + "C" * 30
+CAT_EXONS = [(40, 70), (100, 136)]
+CAT_TIDS = ("T.1", "T.2")
+CAT_HEADER = (
+    "Hugo_Symbol\tChromosome\tStart_Position\tEnd_Position\tStrand\tTranscript_ID\tType"
+    "\tReference_Allele\n"
+)
+CAT_ROWS = (
+    "G\tT\t50\t52\t+\tT.1\tExtended\tCTG\n"
+    "G\tT\t50\t52\t+\tT.1\tExtended\tGTG\n"  # wrong codon: skipped, audited
+)
+
+
+def _load_run_script():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "run.py"
+    spec = importlib.util.spec_from_file_location("run_script", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _catalog_inputs(tmp_path, monkeypatch, table_text: str):
+    """``scripts/run.py`` on a synthetic genome and GENCODE; returns (run, ref, table)."""
+    import functools
+
+    import pysam
+
+    from swissisoform.pipeline import UpstreamReference
+
+    genome = ["T"] * 200
+    gpos = [g for g, _ in iter_coding_positions(CAT_EXONS, "+")]
+    for base, g in zip(CAT_MRNA, gpos, strict=True):
+        genome[g - 1] = base
+    fasta = tmp_path / "genome.fa"
+    fasta.write_text(">chrT\n" + "".join(genome) + "\n")
+    pysam.faidx(str(fasta))
+    sks = {
+        t: TranscriptCoordinates(
+            transcript_id=t, chrom="chrT", strand="+", exons=CAT_EXONS, cds_start=58, cds_end=106
+        )
+        for t in CAT_TIDS
+    }
+    canon, _ = tis_row_for_start(
+        StartSite("G", "chrT", "+", 59, 61, "T.1", "Annotated", codon="ATG"),
+        "T.1",
+        sks["T.1"],
+        pysam.FastaFile(str(fasta)),
+    )
+    tids = list(CAT_TIDS)
+    ref = SimpleNamespace(
+        exon_skeletons=sks,
+        genome_pos=pd.DataFrame({"Tid": tids, "GenomePos": [canon["GenomePos"]] * 2}),
+        utr_lengths=pd.DataFrame({"Tid": tids, "Start": [18.0] * 2}),
+        start_codons=pd.DataFrame({"Tid": tids, "StartCodon": ["ATG"] * 2}),
+        protein_products=pd.DataFrame({"Tid": tids, "AASeq": ["MAAAK"] * 2, "AALen": [5.0] * 2}),
+    )
+    tx = pd.DataFrame(
+        [
+            {
+                "transcript_id": t,
+                "gene_id": "GENE1",
+                "gene_name": "G",
+                "gene_type": "protein_coding",
+                "MANE_Select": t == "T.1",
+                "transcript_support_level": "1",
+            }
+            for t in CAT_TIDS
+        ]
+    )
+    monkeypatch.setattr(UpstreamReference, "load", classmethod(lambda cls, **_: ref))
+    monkeypatch.setattr("swissisoform.io.gtf.load_transcript_annotations", lambda *_: tx)
+
+    table = tmp_path / "starts.tsv"
+    table.write_text(CAT_HEADER + table_text)
+    run = _load_run_script()
+    paths = {"gtf": tmp_path / "x.gtf", "genome": fasta, "protein_fasta": tmp_path / "x.fa"}
+    monkeypatch.setattr(run, "GTF", paths["gtf"])
+    monkeypatch.setattr(run, "GENOME", fasta)
+    monkeypatch.setattr(run, "PROTEIN", paths["protein_fasta"])
+    monkeypatch.setattr(run, "RunSpec", functools.partial(run.RunSpec, **paths))
+    return run, ref, table
+
+
+def test_external_starts_build_a_self_contained_catalog(tmp_path, monkeypatch):
+    import json
+
+    from swissisoform.workflow.catalog import Catalog
+
+    run, ref, table = _catalog_inputs(tmp_path, monkeypatch, CAT_ROWS)
+    out = tmp_path / "catalog"
+    argv = ["--external-starts", str(table), "--run-name", "ext", "--catalog-out", str(out)]
+    assert run.main([*argv, "--skip-modules", "generef"]) == 0
+
+    notes = pd.read_csv(out / "external_tis_placements.csv")
+    assert notes["skipped"].isna().tolist() == [True, False]
+    rows = pd.read_csv(out / "external_tis_rows.csv")
+    assert rows["Imputed"].tolist() == [False, True]
+
+    cat = Catalog.open(out)
+    assert cat.meta["cell_lines"] == ["external"] and cat.meta["n_tis"] == 1
+    starts = cat.meta["population"]["starts"]
+    assert starts["table"] == str(table.resolve())
+    assert starts["evidence"] is None and starts["transcript_overrides"] == {}
+    # Later steps read the catalog alone: the shard re-assembles from its own frame.
+    (gene,) = cat.assemble_shard(0, ref)
+    (site,) = gene.tis_sites
+    assert site.isoform_protein.rstrip("*") == "MAAMAAAK"
+    assert site.canonical_protein.rstrip("*") == "MAAAK"
+    assert site.orf_exons == [(49, 70), (100, 103)]  # 8 codons, the stop excluded
+    # No read evidence: expression is not evaluable, never zero.
+    assert site.expression == {} and site.tis_pvalue is None
+    (orf,) = cat.shard_sites(0)
+    assert (orf.tis_id, orf.orf_type) == (site.tis_id, site.orf_type)
+    assert orf.orf_exons == site.orf_exons
+    assert json.loads((out / "catalog.json").read_text())["n_shards"] == 1
+
+
+def test_external_starts_options_reach_the_catalog(tmp_path, monkeypatch):
+    from swissisoform.workflow.catalog import Catalog
+
+    # A start in another gene, dropped by --keep-starts before placement.
+    run, ref, table = _catalog_inputs(
+        tmp_path, monkeypatch, CAT_ROWS + "H\tT\t150\t152\t+\tT.9\tuORF\tATG\n"
+    )
+    keep = tmp_path / "keep.csv"
+    keep.write_text("gene,codon_start,codon_end\nG,50,52\n")
+    # Sample HeLa calls the CTG (site chrT:+:49) on two replicates; RPE1 never does.
+    reps = []
+    for n, counts in enumerate((10, 6)):
+        line = _predict_line("chrT:49-106:+", "T.1", counts, 0.001, 0.01, 0.02 + n)
+        reps.append(tmp_path / f"hela_{n}.txt")
+        reps[-1].write_text(_HDR + "\n" + line + "\n")
+    rpe1 = tmp_path / "rpe1.txt"
+    rpe1.write_text(_predict_line("chrT:58-106:+", "T.1", 50, 0.001, 0.001, 0.001) + "\n")
+    evidence = tmp_path / "evidence.csv"
+    evidence.write_text(f"sample,predict_file\nHeLa,{reps[0]}\nHeLa,{reps[1]}\nRPE1,{rpe1}\n")
+    out = tmp_path / "catalog"
+    argv = [
+        "--external-starts", str(table), "--run-name", "ext", "--catalog-out", str(out),
+        "--skip-modules", "generef", "--keep-starts", str(keep),
+        "--transcript-override", "G=T.2", "--evidence", str(evidence),
+    ]  # fmt: skip
+    assert run.main(argv) == 0
+
+    notes = pd.read_csv(out / "external_tis_placements.csv")
+    assert notes["gene"].tolist() == ["G", "G"]  # H was not kept
+    assert notes["placement"].tolist() == ["override", "override"]
+    assert set(pd.read_csv(out / "external_tis_rows.csv")["Tid"]) == {"T.2"}
+
+    cat = Catalog.open(out)
+    assert cat.meta["cell_lines"] == ["HeLa", "RPE1"]
+    starts = cat.meta["population"]["starts"]
+    assert starts["keep_starts"] == str(keep.resolve())
+    assert starts["transcript_overrides"] == {"G": "T.2"}
+    assert starts["evidence"] == str(evidence.resolve())
+    # The evidence lives in the catalog's own frame: re-assembly reads no predict file.
+    for f in [*reps, rpe1, evidence]:
+        f.unlink()
+    (gene,) = cat.assemble_shard(0, ref)
+    (site,) = gene.tis_sites
+    assert site.transcript_id == "T.2"
+    assert list(site.expression) == ["HeLa"]
+    assert site.expression["HeLa"].raw_count == 16 and site.expression["HeLa"].p_value == 0.02
+    assert site.expression["HeLa"].cpm is None  # no RNA-seq totals
+
+
+def test_external_starts_options_need_the_mode(monkeypatch):
+    run = _load_run_script()
+    assert run.main(["--genes", "TP53", "--evidence", "ev.csv"]) == 2

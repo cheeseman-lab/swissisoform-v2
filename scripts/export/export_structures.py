@@ -46,9 +46,10 @@ def main(argv: list[str] | None = None) -> int:
         import pandas as pd
 
         from swissisoform.assembly import assemble_genes
+        from swissisoform.io.external_tis import ROWS_CSV
 
         run_name = args.run
-        rows_csv = ROOT / "data" / "output" / run_name / "external_tis_rows.csv"
+        rows_csv = ROOT / "data" / "output" / run_name / ROWS_CSV
         if not rows_csv.is_file():
             p.error(f"{rows_csv} not found — --run is for runs made by run_external_starts.py")
         genes = assemble_genes(pd.read_csv(rows_csv))
