@@ -237,8 +237,8 @@ def build_species_tree_figure(view: dict[str, Any]) -> dict[str, Any]:
     """The species tree, each scored species coloured by its frame result.
 
     *view* is ``conservation_views.species_tree_view``'s dict. A cladogram: tips
-    aligned, internal nodes at their depth from the root (the stored tree has no
-    branch lengths). The reference is a star.
+    aligned, internal nodes at their depth from the root (``parse_newick`` drops the
+    Newick's branch lengths). The reference is a star.
     """
     status = view.get("status")
     tree = view.get("tree")

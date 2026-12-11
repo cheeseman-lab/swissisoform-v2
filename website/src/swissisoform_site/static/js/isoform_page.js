@@ -73,7 +73,9 @@
     Object.keys(figs).forEach((divId) => {
       const fig = figs[divId];
       if (fig && document.getElementById(divId)) {
-        Plotly.react(divId, fig.data, fig.layout, { responsive: true });
+        // No modebar: on this page it stacks into a column over the track's right
+        // axis. Drag still zooms, a double click resets, the legend toggles.
+        Plotly.react(divId, fig.data, fig.layout, { responsive: true, displayModeBar: false });
       }
     });
   }
