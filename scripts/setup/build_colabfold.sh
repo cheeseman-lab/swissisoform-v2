@@ -1,17 +1,18 @@
 #!/bin/bash
-# Build cf-ef2 (colabfold-cuda's C++/CUDA ESMFold2) at the pinned commit, and fetch its weights.
+# Build colabfold-cuda's C++/CUDA fold programs at the pinned commit, and fetch their weights.
 #
-# The structure backend `cfef2` (src/swissisoform/structure/cfef2.py) runs this binary.
-# The commit, the source/binary directory and the weights directory are read from
-# that module, so the script and the backend cannot disagree:
+# The colabfold-cuda fold backends (src/swissisoform/structure/colabfold.py) run these
+# binaries. The commit, the source/binary directory, the weights directory and the
+# models are read from the package, so the script and the backends cannot disagree:
 #
-#   data/reference/colabfold-cuda/colabfold-cuda@<rev7>/cf-ef2   the binary
-#   data/reference/colabfold-cuda/weights/                       ESMFold2-Fast + ESM-C 6B (~7 GB)
+#   data/reference/colabfold-cuda/colabfold-cuda@<rev7>/cf-{ef2,af3,af2}   the binaries
+#   data/reference/colabfold-cuda/weights/                                 each model's weights
 #
 # Usage:
-#   bash scripts/setup/build_cf_ef2.sh                    # A100, A6000, L40S (sm 80 86 89)
-#   bash scripts/setup/build_cf_ef2.sh --archs="80"       # one architecture: a faster build
-#   bash scripts/setup/build_cf_ef2.sh --skip-weights     # the binary only
+#   bash scripts/setup/build_colabfold.sh                 # cf-ef2, for A100, A6000, L40S (sm 80 86 89)
+#   bash scripts/setup/build_colabfold.sh ef2 af3 af2     # the ports named (structure/cfmodels.py)
+#   bash scripts/setup/build_colabfold.sh --archs="80"    # one architecture: a faster build
+#   bash scripts/setup/build_colabfold.sh --skip-weights  # the binaries only
 #
 # NOTES
 #  - The binary is compiled per GPU architecture. --archs names the compute
@@ -19,7 +20,7 @@
 #    last for newer cards), so no GPU is needed to build. A binary built for one
 #    card refuses another: rebuild with that card's capability added.
 #  - The compile takes several minutes of CPU: run it through Slurm, e.g.
-#      srun --partition=20 --cpus-per-task=8 --mem=16G --time=1:00:00 bash scripts/setup/build_cf_ef2.sh
+#      srun --partition=20 --cpus-per-task=8 --mem=16G --time=1:00:00 bash scripts/setup/build_colabfold.sh
 #  - Build env `colabfold-cuda` (created here when absent): conda-forge CUDA 12.6
 #    toolkit and g++ 13. The system g++ 9.4 cannot build it (the code needs
 #    floating-point std::to_chars, GCC 11+), so the conda g++ goes first on PATH.
@@ -27,19 +28,20 @@
 #    run time with no LD_LIBRARY_PATH and no env activated.
 #  - Upstream build.sh writes its pid marker and log to /tmp; a patched copy
 #    (build_local.sh) writes them to <source>/.build/ instead, and TMPDIR points
-#    there for nvcc's intermediates. At run time cf-ef2 itself stages each batch
+#    there for nvcc's intermediates. At run time a program itself stages each batch
 #    line's features in /dev/shm (node RAM, removed when the batch exits).
-#  - Do not rebuild while a fold job is using the binary.
+#  - Do not rebuild while a fold job is using a binary.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
-ARCHS="80 86 89" FETCH_WEIGHTS=1
+ARCHS="80 86 89" FETCH_WEIGHTS=1 PORTS=()
 for a in "$@"; do
   case "$a" in
     --archs=?*)     ARCHS="${a#--archs=}" ;;
     --skip-weights) FETCH_WEIGHTS=0 ;;
-    -h|--help)      sed -n '2,32p' "$0"; exit 0 ;;
+    -h|--help)      sed -n '2,33p' "$0"; exit 0 ;;
+    ef2|af3|af2)    PORTS+=("$a") ;;
     *) echo "unknown arg: $a" >&2; exit 1 ;;
   esac
 done
@@ -49,12 +51,17 @@ eval "$(conda shell.bash hook)"
 set +u
 conda activate swissisoform-v2
 set -u
-{ read -r REV; read -r SRC; read -r WEIGHTS; read -r MODEL; } < <(python - <<'PY'
-from swissisoform.structure import cfef2
-print(cfef2.REVISION, cfef2.SOURCE_DIR, cfef2.WEIGHTS_DIR, cfef2.MODEL, sep="\n")
+[[ ${#PORTS[@]} -gt 0 ]] || PORTS=(ef2)
+{ read -r REV; read -r SRC; read -r WEIGHTS; read -r MODELS; } < <(python - "${PORTS[@]}" <<'PY'
+import sys
+
+from swissisoform.structure import colabfold
+
+models = [name for name, m in colabfold.MODELS.items() if m.port in sys.argv[1:]]
+print(colabfold.REVISION, colabfold.SOURCE_DIR, colabfold.WEIGHTS_DIR, " ".join(models), sep="\n")
 PY
 )
-echo ">> colabfold-cuda @ $REV -> $SRC (archs: $ARCHS)"
+echo ">> colabfold-cuda @ $REV -> $SRC (ports: ${PORTS[*]}; archs: $ARCHS)"
 
 if [[ ! -d "$SRC" ]]; then
   mkdir -p "$(dirname "$SRC")"
@@ -94,13 +101,16 @@ if ! grep -qxF "$LOG_LINE" "$SRC/build.sh"; then
 fi
 sed "s#^${LOG_LINE}\$#marker=$BUILD/build.pid log=$BUILD/build.log#" "$SRC/build.sh" > "$SRC/build_local.sh"
 
-( cd "$SRC" && bash build_local.sh ef2 --archs="$ARCHS" --cuda-home="$CONDA_PREFIX" \
+( cd "$SRC" && bash build_local.sh "${PORTS[@]}" --archs="$ARCHS" --cuda-home="$CONDA_PREFIX" \
     --rpath="$CONDA_PREFIX/lib" ) || { tail -40 "$BUILD/build.log" >&2; exit 1; }
-echo ">> built $SRC/cf-ef2 ($(cut -d' ' -f1 "$SRC/cf-ef2.arch"))"
+for port in "${PORTS[@]}"; do
+  echo ">> built $SRC/cf-$port ($(cut -d' ' -f1 "$SRC/cf-$port.arch"))"
+done
 
 if [[ $FETCH_WEIGHTS -eq 1 ]]; then
   mkdir -p "$WEIGHTS"
-  echo ">> fetching $MODEL weights into $WEIGHTS"
-  "$SRC/cpp/featurise/fetch-weights" --weights-dir="$WEIGHTS" "$MODEL"
+  echo ">> fetching weights into $WEIGHTS: $MODELS"
+  # shellcheck disable=SC2086  # one argument per model
+  "$SRC/cpp/featurise/fetch-weights" --weights-dir="$WEIGHTS" $MODELS
 fi
-echo "Done. Fold with: python -m swissisoform.structure.cli <fasta> --backend cfef2"
+echo "Done. Fold with: python -m swissisoform.structure.cli <fasta> --backend <model>"

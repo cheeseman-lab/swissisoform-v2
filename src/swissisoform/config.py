@@ -85,12 +85,12 @@ class StructureConfig:
     """Configuration for structure prediction (Module 7).
 
     Attributes:
-        backend: Folding backend ('esmfold2' default, 'cfef2', 'boltz', or 'chai').
+        backend: Folding backend (one of structure.fold.BACKENDS; 'ef2-fast' default).
         device: Compute device ('cuda' or 'cpu').
         batch_size: Number of sequences per prediction batch.
     """
 
-    backend: str = "esmfold2"
+    backend: str = "ef2-fast"
     device: str = "cuda"
     batch_size: int = 4
 

@@ -6,12 +6,11 @@
 #
 #   base -> swissisoform-v2       .[dev]    CPU annotation pipeline + tests
 #   esm  -> swissisoform-v2-esm   .[esm]    the GPU stack (esm 3.5: ESM-C 6B embed +
-#                                           LLR, its SAE, ESMFold2-Fast); torch from
+#                                           LLR, its SAE); torch from
 #                                           the cu126 index
-#   fold -> swissisoform-v2-fold  .[fold]   Boltz-2 / Chai-1 structure backends
 #
 # Usage:
-#   bash scripts/setup/create_envs.sh                 # base + esm + fold
+#   bash scripts/setup/create_envs.sh                 # base + esm
 #   bash scripts/setup/create_envs.sh --esm           # just the GPU stack
 #   bash scripts/setup/create_envs.sh --esm --rebuild # remove + recreate it cleanly
 #
@@ -43,11 +42,10 @@ export UV_CACHE_DIR PIP_CACHE_DIR
 mkdir -p "$UV_CACHE_DIR" "$PIP_CACHE_DIR"
 echo ">> package caches: UV_CACHE_DIR=$UV_CACHE_DIR"
 
-DO_BASE=0 DO_FOLD=0 DO_ESM=0 DO_JUDGE=0 REBUILD=0
+DO_BASE=0 DO_ESM=0 DO_JUDGE=0 REBUILD=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --base)    DO_BASE=1 ;;
-    --fold)    DO_FOLD=1 ;;
     --esm)     DO_ESM=1 ;;
     --judge)   DO_JUDGE=1 ;;
     --rebuild) REBUILD=1 ;;
@@ -58,8 +56,8 @@ while [[ $# -gt 0 ]]; do
 done
 # No env flag -> build the three pipeline envs. `--judge` has to count as a flag
 # here, or asking for the judge alone silently rebuilds all three as well.
-if [[ $DO_BASE -eq 0 && $DO_FOLD -eq 0 && $DO_ESM -eq 0 && $DO_JUDGE -eq 0 ]]; then
-  DO_BASE=1; DO_ESM=1; DO_FOLD=1
+if [[ $DO_BASE -eq 0 && $DO_ESM -eq 0 && $DO_JUDGE -eq 0 ]]; then
+  DO_BASE=1; DO_ESM=1
 fi
 
 eval "$(conda shell.bash hook)"
@@ -91,14 +89,13 @@ make_env() {
 }
 
 [[ $DO_BASE -eq 1 ]] && make_env swissisoform-v2      dev
-[[ $DO_FOLD -eq 1 ]] && make_env swissisoform-v2-fold fold
 [[ $DO_ESM  -eq 1 ]] && make_env swissisoform-v2-esm  esm
 # Deliberately absent from the no-flag default: vLLM is only needed to serve
 # the Prometheus judge, and nothing in the annotation pipeline imports it.
 [[ $DO_JUDGE -eq 1 ]] && make_env swissisoform-v2-judge judge
 
 # Sanity: torch version and the GPU stack each GPU env can import.
-for e in swissisoform-v2-esm swissisoform-v2-fold; do
+for e in swissisoform-v2-esm; do
   conda env list | grep -qE "^${e}[[:space:]]" || continue
   echo "== $e =="
   conda activate "$e"
@@ -109,7 +106,7 @@ try:
     print("  torch:", torch.__version__, "cuda:", torch.version.cuda)
 except Exception as exc:  # noqa: BLE001
     print("  torch: NOT importable —", exc)
-for m in ("esm.models.esmc", "esm.models.esmfold2", "boltz", "chai_lab"):
+for m in ("esm.models.esmc",):
     try:
         importlib.import_module(m)
         print(f"  {m}: OK")

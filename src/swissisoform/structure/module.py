@@ -101,8 +101,8 @@ class StructureModule:
         Args:
             config: Pipeline configuration.
             cache_dir: Root cache directory (per-backend subdirs underneath).
-            backend: Which backend's cache to read (``"esmfold2"`` default,
-                ``"cfef2"``, ``"boltz"`` or ``"chai"``).
+            backend: Which backend's cache to read (``"ef2-fast"`` default;
+                see :func:`swissisoform.structure.fold.backend_dir`).
             load_fold: ``protein_hash -> load_cache``-shaped dict; default the
                 fold cache. Compare passes the ``fold`` layers' reader.
             load_sse: ``protein_hash -> P-SEA string``; default assigns it from

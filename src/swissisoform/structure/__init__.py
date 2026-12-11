@@ -1,7 +1,7 @@
 """Structure prediction subpackage.
 
-Houses ESMFold2 (default; the esm package, or ``cf-ef2``) / Boltz-2 / Chai-1
-wrappers + structure comparison.
+Houses the colabfold-cuda fold runner (ESMFold2-Fast by default; Boltz-2, Chai-1,
+Protenix-2, AlphaFold 2 selectable) + structure comparison.
 
 Pattern: precompute (GPU, expensive) writes per-protein cache directories
 keyed by sha1(stop-stripped, uppercased seq). The pipeline-side
@@ -10,7 +10,7 @@ optional TM-score/RMSD/contacts (lazy imports, degrade gracefully).
 
 Cache layout::
 
-    data/cache/structure/<backend dir>/<hash>/   # fold.backend_dir: esmfold2@45fe865, ...
+    data/cache/structure/<backend dir>/<hash>/   # fold.backend_dir: colabfold-ef2-fast@5445ace, ...
         model.cif         # top-rank predicted structure
         confidence.json   # {"plddt": [...L floats 0-1], "ptm": float, "iptm": float | None}
         metrics.json      # {"status": "ok"|"too_long"|"failed"|"oom",
@@ -21,7 +21,6 @@ Cache layout::
 from swissisoform.structure.fold import (
     DEFAULT_CACHE_DIR,
     DEFAULT_MAX_SEQ_LEN,
-    FOLD_CONDA_ENV,
     cache_path,
     load_cache,
     precompute_fold,
@@ -32,7 +31,6 @@ from swissisoform.structure.fold import (
 __all__ = [
     "DEFAULT_CACHE_DIR",
     "DEFAULT_MAX_SEQ_LEN",
-    "FOLD_CONDA_ENV",
     "cache_path",
     "load_cache",
     "precompute_fold",

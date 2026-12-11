@@ -1,16 +1,13 @@
-"""Cache I/O + backend dispatch for structure prediction.
+"""Cache I/O + model dispatch for structure prediction.
 
 Owns the on-disk cache schema (see :mod:`swissisoform.structure`) and
-the :func:`precompute_fold` entrypoint that fans inputs out to the
-backend chosen by ``backend=`` (ESMFold2 by default; ``cf-ef2``, Boltz-2 /
-Chai-1 selectable).
+the :func:`precompute_fold` entrypoint. Every fold runs through colabfold-cuda
+(:mod:`swissisoform.structure.colabfold`): ``backend=`` names the model
+(:data:`swissisoform.structure.cfmodels.MODELS`, ESMFold2-Fast by default) and the
+name selects the program that runs it.
 
-The backends themselves live in :mod:`swissisoform.structure.esmfold2`,
-:mod:`swissisoform.structure.cfef2`, :mod:`swissisoform.structure.boltz` and
-:mod:`swissisoform.structure.chai`.
-They are imported lazily so this module — and the SiteModule that consumes
-it at pipeline runtime — has no hard dependency on torch / esm / boltz /
-chai_lab.
+The runner is imported lazily, and it needs no Python GPU stack: this module and
+the SiteModule that consumes it at pipeline runtime depend on neither.
 """
 
 from __future__ import annotations
@@ -23,35 +20,34 @@ from typing import Any
 from swissisoform.hashing import protein_hash
 from swissisoform.io.atomic import atomic_write
 from swissisoform.paths import CACHE
+from swissisoform.structure.cfmodels import MODELS as COLABFOLD_MODELS
+from swissisoform.structure.cfmodels import model_dir
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_CACHE_DIR = CACHE / "structure"
-DEFAULT_BACKEND = "esmfold2"
-BACKENDS = ("esmfold2", "cfef2", "boltz", "chai")
-# Backends that fold a list of proteins in one call (``fold_batch``), not one by one.
-BATCH_BACKENDS = ("cfef2",)
+DEFAULT_BACKEND = "ef2-fast"
+BACKENDS = tuple(COLABFOLD_MODELS)
 DEFAULT_MAX_SEQ_LEN = 1024
-FOLD_CONDA_ENV = "swissisoform-v2-fold"
 
 
 
 
 def backend_dir(backend: str) -> str:
-    """Cache subdirectory for a backend: ESMFold2's carries its checkpoint revision.
+    """Cache subdirectory for a backend.
 
-    ``esmfold2@45fe865`` (the esm 3.5 stack) and the older ``esmfold2`` (the June
-    checkpoint) hold folds from different weights, so they never share a directory.
-    ``cf-ef2``'s carries its model and colabfold-cuda revision (``cfef2-ef2-fast@5445ace``).
+    A colabfold-cuda model's carries its name and the pinned colabfold-cuda revision
+    (``colabfold-ef2-fast@5445ace``), so folds from another build never share its
+    directory. ``esmfold2`` still names the folds the ``esm`` package wrote
+    (``esmfold2@45fe865``): nothing produces them any more, but a campaign configured
+    with that backend reads them.
     """
     if backend == "esmfold2":
         from swissisoform.weights import ESMFOLD2_FAST
 
         return f"esmfold2@{ESMFOLD2_FAST.tag}"
-    if backend == "cfef2":
-        from swissisoform.structure.cfef2 import MODEL, REVISION
-
-        return f"cfef2-{MODEL}@{REVISION[:7]}"
+    if backend in COLABFOLD_MODELS:
+        return model_dir(backend)
     return backend
 
 
@@ -204,16 +200,16 @@ def precompute_fold(
 
     Args:
         proteins: ``{label: seq}`` or list of seqs. Hash-keyed; duplicates dedupe.
-        backend: ``"esmfold2"`` (default), ``"cfef2"``, ``"boltz"`` or ``"chai"``.
+        backend: The fold model, one of :data:`BACKENDS` (``"ef2-fast"`` by default).
         cache_dir: Root cache directory (per-backend subdirs underneath).
         max_seq_len: Sequences longer than this skip with ``status="too_long"``.
-        inline: When True, run uncached proteins inline (requires the GPU env).
+        inline: When True, fold uncached proteins inline (requires a GPU).
             When False, only returns proteins already in cache — useful from
             CPU pipeline runs that delegate folding to a SLURM job.
         skip_missing: When True, only returns cached entries; missing entries
             are absent. When False, missing entries get ``None``-valued payloads.
-        **backend_kwargs: Forwarded to the backend-specific ``fold_one`` (``fold_batch``
-            for a batch backend, which gets every uncached protein in one call).
+        **backend_kwargs: Forwarded to :func:`swissisoform.structure.colabfold.fold_batch`,
+            which gets every uncached protein in one call.
 
     Returns:
         ``{protein_hash: load_cache result}``.
@@ -267,47 +263,15 @@ def precompute_fold(
                 result[h] = cached
 
         if runnable:
-            try:
-                fold_one = _load_backend(backend)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    "precompute_fold[%s]: backend import failed (%s); "
-                    "skipping %d uncached proteins. Run scripts/slurm/run_fold.sbatch.",
-                    backend,
-                    exc,
-                    len(runnable),
-                )
-                fold_one = None
-            if fold_one is not None and backend in BATCH_BACKENDS:
-                # Environment errors (no binary, a crashed process) propagate: they are
-                # not the proteins' failures, so they must not be cached as such.
-                fold_one(runnable, cache_dir=cache_dir, **backend_kwargs)
-                for h, _seq in runnable:
-                    cached = load_cache(h, cache_dir, backend)
-                    if cached is not None:
-                        result[h] = cached
-            elif fold_one is not None:
-                for h, seq in runnable:
-                    try:
-                        fold_one(
-                            h,
-                            seq,
-                            cache_dir=cache_dir,
-                            **backend_kwargs,
-                        )
-                    except Exception as exc:  # noqa: BLE001
-                        logger.error(
-                            "precompute_fold[%s]: failed for hash=%s len=%d: %s",
-                            backend,
-                            h,
-                            len(seq),
-                            exc,
-                        )
-                        write_no_fold(h, cache_dir=cache_dir, backend=backend, length=len(seq),
-                                      error=str(exc))
-                    cached = load_cache(h, cache_dir, backend)
-                    if cached is not None:
-                        result[h] = cached
+            from swissisoform.structure.colabfold import fold_batch
+
+            # One call folds them all. Environment errors (no binary, a crashed process)
+            # propagate: they are not the proteins' failures, so they are not cached as such.
+            fold_batch(runnable, model=backend, cache_dir=cache_dir, **backend_kwargs)
+            for h, _seq in runnable:
+                cached = load_cache(h, cache_dir, backend)
+                if cached is not None:
+                    result[h] = cached
 
     if not skip_missing:
         for h, _ in missing:
@@ -316,19 +280,3 @@ def precompute_fold(
             )
 
     return result
-
-
-def _load_backend(backend: str):
-    if backend == "esmfold2":
-        from swissisoform.structure.esmfold2 import fold_one as fold_one_esmfold2
-        return fold_one_esmfold2
-    if backend == "cfef2":
-        from swissisoform.structure.cfef2 import fold_batch
-        return fold_batch
-    if backend == "boltz":
-        from swissisoform.structure.boltz import fold_one as fold_one_boltz
-        return fold_one_boltz
-    if backend == "chai":
-        from swissisoform.structure.chai import fold_one as fold_one_chai
-        return fold_one_chai
-    raise ValueError(f"unknown backend {backend!r}")

@@ -145,7 +145,7 @@ else
         local struct_backend
         struct_backend=$(python -c \
             "from swissisoform.references import build_config; print(build_config().structure.backend)" \
-            2>/dev/null || echo esmfold2)
+            2>/dev/null || echo ef2-fast)
         plm_id=$(sbatch --parsable "${plm_export[@]+"${plm_export[@]}"}" \
             scripts/slurm/run_plm_embed.sbatch "$FASTA")
         fold_id=$(sbatch --parsable scripts/slurm/run_fold.sbatch "$FASTA" "$struct_backend")

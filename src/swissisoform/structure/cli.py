@@ -1,7 +1,7 @@
-"""CLI entrypoint: precompute ESMFold2 (esm package or cf-ef2) / Boltz-2 / Chai-1 structures.
+"""CLI entrypoint: precompute structures with a colabfold-cuda model.
 
 Invoked from ``scripts/slurm/run_fold.sbatch`` on a GPU node. Reads a FASTA,
-dedupes by sequence hash, runs the chosen backend, writes per-protein
+dedupes by sequence hash, runs the chosen model, writes per-protein
 cache directories under ``data/cache/structure/<backend_dir>/<hash>/``.
 """
 
@@ -36,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
         "--backend",
         choices=BACKENDS,
         default=DEFAULT_BACKEND,
-        help="Folding backend (default: esmfold2).",
+        help="Fold model (default: ef2-fast).",
     )
     parser.add_argument(
         "--max-seq-len",
@@ -67,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
             max_seq_len=args.max_seq_len,
             inline=True,
         )
-    except FileNotFoundError as exc:  # a backend's binary is not built (cfef2)
+    except FileNotFoundError as exc:  # a colabfold-cuda binary is not built
         print(exc, file=sys.stderr)
         return 2
     n_ok = sum(1 for e in res.values() if ((e or {}).get("metrics") or {}).get("status") == "ok")

@@ -26,7 +26,7 @@ def _raw(
     diff_space: str = "isoform",
     diff_start: int = 0,
     diff_end: int = 30,
-    backend: str = "esmfold2",
+    backend: str = "ef2-fast",
     canonical_hash: str | None = None,
     isoform_hash: str | None = None,
 ) -> dict:
@@ -51,14 +51,14 @@ def _seed(cache_dir: Path, seq: str, plddt: list[float], *, pae=None, status="ok
     write_cache(
         h,
         cache_dir=cache_dir,
-        backend="esmfold2",
+        backend="ef2-fast",
         confidence={"plddt": plddt, "ptm": 0.5, "iptm": None},
-        metrics={"status": status, "backend": "esmfold2", "length": len(plddt),
+        metrics={"status": status, "backend": "ef2-fast", "length": len(plddt),
                  "plddt_mean": sum(plddt) / len(plddt) if plddt else None,
                  "plddt_std": 0.0, "ptm": 0.5},
     )
     if pae is not None:
-        np.save(cache_path(cache_dir, "esmfold2", h) / "pae.npy", np.asarray(pae, dtype="float16"))
+        np.save(cache_path(cache_dir, "ef2-fast", h) / "pae.npy", np.asarray(pae, dtype="float16"))
     return h
 
 
@@ -367,8 +367,8 @@ def test_too_long_entry_reports_not_folded(tmp_path):
     """A >1024 aa protein has a cache dir and metrics but was never folded."""
     st._ca_coords.cache_clear()
     h = protein_hash(ISO_SEQ)
-    write_cache(h, cache_dir=tmp_path, backend="esmfold2",
-                metrics={"status": "too_long", "backend": "esmfold2", "length": None})
+    write_cache(h, cache_dir=tmp_path, backend="ef2-fast",
+                metrics={"status": "too_long", "backend": "ef2-fast", "length": None})
     out = st.plddt_profile(_raw(), side="isoform", cache_dir=tmp_path)
     assert out["status"] == "not_folded"
     assert out["per_residue"] == []
