@@ -477,6 +477,22 @@ def test_isoform_page_contains_graphs_and_synthesis_block(client):
     assert b"evidence-tile" in body
 
 
+def test_isoform_page_conservation_panel_is_drawn_or_says_not_built(client):
+    """The panel carries both figures when the views are staged, else says they were not built."""
+    import pandas as pd
+    from swissisoform_site.data import tis_slug as make_slug
+
+    df = pd.read_parquet(WEBSITE_DATA / "all_paired.parquet", columns=["gene_name", "tis_id"])
+    row = df.iloc[0]
+    body = client.get(f"/genes/{row['gene_name']}/isoforms/{make_slug(row['tis_id'])}").data
+    assert b"iso-panel-conservation" in body
+    if (WEBSITE_DATA / "conservation_views.parquet").exists():
+        figs = re.search(rb'id="conservation-figures">(.*?)</script>', body, re.S)
+        assert set(json.loads(figs.group(1))) == {"graph-conservation", "graph-species-tree"}
+    else:
+        assert b"Conservation views were not built for this run." in body
+
+
 def test_isoform_page_has_evidence_tiles(client):
     """The V2 isoform page renders the scored evidence tiles plus the bespoke
     Biophysics (S2) and SAE (S3) cards, in one flat grid (no group headers).

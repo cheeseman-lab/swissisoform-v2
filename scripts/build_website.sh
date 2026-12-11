@@ -6,6 +6,8 @@
 # Stages (each timed):
 #   skeletons   transcript exon skeletons for the IGV-style transcript view
 #   evidence    per-gene LLM evidence JSON + flat variants_long parquet
+#   conservation per-isoform conservation track + species tree, read from the
+#               run's layers/ (a workflow campaign); skipped for a run without one
 #   llm         Anthropic per-category interpretation + synthesis — REUSED per
 #               isoform when its output already exists (~$0.53/isoform to
 #               regenerate). The evidence records it reads are rebuilt from the
@@ -33,6 +35,7 @@ cd "$(dirname "$(readlink -f "$0")")/.."
 
 eval "$(conda shell.bash hook)"
 conda activate swissisoform-v2
+export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"  # this checkout, not the one the env was installed from
 [[ -f .env ]] && set -a && . ./.env && set +a   # ANTHROPIC_API_KEY for the LLM stage
 
 skip_llm=0
@@ -69,6 +72,17 @@ run_stage evidence python scripts/site/build_evidence_records.py \
     --parquet "$PAIRED" --out "${OUT}/llm_evidence/" \
     --variants-long-out "${OUT}/variants_long.parquet"
 
+# The site never reads the layer store, so the views it draws from it are written
+# here. A run with no layers/ (scripts/run.py) gets none, and the page says so.
+if [[ -d "${OUT}/layers" && -f "${OUT}/orfs.parquet" ]]; then
+    run_stage conservation python scripts/site/build_conservation_views.py \
+        --layers "${OUT}/layers" --orfs "${OUT}/orfs.parquet" --parquet "$PAIRED" \
+        --out "${OUT}/conservation_views.parquet"
+else
+    rm -f "${OUT}/conservation_views.parquet"
+    _stamp "STAGE SKIP:  conservation (no ${OUT}/layers or orfs.parquet — not a workflow run)"
+fi
+
 if (( skip_llm )); then
     _stamp "STAGE SKIP:  llm (--skip-llm — reusing existing ${OUT}/llm/)"
 else
@@ -96,7 +110,7 @@ run_stage stage bash -c "cd website && RUN='$RUN' bash prepare_deploy.sh"
 echo
 _stamp "TIMING SUMMARY (wall-clock per stage):"
 total=0
-for name in skeletons evidence llm_category llm_synthesis structures stage; do
+for name in skeletons evidence conservation llm_category llm_synthesis structures stage; do
     secs=${STAGE_SECS[$name]:-}
     [[ -z "$secs" ]] && continue
     printf '  %-12s %6ds  (%dm%02ds)\n' "$name" "$secs" $((secs/60)) $((secs%60))

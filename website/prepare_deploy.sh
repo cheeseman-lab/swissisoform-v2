@@ -79,6 +79,16 @@ else
     echo "  note: no scoring_config.json in $SRC (pre-sidecar run) — site uses defaults"
 fi
 
+# Per-isoform conservation track + species tree (build_website.sh's conservation
+# stage, from the run's layers/). Optional: a run without layers has none, and the
+# isoform page says the views were not built rather than showing an empty track.
+if [[ -f "$SRC/conservation_views.parquet" ]]; then
+    cp -L "$SRC/conservation_views.parquet" data/conservation_views.parquet
+else
+    rm -f data/conservation_views.parquet
+    echo "  note: no conservation_views.parquet in $SRC (no layers/) — no conservation views"
+fi
+
 # A pre-tag run exports nothing, so a stale registry from another run is removed.
 if [[ -f "$REGISTRY_TMP" ]]; then
     mv "$REGISTRY_TMP" data/tag_registry.json

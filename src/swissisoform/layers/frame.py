@@ -10,7 +10,8 @@ layers keep what it computed per species, keyed ``<tis_id>|<region>``:
   nucleotides into the region's reference sequence (5'->3', mRNA orientation);
 * ``site`` (status only): each ORF's outcome, ``ok`` or why it has no metrics
   (``not_run``, ``no_skeleton``, ``no_unique_region``, ``no_alignment``);
-* ``meta``: one ``run`` row: the HAL (resolved) and the species tree's depths.
+* ``meta``: one ``run`` row: the HAL (resolved), the species tree (Newick) and its
+  depths.
 
 Compare rebuilds the module's dict from these (``frame_from_layers``).
 
@@ -50,11 +51,13 @@ def write_frame_layers(
     site_status: dict[str, str] | None = None,
     hal_path: str | None = None,
     depth_map: dict[str, int] | None = None,
+    newick: str | None = None,
 ) -> None:
     """Write the module's ``species_log`` (``(tis_id, region) -> (primate, mammalian)``).
 
     *site_status* (``tis_id -> summary.status``) and the run's HAL and depth map
-    are what compare needs, with the species rows, to rebuild each ORF's dict.
+    are what compare needs, with the species rows, to rebuild each ORF's dict;
+    *newick*, the tree the depths came from, is kept for drawing it.
     """
     species, events, status = [], [], []
     status += [(t, "site", st) for t, st in sorted((site_status or {}).items())]
@@ -89,7 +92,12 @@ def write_frame_layers(
         MODULE, "events", part, pd.DataFrame(events, columns=["key", *FEATURE_COLUMNS])
     )
     store.write_status(MODULE, part, status)
-    meta = {"key": "run", "hal_path": hal_path, "depth_map": json.dumps(depth_map or {})}
+    meta = {
+        "key": "run",
+        "hal_path": hal_path,
+        "depth_map": json.dumps(depth_map or {}),
+        "newick": newick,
+    }
     store.write_rows(MODULE, "meta", part, pd.DataFrame([meta]))
 
 
@@ -112,10 +120,25 @@ class FrameLayer:
         meta = store.scalars(MODULE, "meta", "run")
         self._hal_path = meta.get("hal_path")
         self._depth_map = json.loads(meta.get("depth_map") or "{}")
+        newick = meta.get("newick")
+        self.newick: str | None = newick if isinstance(newick, str) and newick else None
         self._regions: dict[str, tuple[list, list]] = {}
         for row in store.rows(MODULE, "species").to_dict("records"):
             primate, mammalian = self._regions.setdefault(row["key"], ([], []))
             (primate if row["clade"] == "primate" else mammalian).append(_Species(row))
+
+    def species(self, tis_id: str, region: str) -> tuple[list, list] | None:
+        """``(primate, mammalian)`` species rows of one ORF's region; None when not scored."""
+        return self._regions.get(f"{tis_id}|{region}")
+
+    def site_status(self, tis_id: str) -> str:
+        """The ORF's outcome: ``ok``, or why it has no metrics."""
+        return self._store.status(MODULE, "site", tis_id)
+
+    @property
+    def reference(self) -> str | None:
+        """The species the depths are counted from (depth 0); None without a tree."""
+        return next((s for s, d in self._depth_map.items() if d == 0), None)
 
     def _metrics(self, tis_id: str, region: str) -> dict[str, Any] | None:
         from swissisoform.conservation_frame.module import region_metrics
@@ -150,6 +173,7 @@ def frame_layers(module: Any, sites: list, store: LayerStore, part: str) -> dict
         site_status={t: r["summary"]["status"] for t, r in results.items()},
         hal_path=module.hal_path,
         depth_map=module.depth_map,
+        newick=module.newick,
     )
     return results
 
@@ -163,7 +187,7 @@ class ConservationFrame(LayerModule):
     LAYERS = (
         LayerSpec(MODULE, "species", "scalar", "site", "frame integrity per species"),
         LayerSpec(MODULE, "events", "feature", "site", "frameshifts and premature stops"),
-        LayerSpec(MODULE, "meta", "scalar", "run", "the HAL and species-tree depths"),
+        LayerSpec(MODULE, "meta", "scalar", "run", "the HAL, the species tree and its depths"),
     )
 
     def write_layers(self, catalog, unit: int, store: LayerStore, part: str) -> int:

@@ -106,6 +106,17 @@ TAG_CITATIONS_COLUMN = "isoform_tags_citations"
 TAG_LABELS_COLUMN = "isoform_tags_labels"
 TAG_VERSION_COLUMN = "isoform_tags_registry_version"
 TAG_SHA256_COLUMN = "isoform_tags_registry_sha256"
+# One species' reading-frame result over a region, as the species-tree view colours
+# it; a species is assigned the first that applies. Spelled here for the same reason.
+# "not_aligned" is not evaluable, not a broken frame.
+FRAME_OUTCOMES: tuple[str, ...] = (
+    "not_aligned",
+    "frameshift",
+    "premature_stop",
+    "start_lost",
+    "intact",
+    "not_evaluable",
+)
 
 # What a reader calls the region when the ORF type is unknown.
 DEFAULT_REGION_NOUN = "differential region"

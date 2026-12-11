@@ -874,6 +874,32 @@ def variant_rows_for_isoform(path: Path, tis_id: str) -> list[dict[str, Any]]:
     return rows
 
 
+@lru_cache(maxsize=1)
+def _conservation_views_df(path: Path) -> pd.DataFrame | None:
+    """Read conservation_views.parquet once per worker, indexed by tis_id; None if absent."""
+    if not Path(path).exists():
+        return None
+    return pd.read_parquet(path).set_index("tis_id")
+
+
+def conservation_views_for_isoform(path: Path, tis_id: str) -> dict[str, Any] | None:
+    """One isoform's staged conservation views, ``{"residues", "species_tree"}``.
+
+    Written by ``scripts/site/build_conservation_views.py`` from the run's layer
+    store. None when the run staged no views or none for this isoform: the views
+    were not built, which is not the same as a view whose status says why it is
+    empty (``not_run``, ``no_alignment``, ...).
+    """
+    df = _conservation_views_df(path)
+    if df is None or tis_id not in df.index:
+        return None
+    row = df.loc[tis_id]
+    return {
+        "residues": json.loads(row["residues"]),
+        "species_tree": json.loads(row["species_tree"]),
+    }
+
+
 def _sae_num(v: Any) -> float | None:
     """Coerce a numpy/py scalar to a native float, or None if missing/NaN."""
     if v is None:

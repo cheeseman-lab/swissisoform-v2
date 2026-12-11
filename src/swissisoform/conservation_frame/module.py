@@ -226,6 +226,7 @@ class ConservationFrameModule:
 
         self._available = self._hal_path is not None and hal2maf_available(self._binary)
         self.species_log: dict[tuple[str, str], tuple[list, list]] = {}
+        self._newick: str | None = None
         self._depth_map: dict[str, int] = self._load_depth_map()
 
         if not self._available:
@@ -249,10 +250,12 @@ class ConservationFrameModule:
         if not newick:
             return {}
         try:
-            return depth_from_reference(newick, self._ref_genome)
+            depth_map = depth_from_reference(newick, self._ref_genome)
         except ValueError as exc:
             logger.warning("Failed to parse Cactus species tree: %s", exc)
             return {}
+        self._newick = newick
+        return depth_map
 
     # ------------------------------------------------------------------
     # Public API: annotate_site(site) -> dict
@@ -318,6 +321,11 @@ class ConservationFrameModule:
     def depth_map(self) -> dict[str, int]:
         """``{species: depth from the reference}`` from the Cactus tree (empty without one)."""
         return dict(self._depth_map)
+
+    @property
+    def newick(self) -> str | None:
+        """The Cactus species tree the depths came from (None without one)."""
+        return self._newick
 
     def _score_region(
         self,
