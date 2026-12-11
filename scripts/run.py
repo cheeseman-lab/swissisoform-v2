@@ -19,8 +19,11 @@ Usage examples:
     # Full catalog
     python scripts/run.py --all --run-name full_catalog
 
-    # Start codons from another caller (MAF-like table, io/external_tis.py)
-    python scripts/run.py --external-starts starts.tsv --run-name my_starts
+    # Start codons from another caller (MAF-like table, io/external_tis.py), with
+    # the options run_external_starts.py takes
+    python scripts/run.py --external-starts starts.tsv --run-name my_starts \
+        --keep-starts hits.csv --transcript-override PSMB2=ENST00000373237.4 \
+        --evidence ly2024_evidence.csv
 
     # Skip GPU-dependent modules cleanly when caches are empty
     python scripts/run.py --genes TP53 --skip-modules plm_vep,structure
@@ -99,7 +102,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     mode.add_argument(
         "--external-starts", type=Path,
         help="MAF-like table of start codons from another caller (io/external_tis.py) "
-             "instead of the start list; no read evidence, so expression stays None",
+             "instead of the start list; without --evidence, expression stays None",
     )
     mode.add_argument(
         "--fasta", type=Path,
@@ -114,6 +117,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--starts-dir", type=Path, default=STARTS_DIR,
         help="ribotish release directory holding the start list (default: %(default)s)",
+    )
+
+    ext = p.add_argument_group("--external-starts options (as in run_external_starts.py)")
+    ext.add_argument(
+        "--keep-starts", type=Path, default=None,
+        help="CSV of gene,codon_start,codon_end: the starts to keep (default: every start)",
+    )
+    ext.add_argument(
+        "--transcript-override", action="append", default=[], metavar="GENE=TID",
+        help="Place GENE's start on this transcript (repeatable)",
+    )
+    ext.add_argument(
+        "--evidence", type=Path, default=None,
+        help="CSV of sample,predict_file: Ribo-TISH predict outputs to attach (by site); "
+             "its samples become the run's cell lines",
     )
 
     p.add_argument(
@@ -226,30 +244,48 @@ def derive_run_name(args: argparse.Namespace, gene_names: list[str] | None) -> s
     return "e2e"
 
 
-def external_start_rows(table: Path, audit_dir: Path) -> pd.DataFrame | None:
-    """The table's starts as start-list rows; writes the placement audit into *audit_dir*.
+def external_start_rows(
+    args: argparse.Namespace, audit_dir: Path
+) -> tuple[pd.DataFrame, list[str], dict] | None:
+    """The table's starts as start-list rows, their samples and the options used.
 
-    None when no start could be placed.
+    Writes the placement audit into *audit_dir*. None when no start was kept or placed.
     """
     from swissisoform.io.external_tis import (
         PLACEMENTS_CSV,
-        place_starts,
-        read_maf_starts,
+        load_external_starts,
+        parse_overrides,
         write_placement_audit,
     )
 
-    sites = read_maf_starts(table)
-    rows, notes = place_starts(sites, gtf=GTF, genome=GENOME, protein_fasta=PROTEIN)
+    def _abs(path: Path | None) -> str | None:
+        return None if path is None else str(path.resolve())
+
+    overrides = parse_overrides(args.transcript_override)
+    rows, notes, samples = load_external_starts(
+        args.external_starts, gtf=GTF, genome=GENOME, protein_fasta=PROTEIN,
+        keep=args.keep_starts, overrides=overrides, evidence=args.evidence,
+    )
+    if not notes:
+        logger.error("no starts to run in %s", args.external_starts)
+        return None
     write_placement_audit(audit_dir, rows, notes)
     if rows.empty:
-        logger.error("no start in %s could be placed; see %s", table, audit_dir / PLACEMENTS_CSV)
+        logger.error("no start in %s could be placed; see %s",
+                     args.external_starts, audit_dir / PLACEMENTS_CSV)
         return None
     logger.info(
         "%d of %d starts placed (+%d imputed canonicals); placements: %s",
-        int((~rows["Imputed"]).sum()), len(sites), int(rows["Imputed"].sum()),
+        int((~rows["Imputed"]).sum()), len(notes), int(rows["Imputed"].sum()),
         audit_dir / PLACEMENTS_CSV,
     )
-    return rows
+    options = {
+        "table": _abs(args.external_starts),
+        "keep_starts": _abs(args.keep_starts),
+        "transcript_overrides": overrides,
+        "evidence": _abs(args.evidence),
+    }
+    return rows, samples, options
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -269,6 +305,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if skip:
         logger.info("Skipping modules: %s", sorted(skip))
+    ext_options = [args.keep_starts, args.transcript_override, args.evidence]
+    if args.external_starts is None and any(ext_options):
+        logger.error("--keep-starts, --transcript-override and --evidence need --external-starts")
+        return 2
 
     if args.fasta is not None:
         if args.catalog_out is None:
@@ -301,17 +341,13 @@ def main(argv: list[str] | None = None) -> int:
     gene_names, isoform_picks = resolve_gene_selection(args)
     run_name = derive_run_name(args, gene_names)
 
-    restricted_df = None
+    restricted_df = external = None
     if args.external_starts is not None:
-        from swissisoform.io.external_tis import EXTERNAL_SAMPLE
-
-        restricted_df = external_start_rows(
-            args.external_starts, args.catalog_out or OUT / run_name
-        )
-        if restricted_df is None:
+        external = external_start_rows(args, args.catalog_out or OUT / run_name)
+        if external is None:
             return 1
+        restricted_df, cell_lines, _ = external
         gene_names = sorted(restricted_df["Symbol"].unique())
-        cell_lines = [EXTERNAL_SAMPLE]
 
     spec = RunSpec(
         gene_names=gene_names,
@@ -336,8 +372,8 @@ def main(argv: list[str] | None = None) -> int:
             prepared = runner.prepare(spec)
         except runner._EmptyGenes:
             return 1
-        if args.external_starts is not None:
-            prepared.population["starts"]["table"] = str(args.external_starts.resolve())
+        if external is not None:
+            prepared.population["starts"].update(external[2])
         write_catalog(
             args.catalog_out, prepared, spec,
             shard_size=args.shard_size,

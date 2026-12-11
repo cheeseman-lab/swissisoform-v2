@@ -467,3 +467,83 @@ def attach_evidence(rows: pd.DataFrame, manifest: pd.DataFrame) -> pd.DataFrame:
     ]
     out["n_samples"] = out["samples"].map(len)
     return out
+
+
+# ---------------------------------------------------------------------------
+# From a start table to start-list rows (run_external_starts.py, run.py)
+# ---------------------------------------------------------------------------
+
+
+def select_starts(sites: list[StartSite], keep: str | Path) -> list[StartSite]:
+    """The sites listed in *keep*, a CSV of ``gene,codon_start,codon_end`` (1-based)."""
+    sel = pd.read_csv(keep)
+    keys = set(
+        zip(
+            sel["gene"],
+            sel["codon_start"].astype(int),
+            sel["codon_end"].astype(int),
+            strict=True,
+        )
+    )
+    sites = [s for s in sites if (s.gene, s.codon_start, s.codon_end) in keys]
+    found = {(s.gene, s.codon_start, s.codon_end) for s in sites}
+    for k in sorted(keys - found):
+        logger.warning("selected start %s not in the start table", k)
+    return sites
+
+
+def parse_overrides(pairs: Iterable[str]) -> dict[str, str]:
+    """``{gene: transcript_id}`` from ``GENE=TRANSCRIPT`` strings."""
+    out = {}
+    for p in pairs:
+        gene, _, tid = p.partition("=")
+        if not gene or not tid:
+            raise ValueError(f"--transcript-override expects GENE=TRANSCRIPT, got {p!r}")
+        out[gene] = tid
+    return out
+
+
+def load_external_starts(
+    table: str | Path,
+    *,
+    gtf: str | Path,
+    genome: str | Path,
+    protein_fasta: str | Path,
+    keep: str | Path | None = None,
+    overrides: Mapping[str, str] | None = None,
+    evidence: str | Path | None = None,
+) -> tuple[pd.DataFrame, list[dict[str, Any]], list[str]]:
+    """A start table as start-list rows: select, place, then attach evidence.
+
+    Args:
+        table: MAF-like start table (:func:`read_maf_starts`).
+        gtf: GENCODE annotation the starts are placed on.
+        genome: Indexed genome FASTA.
+        protein_fasta: GENCODE translations, for the imputed canonicals.
+        keep: CSV of starts to keep (:func:`select_starts`); default every start.
+        overrides: ``{gene: transcript_id}`` placements (:func:`resolve_transcript`).
+        evidence: CSV of ``sample,predict_file`` (:func:`attach_evidence`); a sample
+            on several rows is several replicates.
+
+    Returns:
+        ``(rows, notes, samples)``: the rows (empty when no start was kept or placed),
+        one placement note per kept start, and the samples the rows carry
+        (the evidence samples, else :data:`EXTERNAL_SAMPLE`).
+    """
+    sites = read_maf_starts(table)
+    if keep is not None:
+        sites = select_starts(sites, keep)
+    if not sites:
+        return pd.DataFrame(), [], [EXTERNAL_SAMPLE]
+    rows, notes = place_starts(
+        sites, gtf=gtf, genome=genome, protein_fasta=protein_fasta, overrides=overrides
+    )
+    samples = [EXTERNAL_SAMPLE]
+    if evidence is not None and not rows.empty:
+        manifest = pd.read_csv(evidence)
+        missing = {"sample", "predict_file"} - set(manifest.columns)
+        if missing:
+            raise ValueError(f"{evidence}: missing columns {sorted(missing)}")
+        rows = attach_evidence(rows, manifest)
+        samples = list(dict.fromkeys(manifest["sample"]))
+    return rows, notes, samples
