@@ -179,10 +179,13 @@ def _massspec_peptides(genes: list, pepquery: Path | None) -> dict:
     if not peptides_by_gene or pepquery is None:
         return {}
     from swissisoform.layers import LayerStore
-    from swissisoform.layers.massspec import read_validated
+    from swissisoform.layers.massspec import read_validated, searched_any
 
+    store = LayerStore(pepquery)
+    if not searched_any(store):  # nothing searched: not evaluated, not "no evidence"
+        return {}
     shard_peptides = sorted({p for peps in peptides_by_gene.values() for p in peps})
-    validated = read_validated(LayerStore(pepquery), shard_peptides)
+    validated = read_validated(store, shard_peptides)
     peptide_to_genes: dict[str, set[str]] = {}
     for gene, peps in peptides_by_gene.items():
         for pep in peps:

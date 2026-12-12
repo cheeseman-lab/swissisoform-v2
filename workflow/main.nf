@@ -279,8 +279,7 @@ process PEPQUERY_COLLECT {
     script:
     def dirs = searches ? 'searches/*' : ''
     """
-    mkdir -p searches
-    swissiso pepquery collect --searches searches ${dirs} --catalog ${catalog} --out pepquery
+    swissiso pepquery collect --searches ${dirs} --catalog ${catalog} --out pepquery
     """
 
     stub:

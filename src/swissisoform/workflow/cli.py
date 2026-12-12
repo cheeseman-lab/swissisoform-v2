@@ -5,7 +5,7 @@ selection as a normal run).
 
     swissiso module run <step> --catalog <dir> --unit <k> --out <file.parquet>
     swissiso pepquery search --peptides <chunk.txt> --dataset <name> --cpu N --out <dir>
-    swissiso pepquery collect --searches <dir>... --out <layer dir>
+    swissiso pepquery collect --searches [<dir>...] --out <layer dir>
     swissiso prot-annot --catalog <dir> --chunk <i> --layers <dir>... [--pepquery <dir>]
         --out <file>
     swissiso compare --catalog <dir> --shard <k> --layers <dir>... [--pepquery <dir>]
@@ -48,7 +48,8 @@ def _parser() -> argparse.ArgumentParser:
     search.add_argument("--cpu", type=int, default=None)
     search.add_argument("--out", type=Path, required=True)
     coll = pq_sub.add_parser("collect")
-    coll.add_argument("--searches", type=Path, nargs="+", required=True)
+    coll.add_argument("--searches", type=Path, nargs="*", default=[],
+                      help="every search directory (none: nothing was searched)")
     coll.add_argument("--catalog", type=Path, default=None, help="also write per-protein peptides")
     coll.add_argument("--out", type=Path, required=True)
 
