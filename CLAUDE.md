@@ -4,12 +4,24 @@
 
 **SwissIsoform v2** — A protein characterization pipeline. It takes a set of protein products (alternative isoforms from translation initiation sequencing, an external start table, or a FASTA), annotates each one with independent modules, and compares each isoform with its canonical. Consolidates code from three repos (`swissisoform`, `tiap`, `coTISja`).
 
-## Pipeline principles
+## Pipeline contract
 
-- **One module, one approach, one step.** Each module is its own Nextflow process and writes only its own layer; no module reads another module's output. Anything that combines modules belongs in compare.
-- **Change one approach, rerun one step.** Swapping how a module works (the fold model, a predictor, a search) means rerunning that step and the steps that read it (`--rerun <step>`), nothing else.
-- **Slow modules stand alone.** Mass spec search is the slowest step by hours. A step that does not need its results should not wait for it.
+The pipeline has three stages, always in this order. Do not move work between them.
+
+```
+1. MODULES     each measures one thing about a protein or a locus, alone   (the slow part)
+2. PROT_ANNOT  collects every protein module's result into one row per protein
+3. COMPARE     pairs each isoform with its canonical; compares, scores, tags, writes
+   └─ COLLECT  concatenates the chunks and shards into the two final tables
+```
+
+- **A module is one approach in its own Nextflow step, writing only its own layer.** It reads no other module's output and knows nothing about canonical versus isoform. Swapping how a module works (the fold model, a predictor, a search) means rerunning that step and what follows it (`--rerun <step>`), nothing else.
+- **`PROT_ANNOT` is the global collection step. It waits for every module, mass spec included, and that wait is intended.** Never take a module out of `PROT_ANNOT`, and never add a module's columns to `prot_annot` somewhere else (in `COLLECT`, in compare) so that `PROT_ANNOT` can finish sooner. One step builds the whole row.
+- **`COMPARE` is the only place that holds isoform-versus-canonical logic.** It reads protein results through `prot_annot` and the site-, genome- and peptide-keyed layers directly, and it compares, scores, tags and writes in one step. Do not split it, and do not give a module its own compare step.
+- **Everything after the modules is fast, so nothing downstream needs to start early.** The slow part is the modules (mass spec search by hours). Speed work goes inside a module: how it chunks, batches and parallelises its own step. It never goes into reordering, bypassing or splitting `PROT_ANNOT`, `COMPARE` or `COLLECT`.
 - **Built for thousands of protein products, end to end.** The test presets (`cheeseman_smoke`, `cheeseman_test`) check the pipeline; they are not what it is designed around.
+
+Before changing what a step waits for or where a result is assembled, stop and ask: that is a change to this contract, not an optimisation.
 
 ## What's Built
 
