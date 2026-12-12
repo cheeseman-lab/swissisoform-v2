@@ -2,7 +2,26 @@
 
 ## Project
 
-**SwissIsoform v2** — Modular pipeline for annotating alternative protein isoforms from translation initiation sequencing (TI-seq). Consolidates code from three repos (`swissisoform`, `tiap`, `coTISja`) into a unified 9-module architecture with rich domain objects and symmetric canonical/isoform annotation.
+**SwissIsoform v2** — A protein characterization pipeline. It takes a set of protein products (alternative isoforms from translation initiation sequencing, an external start table, or a FASTA), annotates each one with independent modules, and compares each isoform with its canonical. Consolidates code from three repos (`swissisoform`, `tiap`, `coTISja`).
+
+## Pipeline contract
+
+The pipeline has three stages, always in this order. Do not move work between them.
+
+```
+1. MODULES     each measures one thing about a protein or a locus, alone   (the slow part)
+2. PROT_ANNOT  collects every protein module's result into one row per protein
+3. COMPARE     pairs each isoform with its canonical; compares, scores, tags, writes
+   └─ COLLECT  concatenates the chunks and shards into the two final tables
+```
+
+- **A module is one approach in its own Nextflow step, writing only its own layer.** It reads no other module's output and knows nothing about canonical versus isoform. Swapping how a module works (the fold model, a predictor, a search) means rerunning that step and what follows it (`--rerun <step>`), nothing else.
+- **`PROT_ANNOT` is the global collection step. It waits for every module, mass spec included, and that wait is intended.** Never take a module out of `PROT_ANNOT`, and never add a module's columns to `prot_annot` somewhere else (in `COLLECT`, in compare) so that `PROT_ANNOT` can finish sooner. One step builds the whole row.
+- **`COMPARE` is the only place that holds isoform-versus-canonical logic.** It reads protein results through `prot_annot` and the site-, genome- and peptide-keyed layers directly, and it compares, scores, tags and writes in one step. Do not split it, and do not give a module its own compare step.
+- **Everything after the modules is fast, so nothing downstream needs to start early.** The slow part is the modules (mass spec search by hours). Speed work goes inside a module: how it chunks, batches and parallelises its own step. It never goes into reordering, bypassing or splitting `PROT_ANNOT`, `COMPARE` or `COLLECT`.
+- **Built for thousands of protein products, end to end.** The test presets (`cheeseman_smoke`, `cheeseman_test`) check the pipeline; they are not what it is designed around.
+
+Before changing what a step waits for or where a result is assembled, stop and ask: that is a change to this contract, not an optimisation.
 
 ## What's Built
 
@@ -108,6 +127,11 @@ Rules the code alone won't teach. Build history lives in `git log`, not here.
 
 **Not evaluable ≠ absent**
 - A value that couldn't be computed is `None`, never `False` or `0`. Keep statuses like `not_run` distinct from `no_hits`. Turning "could not evaluate" into "evidence absent" is the failure the tag layer (issue #30) exists to remove.
+
+**Runs and campaigns**
+- `run_workflow.sbatch <campaign>` namespaces the work dir (`data/nextflow/<campaign>/`) and every output. `-resume` reuses a finished task whose inputs and command line are unchanged; it does not see the Python code a task runs. After a code, config or gene-set change, use a new campaign name or `--rerun <step>` (that step and everything after it).
+- GPU results (ESM-C, SAE, folds) are keyed by `protein_hash` and shared between campaigns. A step that reads a missing one still finishes, recording `status="no_cache"`; the holes show as `frac_no_cache_*` in `merge_report.tsv`.
+- Mass spec searches only isoform-unique diagnostic peptides (`collect_unique_peptides`: the isoform's diagnostic digest minus its canonical's), against the spectra library mirrored by `python -m swissisoform.setup.databases pepquery-spectra` (~196 GiB, `data/reference/pepquery/spectra/<dataset>/`); an unmirrored dataset falls back to on-demand download.
 
 **Scoring naming (CDLMPS)**
 - Criteria are named C/D/L/M/P/S all the way through `ScoringConfig` fields (`c1_pident_min`, `p1_plddt_threshold`, …). **The E/F axis is not criterion numbering and stays**: `"axis": "E"/"F"`, `EXISTENCE_CRITERIA` (C+D) / `FUNCTIONAL_CRITERIA` (L+M+P+S), and the `isoform_scoring_{existence,functional}_*` columns are the two-score framing the site renders.
@@ -228,25 +252,6 @@ Modules produce two kinds of output:
 - **Extensions:** `isoform[0 : delta_aa]`
 - **Truncations:** `canonical[0 : abs(delta_aa)]` (the lost region)
 - **uORFs/altORFs:** entire isoform (no shared region)
-
-## Execution Contract — fresh reruns
-
-**The CPU pipeline recomputes from scratch on every run. No step may rely on cached results of a prior run.** Identical inputs → identical outputs, computed fresh; no hidden accumulated state. Speed comes from parallelism and per-unit efficiency, never from skipping work via a results cache (the InterProScan non-reproducibility — 337→107 hits on rebuild — is the cautionary example).
-
-The only persisted artifacts allowed are:
-
-1. **Provisioned reference data** — genome, GTF, `pc_translations`, the clinical parquets (ClinVar / gnomAD / COSMIC), and the local PepQuery spectra library (`python -m swissisoform.setup.databases pepquery-spectra` mirrors the public PepQueryDB S3 library, ~196 GiB). These are *inputs* downloaded once via the setup phase; identical regardless of what runs against them.
-2. **GPU precomputes** — ESM/PLM embeddings and Boltz structures, keyed by `protein_hash`. The *sole compute exception*, because they are prohibitively expensive inline; produced by the GPU sbatch scripts and treated as static inputs to the CPU run.
-
-Everything else — PepQuery search, all annotation, scoring, comparison — runs fresh each run.
-
-**Carve-out: `-resume` within one campaign.** Nextflow's `-resume` reuses a finished task whose inputs and script are unchanged, which *is* a CPU result cache, so the boundary is drawn explicitly:
-
-- **The exception is scoped to one campaign.** `run_workflow.sbatch <campaign>` namespaces the work dir (`data/nextflow/<campaign>/`) and every output. Within one campaign, resuming after a failed or preempted task is resume, not caching.
-- **A fresh campaign gets a fresh name.** Task hashes cover a step's inputs and command line, not the Python code it runs, so any code, config or gene-set change means a new campaign name; never `-resume` an old campaign after changing what the pipeline computes. Launch long campaigns from a detached worktree that is not edited while they run. `--rerun <step>` reruns a step and everything after it within a campaign.
-- **Finished is not complete.** A step that read a missing GPU cache entry still finishes, recording `status="no_cache"` for structure / PLM / SAE; those holes surface as `frac_no_cache_*` in `merge_report.tsv`.
-
-**PepQuery implication:** the only contract-legal prep is **pre-downloading the spectra library** (reference data): the `pepquery-spectra` setup target mirrors the public PepQueryDB S3 library to `data/reference/pepquery/spectra/<dataset>/`, and `precompute_pepquery` / `MASSSPEC_SEARCH` search each mirrored dataset from disk with `-ms <folder>` (falling back to `-b` on-demand download only when a dataset isn't mirrored). The search input is scoped to the differential region: `collect_unique_peptides` submits only isoform-unique diagnostic peptides (the isoform's diagnostic digest minus its canonical's digest), so canonical and shared peptides are never searched. The workflow shards the search (`MASSSPEC_SEARCH` per dataset × peptide chunk); every search runs fresh.
 
 ## Module Contract
 
