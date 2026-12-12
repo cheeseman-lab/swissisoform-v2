@@ -39,13 +39,13 @@ include { SHARD_MODULE as VARIANTS; SHARD_MODULE as INITIATION; SHARD_MODULE as 
 params.campaign      = null
 params.select        = 'preset cheeseman_test'     // run.py input mode, without its leading --
 params.skip          = ''                          // run.py --skip-modules
+params.fold_model    = 'ef2-fast'                  // structure/cfmodels.py:MODELS: ef2-fast, boltz2, chai1, protenix2, af2
 params.repo          = "${projectDir}/.."
 params.outdir        = "${params.data}/output"
 params.shard_size    = 100
 params.protein_chunk = 1500
 params.peptide_chunk = 25                          // best of 25/50/100/250 (benchmark 2026-12-03): fastest, same PSMs and CPU
 params.gpu           = true                        // false: read existing GPU caches only
-params.fold_model    = 'ef2-fast'                  // structure/cfmodels.py:MODELS: ef2-fast, boltz2, chai1, protenix2, af2
 params.datasets      = 'Deep_29_healthy_human_tissues_PXD010154,GTEx_32_Tissues_Proteome_PXD016999'
 params.rerun         = ''                          // comma-separated step names to redo
 params.rerun_nonce   = new Date().format("yyyyMMdd'T'HHmmss")
