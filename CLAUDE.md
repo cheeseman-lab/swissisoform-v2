@@ -56,7 +56,7 @@ All Ribo-TISH filtering (counts, significance, dedup, canonical imputation, star
 
 `modules/conservation_homology.py` (DIAMOND/blastp homology) is dormant: kept, not wired in.
 
-GPU precomputes run out-of-band and are read as static inputs: `run_plm_embed.sbatch` (ESM-C embed, then the SAE encode in the same job; skip the SAE with `--skip-modules sae`) and `run_fold.sbatch` (structures).
+GPU precomputes land in the shared cache (`data/cache/plm_esmc`, `sae_esmc`, `structure`, keyed by `protein_hash`): from the workflow's ESMC / SAE / FOLD steps (see "Workflow and layers"), or out-of-band from `run_plm_embed.sbatch` (ESM-C embed, then the SAE encode in the same job; skip the SAE with `--skip-modules sae`) and `run_fold.sbatch` (structures). `SWISSISO_GPU_CACHE` (`paths.GPU_CACHE`) points the GPU readers and writers at another root.
 
 ### Workflow and layers
 
@@ -65,7 +65,7 @@ GPU precomputes run out-of-band and are read as static inputs: `run_plm_embed.sb
 ```
 CATALOG (start list → genes, ORFs, proteins, peptides, generef; protein chunks + gene shards)
   ├─ per protein chunk: BIOPHYSICS MOTIFS LOCALIZATION SIGNALP TARGETP DOMAINS
-  ├─ GPU: ESMC → SAE, FOLD → SSE
+  ├─ per protein chunk: GPU_CACHED → ESMC → SAE, FOLD → SSE; GPU_CHUNK (→ PROT_ANNOT), GPU_ALL (→ COMPARE)
   ├─ MASSSPEC_SEARCH (dataset × peptide chunk) → MASSSPEC_COLLECT (PSMs + every protein's digest)
   ├─ per protein chunk: PROT_ANNOT (one row per protein from its own layers)
   ├─ per gene shard: VARIANTS (+ AlphaMissense) INITIATION CONSERVATION CONSERVATIONFRAME
@@ -76,6 +76,7 @@ Each module writes only its own **layer** (`src/swissisoform/layers/`): `Feature
 
 - **`prot_annot.parquet`** (`layers/prot_annot.py`): one row per protein with its identity (genes, TIS ids, roles), each protein module's dict (JSON, plus readable scalar columns and a status), its mass-spec digest with PSM evidence and `searched` flags, and its ESM-C / SAE / fold / SSE status. Genome-keyed layers stay out (they describe a locus, not a protein).
 - **COMPARE** reads protein modules from `prot_annot` and site-level layers directly (`compare/layered.py`, `workflow/steps.py:compare_shard`), and holds every canonical-vs-isoform rule. Mass spec's ORF logic (diagnostic peptides, uniqueness, validation) is `compare/massspec.py:MassSpecCompare`.
+- **GPU results are process outputs** (`workflow/gpu.py`, `swissiso gpu link|merge|persist`): GPU_CACHED links each chunk's entries from the shared cache into a root and counts what is missing; ESMC / SAE / FOLD run only on chunks with missing entries, each writing a root of its own (and putting what it computed into the shared cache); GPU_CHUNK overlays them per chunk and GPU_ALL across chunks. Consumers read their root through `SWISSISO_GPU_CACHE`. `--gpu false` runs no GPU step: the roots hold what the cache has.
 - **FASTA-only:** `--select 'fasta /abs/path.fa'` builds a protein-only catalog (`write_fasta_catalog`): no shards or peptides, so COLLECT publishes `prot_annot.parquet` alone, with `input_labels` from the FASTA headers.
 
 `scripts/run.py` still runs the same modules in one process for small runs. Work files live in `data/nextflow/<campaign>/`, outputs in `data/output/<campaign>/`.
@@ -236,7 +237,7 @@ Modules produce two kinds of output:
 The only persisted artifacts allowed are:
 
 1. **Provisioned reference data** — genome, GTF, `pc_translations`, the clinical parquets (ClinVar / gnomAD / COSMIC), and the local PepQuery spectra library (`python -m swissisoform.setup.databases pepquery-spectra` mirrors the public PepQueryDB S3 library, ~196 GiB). These are *inputs* downloaded once via the setup phase; identical regardless of what runs against them.
-2. **GPU precomputes** — ESM/PLM embeddings and Boltz structures, keyed by `protein_hash`. The *sole compute exception*, because they are prohibitively expensive inline; produced by the GPU sbatch scripts and treated as static inputs to the CPU run.
+2. **GPU precomputes** — ESM/PLM embeddings and Boltz structures, keyed by `protein_hash`. The *sole compute exception*, because they are prohibitively expensive inline; produced by the workflow's GPU steps (or the GPU sbatch scripts) into `data/cache/`, and linked into a run rather than recomputed.
 
 Everything else — PepQuery search, all annotation, scoring, comparison — runs fresh each run.
 

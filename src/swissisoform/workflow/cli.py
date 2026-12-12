@@ -10,6 +10,10 @@ selection as a normal run).
         --out <file>
     swissiso compare --catalog <dir> --shard <k> --layers <dir>... [--massspec <dir>]
         [--prot-annot <file>...] --out <dir>
+    swissiso gpu link --proteins <chunk.fa> --out <root> [--kinds ...] [--missing <file.json>]
+        [--cache <dir>]
+    swissiso gpu merge --out <root> [--esmc <root>...] [--sae <root>...] [--fold <root>...]
+    swissiso gpu persist --root <root> [--kinds ...] [--cache <dir>]
     swissiso steps [--unit protein|shard]
 """
 
@@ -77,6 +81,29 @@ def _parser() -> argparse.ArgumentParser:
     cons.add_argument("--roots", type=Path, nargs="+", required=True,
                       help="every step's output directory")
     cons.add_argument("--out", type=Path, required=True)
+
+    gpu = sub.add_parser("gpu", help="the GPU results as directories (workflow/gpu.py)")
+    gpu_sub = gpu.add_subparsers(dest="gpu_cmd", required=True)
+    kinds = ["esmc", "sae", "fold"]
+    link = gpu_sub.add_parser("link", help="link a chunk's entries from the shared cache")
+    link.add_argument("--proteins", type=Path, required=True, help="the chunk's FASTA")
+    link.add_argument("--out", type=Path, required=True)
+    link.add_argument("--kinds", nargs="+", choices=kinds, default=kinds)
+    link.add_argument("--missing", type=Path, default=None,
+                      help="write {kind: proteins its GPU step would compute} here")
+    link.add_argument("--model-size", default=None, help="the ESMC / SAE step's (default 6b)")
+    link.add_argument("--backend", default=None, help="the FOLD step's (default: fold.DEFAULT_BACKEND)")
+    link.add_argument("--cache", type=Path, default=None,
+                      help="the shared cache (default data/cache)")
+    mrg = gpu_sub.add_parser("merge", help="one root from several, later roots winning")
+    mrg.add_argument("--out", type=Path, required=True)
+    for kind in kinds:
+        mrg.add_argument(f"--{kind}", type=Path, nargs="*", default=[])
+    per = gpu_sub.add_parser("persist", help="put a root's computed entries into the shared cache")
+    per.add_argument("--root", type=Path, required=True)
+    per.add_argument("--kinds", nargs="+", choices=kinds, default=kinds)
+    per.add_argument("--cache", type=Path, default=None,
+                     help="the shared cache (default data/cache)")
     steps = sub.add_parser("steps", help="list step names")
     steps.add_argument("--unit", choices=["protein", "shard"], default=None)
     return p
@@ -103,6 +130,34 @@ def main(argv: list[str] | None = None) -> int:
         logging.getLogger(__name__).info("layers: %d roots -> %d layers in %s",
                                          len(args.roots), len(manifest), args.out)
         return 0
+    if args.cmd == "gpu":
+        from swissisoform.workflow import gpu
+
+        log = logging.getLogger(__name__)
+        cache = {"cache": args.cache} if getattr(args, "cache", None) else {}
+        if args.gpu_cmd == "link":
+            from swissisoform.io.canonical import read_fasta
+
+            proteins = read_fasta(args.proteins)
+            args.out.mkdir(parents=True, exist_ok=True)
+            n = gpu.link_cached(proteins, args.out, kinds=tuple(args.kinds), **cache)
+            log.info("gpu link %s: %d cached entries -> %s", args.proteins.name, n, args.out)
+            if args.missing:
+                opts = {"model_size": args.model_size, "backend": args.backend}
+                counts = gpu.count_missing(
+                    proteins, args.out, **{k: v for k, v in opts.items() if v}
+                )
+                gpu.write_missing(counts, args.missing)
+                log.info("gpu link %s: to compute %s", args.proteins.name, counts)
+        elif args.gpu_cmd == "merge":
+            args.out.mkdir(parents=True, exist_ok=True)
+            roots = {k: getattr(args, k) for k in ("esmc", "sae", "fold")}
+            n = gpu.merge(args.out, roots)
+            log.info("gpu merge: %d entries -> %s", n, args.out)
+        else:
+            gpu.persist(args.root, kinds=tuple(args.kinds), **cache)
+        return 0
+
     if args.cmd == "module":
         from swissisoform.workflow.catalog import Catalog
         from swissisoform.workflow.steps import run_step
