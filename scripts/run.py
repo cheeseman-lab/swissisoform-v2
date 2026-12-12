@@ -56,6 +56,7 @@ from swissisoform.runner import (
     RunSpec,
     load_isoform_picks,
 )
+from swissisoform.structure.cfmodels import MODELS as FOLD_MODELS
 from swissisoform.workflow.catalog import DEFAULT_PEPTIDE_CHUNK_SIZE
 
 logging.basicConfig(
@@ -113,6 +114,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--no-gpu", action="store_true",
         help="Convenience flag: skip PLM VEP + Structure (= --skip-modules plm_vep,structure)",
+    )
+
+    p.add_argument(
+        "--fold-model", choices=tuple(FOLD_MODELS), default=None,
+        help="Fold model the structure steps read and write (default: ef2-fast)",
     )
 
     p.add_argument(
@@ -235,7 +241,7 @@ def main(argv: list[str] | None = None) -> int:
 
         write_fasta_catalog(
             args.fasta, args.catalog_out, args.run_name or args.fasta.stem, skip,
-            protein_chunk_size=args.protein_chunk_size,
+            protein_chunk_size=args.protein_chunk_size, fold_model=args.fold_model,
         )
         return 0
 
@@ -270,6 +276,7 @@ def main(argv: list[str] | None = None) -> int:
         out_dir=None,
         spot_check_limit=None if args.no_spot_check_limit else 5,
         starts_dir=args.starts_dir,
+        fold_model=args.fold_model,
         isoform_picks=isoform_picks,
         tag_registry_version=args.tag_registry,
     )

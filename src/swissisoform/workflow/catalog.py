@@ -334,6 +334,7 @@ def write_catalog(
         "run_name": spec.run_name,
         "cell_lines": list(spec.cell_lines),
         "min_cell_lines": spec.min_cell_lines,
+        "fold_model": spec.fold_model,
         "skip": sorted(spec.skip),
         "tag_registry_version": spec.tag_registry_version,
         "gtf": str(spec.gtf),
@@ -378,6 +379,7 @@ def write_fasta_catalog(
     skip: set[str],
     *,
     protein_chunk_size: int = DEFAULT_PROTEIN_CHUNK_SIZE,
+    fold_model: str | None = None,
 ) -> Path:
     """A catalog of proteins only, from *fasta*: no starts, ORFs, shards or peptides.
 
@@ -418,6 +420,7 @@ def write_fasta_catalog(
         "input_fasta": str(Path(fasta).resolve()),
         "cell_lines": [],
         "min_cell_lines": 1,
+        "fold_model": fold_model,
         "skip": sorted(skip),
         "n_genes": 0,
         "n_tis": 0,
@@ -468,6 +471,7 @@ class Catalog:
             restricted_df=None,
             cell_lines=self.meta["cell_lines"],
             min_cell_lines=self.meta["min_cell_lines"],
+            fold_model=self.meta.get("fold_model"),
             skip=self.skip,
             run_name=self.meta["run_name"],
             fasta_out=Path("/dev/null"),
@@ -512,7 +516,9 @@ class Catalog:
 
     def config(self) -> Any:
         """The run's ``PipelineConfig``."""
-        return build_config(min_cell_lines=self.meta["min_cell_lines"])
+        return build_config(
+            min_cell_lines=self.meta["min_cell_lines"], fold_model=self.meta.get("fold_model")
+        )
 
     def orfs(self) -> pd.DataFrame:
         """``orfs.parquet``: one row per ORF."""

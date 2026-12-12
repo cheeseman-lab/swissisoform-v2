@@ -86,12 +86,14 @@ ALL_POST_MODULES = ["tags"]
 # ── Configuration ────────────────────────────────────────────────────────
 
 
-def build_config(min_cell_lines: int = 3) -> PipelineConfig:
+def build_config(min_cell_lines: int = 3, fold_model: str | None = None) -> PipelineConfig:
     """Build PipelineConfig populated with local DB paths when available.
 
     Args:
         min_cell_lines: ScoringConfig.min_cell_lines (D1). Default 3; presets
             may override it.
+        fold_model: StructureConfig.backend (``structure.fold.BACKENDS``); None
+            for the default.
     """
     cfg = PipelineConfig()
     cfg.clinical = ClinicalConfig(
@@ -116,5 +118,5 @@ def build_config(min_cell_lines: int = 3) -> PipelineConfig:
     # Folding backend is config-driven: the GPU fold job, the cache-lookup
     # precompute, and StructureModule all read cfg.structure.backend, so they
     # never disagree on which backend's cache to write/read.
-    cfg.structure = StructureConfig()
+    cfg.structure = StructureConfig(backend=fold_model) if fold_model else StructureConfig()
     return cfg

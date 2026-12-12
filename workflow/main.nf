@@ -45,6 +45,7 @@ params.shard_size    = 100
 params.protein_chunk = 1500
 params.peptide_chunk = 25                          // best of 25/50/100/250 (benchmark 2026-12-03): fastest, same PSMs and CPU
 params.gpu           = true                        // false: read existing GPU caches only
+params.fold_model    = 'ef2-fast'                  // structure/cfmodels.py:MODELS: ef2-fast, boltz2, chai1, protenix2, af2
 params.datasets      = 'Deep_29_healthy_human_tissues_PXD010154,GTEx_32_Tissues_Proteome_PXD016999'
 params.rerun         = ''                          // comma-separated step names to redo
 params.rerun_nonce   = new Date().format("yyyyMMdd'T'HHmmss")
@@ -106,7 +107,7 @@ process CATALOG {
     script:
     def skip = params.skip ? "--skip-modules ${params.skip}" : ''
     """
-    python ${params.repo}/scripts/run.py --${select} ${skip} \\
+    python ${params.repo}/scripts/run.py --${select} ${skip} --fold-model ${params.fold_model} \\
         --run-name ${params.campaign} --catalog-out catalog \\
         --shard-size ${params.shard_size} \\
         --protein-chunk-size ${params.protein_chunk} \\
@@ -183,7 +184,7 @@ process FOLD {
     script:
     """
     ${gpuEnv('fold', 'biotite', params.conda_env)}
-    python -m swissisoform.structure.cli ${chunk}
+    python -m swissisoform.structure.cli ${chunk} --backend ${params.fold_model}
     """
 
     stub:

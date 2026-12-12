@@ -259,3 +259,11 @@ def test_every_process_failing_caches_nothing(tmp_path, fake, monkeypatch):
     with pytest.raises(RuntimeError):
         _fold(tmp_path, fake, {"a": SEQS["a"]}, backend="af2")
     assert load_cache(protein_hash(SEQS["a"]), tmp_path / "cache", "af2") is None
+
+
+def test_a_campaign_fold_model_reaches_every_reader_config() -> None:
+    from swissisoform.references import build_config
+    from swissisoform.structure.fold import DEFAULT_BACKEND
+
+    assert build_config().structure.backend == DEFAULT_BACKEND
+    assert build_config(fold_model="boltz2").structure.backend == "boltz2"
