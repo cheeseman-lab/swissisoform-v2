@@ -436,7 +436,7 @@ workflow {
         ))
     shard_results = shard_units.groupTuple(size: 4)  // one result per shard module
 
-    // ── Mass spec: peptide chunk × dataset on its own partition ──
+    // ── PepQuery: peptide chunk × dataset on its own partition ──
     datasets = params.datasets.tokenize(',')
     search_units = catalog.flatMap { c ->
         def n = catalogMeta(c).n_peptides ? catalogMeta(c).n_peptide_chunks : 0
