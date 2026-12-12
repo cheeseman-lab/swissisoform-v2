@@ -376,6 +376,13 @@ class ProteinModule(LayerModule):
         preds = empty_preds()
         if name in PRECOMPUTED:
             preds[PRECOMPUTED[name]] = precompute_protein_tool(name, dict(proteins))
+            if proteins and not preds[PRECOMPUTED[name]]:
+                # The tools log and return nothing when they fail or are not installed;
+                # a step that went on would record every protein as no_data and exit 0.
+                raise RuntimeError(
+                    f"{name}: the tool returned nothing for chunk {chunk}'s "
+                    f"{len(proteins)} proteins (its error is logged above)"
+                )
         others = {*ALL_PROTEIN_MODULES, *ALL_SITE_MODULES, *ALL_GENE_MODULES} - {name}
         pipeline = build_pipeline(catalog.config(), preds, ref=None, genes=[], skip=others)
         return {
