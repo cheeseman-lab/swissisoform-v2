@@ -9,7 +9,7 @@
  *     ├─► per protein chunk: BIOPHYSICS, MOTIFS, LOCALIZATION, SIGNALP, TARGETP, DOMAINS ─┐
  *     ├─► per protein chunk: ESMC (GPU) ─► SAE (GPU) ─────────────────────────────────────┼─► PROT_ANNOT (per chunk)
  *     ├─► per protein chunk: FOLD (GPU) ─► SSE ───────────────────────────────────────────┘
- *     ├─► MASSSPEC_SEARCH (peptide chunk × dataset) ─► PEPQUERY_COLLECT ─► COMPARE, COLLECT
+ *     ├─► MASSSPEC_SEARCH (peptide chunk × dataset) ─► MASSSPEC_COLLECT ─► COMPARE, COLLECT
  *     └─► per shard: VARIANTS, INITIATION, CONSERVATION, CONSERVATIONFRAME ─► COMPARE (per shard) ─► COLLECT
  *
  * One process per module (modules/steps.nf, included under each module's name).
@@ -256,7 +256,7 @@ process MASSSPEC_SEARCH {
 
     script:
     """
-    swissiso pepquery search --peptides ${catalog}/peptide_chunks/chunk_${chunk}.txt \\
+    swissiso massspec search --peptides ${catalog}/peptide_chunks/chunk_${chunk}.txt \\
         --dataset ${dataset} --cpu ${task.cpus} --out search_${chunk}_${dataset}
     """
 
@@ -267,7 +267,7 @@ process MASSSPEC_SEARCH {
 }
 
 
-process PEPQUERY_COLLECT {
+process MASSSPEC_COLLECT {
     label 'small'
 
     input:
@@ -275,17 +275,17 @@ process PEPQUERY_COLLECT {
     path catalog
 
     output:
-    path 'pepquery'
+    path 'massspec'
 
     script:
     def dirs = searches ? 'searches/*' : ''
     """
-    swissiso pepquery collect --searches ${dirs} --catalog ${catalog} --out pepquery
+    swissiso massspec collect --searches ${dirs} --catalog ${catalog} --out massspec
     """
 
     stub:
     """
-    mkdir pepquery
+    mkdir massspec
     """
 }
 
@@ -320,7 +320,7 @@ process COMPARE {
     publishDir "${params.outdir}", mode: 'copy'
 
     input:
-    tuple val(shard), path(shard_results, stageAs: 'shard_results/*'), path(catalog), path(sse, stageAs: 'sse/*'), path(prot_annot, stageAs: 'prot_annot/*'), path(validated), val(gpu_ready)
+    tuple val(shard), path(shard_results, stageAs: 'shard_results/*'), path(catalog), path(sse, stageAs: 'sse/*'), path(prot_annot, stageAs: 'prot_annot/*'), path(massspec), val(gpu_ready)
 
     output:
     path "${params.campaign}_shard_${shard}"
@@ -329,7 +329,7 @@ process COMPARE {
     """
     swissiso compare --catalog ${catalog} --shard ${shard} \\
         --layers shard_results/* sse/* --prot-annot prot_annot/* \\
-        --pepquery ${validated} --out ${params.campaign}_shard_${shard}
+        --massspec ${massspec} --out ${params.campaign}_shard_${shard}
     """
 
     stub:
@@ -362,7 +362,7 @@ process LAYERS {
 }
 
 
-// prot_annot.parquet from the chunks and the PepQuery layers, and all_paired.parquet from the shards.
+// prot_annot.parquet from the chunks and the mass spec layers, and all_paired.parquet from the shards.
 process COLLECT {
     label 'merge'
     publishDir "${params.outdir}/${params.campaign}", mode: 'copy',
@@ -372,7 +372,7 @@ process COLLECT {
     path catalog, stageAs: "${params.campaign}"
     path shards
     path prot_annot, stageAs: 'prot_annot/*'
-    path validated
+    path massspec
 
     output:
     path 'merged/*'
@@ -380,7 +380,7 @@ process COLLECT {
     script:
     """
     python ${params.repo}/workflow/collect.py --campaign ${params.campaign} \\
-        --output-root . --dest merged --prot-annot prot_annot/* --pepquery ${validated}
+        --output-root . --dest merged --prot-annot prot_annot/* --massspec ${massspec}
     """
 
     stub:
@@ -436,13 +436,13 @@ workflow {
         ))
     shard_results = shard_units.groupTuple(size: 4)  // one result per shard module
 
-    // ── PepQuery: peptide chunk × dataset on its own partition ──
+    // ── Mass spec: peptide chunk × dataset on its own partition ──
     datasets = params.datasets.tokenize(',')
     search_units = catalog.flatMap { c ->
         def n = catalogMeta(c).n_peptides ? catalogMeta(c).n_peptide_chunks : 0
         (0..<n).collectMany { i -> datasets.collect { d -> tuple(c, i, d, token('massspec')) } }
     }
-    validated = PEPQUERY_COLLECT(MASSSPEC_SEARCH(search_units).collect().ifEmpty([]), catalog)
+    massspec = MASSSPEC_COLLECT(MASSSPEC_SEARCH(search_units).collect().ifEmpty([]), catalog)
 
     // ── prot_annot per protein chunk, once that chunk's module, SSE and GPU layers exist ──
     prot_annot = PROT_ANNOT(
@@ -452,9 +452,9 @@ workflow {
     // ── Compare per shard, then collect prot_annot.parquet and all_paired.parquet ──
     compared = COMPARE(
         shard_results.combine(catalog).combine(sse_results.map { [it] })
-            .combine(prot_annot.map { [it] }).combine(validated)
+            .combine(prot_annot.map { [it] }).combine(massspec)
             .combine(gpu_ready)   // compare reads the esmc, sae and fold layers
     )
-    COLLECT(catalog, compared.collect().ifEmpty([]), prot_annot, validated)
-    LAYERS(protein_units.map { it[1] }.mix(shard_units.map { it[1] }, sse_units.map { it[1] }, validated).collect())
+    COLLECT(catalog, compared.collect().ifEmpty([]), prot_annot, massspec)
+    LAYERS(protein_units.map { it[1] }.mix(shard_units.map { it[1] }, sse_units.map { it[1] }, massspec).collect())
 }

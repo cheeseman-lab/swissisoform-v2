@@ -4,10 +4,10 @@ The catalog is written by ``scripts/run.py --catalog-out <dir>`` (same input
 selection as a normal run).
 
     swissiso module run <step> --catalog <dir> --unit <k> --out <file.parquet>
-    swissiso pepquery search --peptides <chunk.txt> --dataset <name> --cpu N --out <dir>
-    swissiso pepquery collect --searches [<dir>...] --out <layer dir>
+    swissiso massspec search --peptides <chunk.txt> --dataset <name> --cpu N --out <dir>
+    swissiso massspec collect --searches [<dir>...] --out <layer dir>
     swissiso prot-annot --catalog <dir> --chunk <i> --layers <dir>... --out <file>
-    swissiso compare --catalog <dir> --shard <k> --layers <dir>... [--pepquery <dir>]
+    swissiso compare --catalog <dir> --shard <k> --layers <dir>... [--massspec <dir>]
         [--prot-annot <file>...] --out <dir>
     swissiso steps [--unit protein|shard]
 """
@@ -39,8 +39,8 @@ def _parser() -> argparse.ArgumentParser:
     sse.add_argument("--proteins", type=Path, required=True, help="the chunk's FASTA")
     sse.add_argument("--out", type=Path, required=True)
 
-    pq = sub.add_parser("pepquery", help="PepQuery search and collect")
-    pq_sub = pq.add_subparsers(dest="pepquery_cmd", required=True)
+    pq = sub.add_parser("massspec", help="mass spec (PepQuery) search and collect")
+    pq_sub = pq.add_subparsers(dest="massspec_cmd", required=True)
     search = pq_sub.add_parser("search")
     search.add_argument("--peptides", type=Path, required=True)
     search.add_argument("--dataset", required=True)
@@ -64,7 +64,7 @@ def _parser() -> argparse.ArgumentParser:
     cmp_.add_argument("--shard", type=int, required=True)
     cmp_.add_argument("--layers", type=Path, nargs="+", required=True,
                       help="every step's output directory for this shard")
-    cmp_.add_argument("--pepquery", type=Path, default=None)
+    cmp_.add_argument("--massspec", type=Path, default=None)
     cmp_.add_argument("--prot-annot", type=Path, nargs="*", default=None,
                       help="every protein chunk's prot_annot (protein modules read from it)")
     cmp_.add_argument("--out", type=Path, required=True)
@@ -116,13 +116,13 @@ def main(argv: list[str] | None = None) -> int:
         logging.getLogger(__name__).info("sse %s: %d folded proteins", args.proteins.name, n)
         return 0
 
-    if args.cmd == "pepquery":
-        from swissisoform.workflow import pepquery
+    if args.cmd == "massspec":
+        from swissisoform.workflow import massspec
 
-        if args.pepquery_cmd == "search":
-            pepquery.search(args.peptides, args.dataset, args.out, cpu=args.cpu)
+        if args.massspec_cmd == "search":
+            massspec.search(args.peptides, args.dataset, args.out, cpu=args.cpu)
         else:
-            pepquery.collect(args.searches, args.out, catalog=args.catalog)
+            massspec.collect(args.searches, args.out, catalog=args.catalog)
         return 0
 
     if args.cmd == "compare":
@@ -130,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
         from swissisoform.workflow.steps import compare_shard
 
         compare_shard(Catalog.open(args.catalog), args.shard, args.layers, args.out,
-                      pepquery_json=args.pepquery, prot_annot=args.prot_annot)
+                      massspec=args.massspec, prot_annot=args.prot_annot)
         return 0
 
     if args.cmd == "prot-annot":

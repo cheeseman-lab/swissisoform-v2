@@ -10,7 +10,7 @@ from swissisoform.evidence.d3_mass_spec.massspec import _parse_pepquery_output
 from swissisoform.layers import LayerStore
 from swissisoform.layers.massspec import read_validated
 from swissisoform.references import ALL_GENE_MODULES, ALL_PROTEIN_MODULES, ALL_SITE_MODULES
-from swissisoform.workflow import pepquery
+from swissisoform.workflow import massspec
 from swissisoform.workflow.catalog import annotated_proteins
 from swissisoform.workflow.steps import (
     COMPARE_MODULES,
@@ -58,7 +58,7 @@ def test_collect_over_split_searches_equals_one_pooled_search(tmp_path: Path) ->
     _rank(tmp_path / "c0_gtex" / "gtex", gtex)
 
     out = tmp_path / "pepquery"
-    pepquery.collect([tmp_path / "c0_deep", tmp_path / "c0_gtex"], out)
+    massspec.collect([tmp_path / "c0_deep", tmp_path / "c0_gtex"], out)
     got = read_validated(LayerStore(out))
     assert got == _parse_pepquery_output(tmp_path / "pooled")
     assert got["PEPA"] == {"hyperscore": 41.5, "pvalue": 0.002, "n_psms": 2}
@@ -92,7 +92,7 @@ def test_no_search_reads_as_not_evaluated(tmp_path: Path, monkeypatch) -> None:
     _rank(tmp_path / "s0" / "deep", [("OTHERPEPK", "Yes", 30.0, 0.01)])
     for searches, ran in (([], False), ([tmp_path / "s0"], True)):
         out = tmp_path / f"pepquery_{ran}"
-        pepquery.collect(searches, out, catalog=cat)
+        massspec.collect(searches, out, catalog=cat)
         peps = LayerStore(out).rows("massspec", "peptides")
         assert {a["searched"] for a, n in zip(peps["attrs"], peps["name"]) if n == "AAAAAAAR"} == {
             ran

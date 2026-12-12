@@ -1,6 +1,6 @@
 """Mass spec as layers: PepQuery's confident PSMs per peptide, and each protein's digest.
 
-``PEPQUERY_COLLECT`` aggregates every search's ``psm_rank.txt`` across datasets
+``MASSSPEC_COLLECT`` aggregates every search's ``psm_rank.txt`` across datasets
 (``parse_psm_rank_files``) into hyperscore, p-value and PSM count per peptide
 (``psms``, ``psms_by_dataset``), and writes each catalog protein's tryptic digest
 with that evidence (``peptides``). Compare (``compare.massspec``) reads the digest
@@ -38,7 +38,7 @@ def _plain(v):
 
 
 def searched_any(store: LayerStore) -> bool:
-    """Whether any search reached PEPQUERY_COLLECT (it wrote the ``psms`` layer)."""
+    """Whether any search reached MASSSPEC_COLLECT (it wrote the ``psms`` layer)."""
     return (MODULE, LAYER) in store.layers()
 
 

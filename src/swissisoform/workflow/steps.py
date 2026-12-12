@@ -171,18 +171,18 @@ class _LayerProtein:
         return self._adapter.from_layers(self._store, protein_hash(protein), protein)
 
 
-def _massspec_peptides(genes: list, pepquery: Path | None) -> dict:
-    """The shard's ``validated_peptides``, read from the PSM layer at *pepquery*."""
+def _massspec_peptides(genes: list, massspec: Path | None) -> dict:
+    """The shard's ``validated_peptides``, read from the PSM layer at *massspec*."""
     from swissisoform.evidence.d3_mass_spec import collect_unique_peptides
     from swissisoform.evidence.d3_mass_spec.massspec import _regroup_by_gene
 
     peptides_by_gene = collect_unique_peptides(genes)
-    if not peptides_by_gene or pepquery is None:
+    if not peptides_by_gene or massspec is None:
         return {}
     from swissisoform.layers import LayerStore
     from swissisoform.layers.massspec import read_validated, searched_any
 
-    store = LayerStore(pepquery)
+    store = LayerStore(massspec)
     if not searched_any(store):  # nothing searched: not evaluated, not "no evidence"
         return {}
     shard_peptides = sorted({p for peps in peptides_by_gene.values() for p in peps})
@@ -194,19 +194,19 @@ def _massspec_peptides(genes: list, pepquery: Path | None) -> dict:
     return _regroup_by_gene(validated, peptide_to_genes)
 
 
-def _massspec_digest(pepquery: Path | None) -> Callable[[str], list[dict]]:
-    """Each protein's tryptic digest from the ``massspec/peptides`` layer at *pepquery*.
+def _massspec_digest(massspec: Path | None) -> Callable[[str], list[dict]]:
+    """Each protein's tryptic digest from the ``massspec/peptides`` layer at *massspec*.
 
     Without a PepQuery stage (massspec searched nothing) the digest is computed inline.
     """
     from swissisoform.evidence.d3_mass_spec.massspec import tryptic_digest
 
-    if pepquery is None:
+    if massspec is None:
         return tryptic_digest
     from swissisoform.layers import LayerStore
     from swissisoform.layers.massspec import read_digest, read_digests
 
-    store = LayerStore(pepquery)
+    store = LayerStore(massspec)
     digests: dict[str, list[dict]] = {}
 
     def digest(protein: str) -> list[dict]:
@@ -228,7 +228,7 @@ def compare_shard(
     shard: int,
     layer_dirs: list[Path],
     out_dir: Path,
-    pepquery_json: Path | None = None,
+    massspec: Path | None = None,
     prot_annot: list[Path] | None = None,
 ) -> Path:
     """Build the shard's modules from every step's layers, then compare, score, tag, write."""
@@ -263,8 +263,8 @@ def compare_shard(
         elif name == "massspec":
             protein_mods.append(
                 MassSpecCompare(
-                    validated_peptides=_massspec_peptides(genes, pepquery_json),
-                    digest=_massspec_digest(pepquery_json),
+                    validated_peptides=_massspec_peptides(genes, massspec),
+                    digest=_massspec_digest(massspec),
                 )
             )
         elif table is not None:

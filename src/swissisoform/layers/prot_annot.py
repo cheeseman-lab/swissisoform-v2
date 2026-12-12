@@ -169,7 +169,7 @@ def build_prot_annot(
 def add_massspec(table: pd.DataFrame, store: LayerStore | None) -> pd.DataFrame:
     """*table* (``build_prot_annot``'s) with each protein's mass-spec columns.
 
-    *store* holds PEPQUERY_COLLECT's ``massspec`` layers (None: ``not_run``). The
+    *store* holds MASSSPEC_COLLECT's ``massspec`` layers (None: ``not_run``). The
     columns go before the GPU ones.
     """
     if table.empty:
