@@ -66,7 +66,7 @@ GPU precomputes run out-of-band and are read as static inputs: `run_plm_embed.sb
 CATALOG (start list → genes, ORFs, proteins, peptides, generef; protein chunks + gene shards)
   ├─ per protein chunk: BIOPHYSICS MOTIFS LOCALIZATION SIGNALP TARGETP DOMAINS
   ├─ GPU: ESMC → SAE, FOLD → SSE
-  ├─ MASSSPEC_SEARCH (dataset × peptide chunk) → PEPQUERY_COLLECT (PSMs + every protein's digest)
+  ├─ MASSSPEC_SEARCH (dataset × peptide chunk) → MASSSPEC_COLLECT (PSMs + every protein's digest)
   ├─ per protein chunk: PROT_ANNOT (one row per protein from its own layers)
   ├─ per gene shard: VARIANTS (+ AlphaMissense) INITIATION CONSERVATION CONSERVATIONFRAME
   └─ COMPARE (per shard) → COLLECT (workflow/collect.py) → prot_annot.parquet + all_paired.parquet
