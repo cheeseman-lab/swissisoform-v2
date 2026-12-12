@@ -1,8 +1,8 @@
-"""CLI entrypoint: precompute ESMFold2 / Boltz-2 / Chai-1 structures for a FASTA.
+"""CLI entrypoint: precompute structures with a colabfold-cuda model.
 
 Invoked from ``scripts/slurm/run_fold.sbatch`` on a GPU node. Reads a FASTA,
-dedupes by sequence hash, runs the chosen backend, writes per-protein
-cache directories under ``data/cache/structure/<backend>/<hash>/``.
+dedupes by sequence hash, runs the chosen model, writes per-protein
+cache directories under ``data/cache/structure/<backend_dir>/<hash>/``.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from pathlib import Path
 
 from swissisoform.io.canonical import read_fasta
 from swissisoform.structure.fold import (
+    BACKENDS,
     DEFAULT_BACKEND,
     DEFAULT_CACHE_DIR,
     DEFAULT_MAX_SEQ_LEN,
@@ -33,9 +34,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--backend",
-        choices=["esmfold2", "boltz", "chai"],
+        choices=BACKENDS,
         default=DEFAULT_BACKEND,
-        help="Folding backend (default: esmfold2).",
+        help="Fold model (default: ef2-fast).",
     )
     parser.add_argument(
         "--max-seq-len",
@@ -58,13 +59,17 @@ def main(argv: list[str] | None = None) -> int:
         print(f"No sequences in {args.fasta}", file=sys.stderr)
         return 2
 
-    res = precompute_fold(
-        seqs,
-        backend=args.backend,
-        cache_dir=args.cache_dir,
-        max_seq_len=args.max_seq_len,
-        inline=True,
-    )
+    try:
+        res = precompute_fold(
+            seqs,
+            backend=args.backend,
+            cache_dir=args.cache_dir,
+            max_seq_len=args.max_seq_len,
+            inline=True,
+        )
+    except FileNotFoundError as exc:  # a colabfold-cuda binary is not built
+        print(exc, file=sys.stderr)
+        return 2
     n_ok = sum(1 for e in res.values() if ((e or {}).get("metrics") or {}).get("status") == "ok")
     print(f"{n_ok}/{len(seqs)} folded ok; {len(res)} cache entries under {args.cache_dir}")
     # Every protein failing is an environment or model problem, not a protein one:
