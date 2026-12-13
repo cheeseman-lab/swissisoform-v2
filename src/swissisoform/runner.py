@@ -58,6 +58,7 @@ from swissisoform.modules.generef import GeneRefModule
 from swissisoform.modules.initiation_context import InitiationContextModule
 from swissisoform.modules.motifs import MotifsModule
 from swissisoform.modules.scoring import EvidenceScoringModule
+from swissisoform.modules.stability import StabilityModule
 from swissisoform.modules.tags import TagModule
 from swissisoform.modules.tags import schema_overrides as tag_schema_overrides
 from swissisoform.modules.variant_intersection import VariantIntersectionModule
@@ -384,6 +385,8 @@ def build_pipeline(cfg, preds, ref, genes, skip: set[str]) -> AnnotationPipeline
         protein_mods.append(BiophysicsModule(cfg))
     if "motifs" not in skip:
         protein_mods.append(MotifsModule(cfg))
+    if "stability" not in skip:
+        protein_mods.append(StabilityModule(cfg))
     if "massspec" not in skip:
         from swissisoform.compare.massspec import MassSpecCompare
 

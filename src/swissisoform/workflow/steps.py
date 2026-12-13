@@ -38,6 +38,7 @@ ALL_MODULES = set(ALL_PROTEIN_MODULES) | set(ALL_SITE_MODULES) | set(ALL_GENE_MO
 PROTEIN_STEPS: dict[str, tuple[str, ...]] = {
     "biophysics": ("biophysics",),
     "motifs": ("motifs",),
+    "stability": ("stability",),
     "localization": ("localization",),
     "signalp": ("signalp",),
     "targetp": ("targetp",),
@@ -72,6 +73,7 @@ COMPARE_MODULES = (
 LAYER_MODULES: dict[str, tuple[str, ...]] = {
     "biophysics": ("biophysics",),
     "motifs": ("motifs",),
+    "stability": ("stability",),
     "localization": ("localization",),
     "signalp": ("signalp",),
     "targetp": ("targetp",),

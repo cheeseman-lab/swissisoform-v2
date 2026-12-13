@@ -6,7 +6,7 @@
  * only says what runs on what unit, with which resources, and what waits for what:
  *
  *   CATALOG ─► protein chunks, peptide chunks, gene shards
- *     ├─► per protein chunk: BIOPHYSICS, MOTIFS, LOCALIZATION, SIGNALP, TARGETP, DOMAINS ─┐
+ *     ├─► per protein chunk: BIOPHYSICS, MOTIFS, STABILITY, LOCALIZATION, SIGNALP, TARGETP, DOMAINS ─┐
  *     ├─► per protein chunk: ESMC (GPU) ─► SAE (GPU) ─────────────────────────────────────┼─► PROT_ANNOT (per chunk)
  *     ├─► per protein chunk: FOLD (GPU) ─► SSE ───────────────────────────────────────────┤
  *     ├─► MASSSPEC_SEARCH (peptide chunk × dataset) ─► PEPQUERY_COLLECT ──────────────────┘
@@ -32,7 +32,8 @@ import groovy.json.JsonSlurper
 
 include { PROTEIN_MODULE as BIOPHYSICS; PROTEIN_MODULE as MOTIFS;
           PROTEIN_MODULE as LOCALIZATION; PROTEIN_MODULE as SIGNALP;
-          PROTEIN_MODULE as TARGETP; PROTEIN_MODULE as DOMAINS } from './modules/steps.nf'
+          PROTEIN_MODULE as TARGETP; PROTEIN_MODULE as DOMAINS;
+          PROTEIN_MODULE as STABILITY } from './modules/steps.nf'
 include { SHARD_MODULE as VARIANTS; SHARD_MODULE as INITIATION; SHARD_MODULE as CONSERVATION;
           SHARD_MODULE as CONSERVATIONFRAME } from './modules/steps.nf'
 
@@ -390,9 +391,10 @@ workflow {
             LOCALIZATION(proteinUnits(chunks, 'localization')),
             SIGNALP(proteinUnits(chunks, 'signalp')),
             TARGETP(proteinUnits(chunks, 'targetp')),
-            DOMAINS(proteinUnits(chunks, 'domains'))
+            DOMAINS(proteinUnits(chunks, 'domains')),
+            STABILITY(proteinUnits(chunks, 'stability'))
         )
-    protein_results = protein_units.groupTuple(size: 6)  // one directory per protein module, per chunk
+    protein_results = protein_units.groupTuple(size: 7)  // one directory per protein module, per chunk
     sse_units = SSE(chunks.map { c, i -> tuple(i, c) }.join(fold_ready)
             .map { i, c, r -> tuple(i, chunkFasta(c, i), c, token('sse'), r) })
     sse_results = sse_units.map { it[1] }.collect().ifEmpty([])
