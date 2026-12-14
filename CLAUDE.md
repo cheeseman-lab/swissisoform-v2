@@ -67,7 +67,7 @@ All Ribo-TISH filtering (counts, significance, dedup, canonical imputation, star
 | Variant effect | `modules/varianteffect.py` | SiteModule | Per-variant ESM-C masked-marginal ΔLLR (frame-aware) + AlphaMissense, aggregated over the unique region |
 | PLM VEP | `plm/module.py` | SiteModule | ESM-C per-residue constraint from cached `logP(wt)`, unique vs shared region enrichment |
 | SAE features | `plm/sae.py`, `plm/sae_module.py`, `plm/atlas.py` | SiteModule | Top-K SAE on the ESM-C residual stream (default 6B layer 60), features differentially active in unique vs shared region, with ESM-Atlas term labels (aligned only for 6B) |
-| Structure | `structure/module.py` | SiteModule | Cached fold lookups (ESMFold2 default; Boltz-2 / Chai-1 supported) for canonical + isoform: diff-region pLDDT, TM-score, shared-region RMSD, contacts |
+| Structure | `structure/module.py` | SiteModule | Cached fold lookups (colabfold-cuda models; ESMFold2-Fast default) for canonical + isoform: diff-region pLDDT, TM-score, shared-region RMSD, contacts |
 | Secondary structure | `structure/sse.py` | (in Structure) | P-SEA helix/strand elements with per-type length floors (`MIN_LENGTH = {helix: 5, strand: 3}`), each tagged `unique` / `shared` / `spans` |
 | Core identity, initiation context | `modules/core_identity.py`, `modules/initiation_context.py` | SiteModule | TIS metadata |
 | GeneRef | `modules/generef.py` | Gene-level | External reference context, not diffed |
@@ -76,6 +76,8 @@ All Ribo-TISH filtering (counts, significance, dedup, canonical imputation, star
 `modules/conservation_homology.py` (DIAMOND/blastp homology) is dormant: kept, not wired in.
 
 GPU precomputes run out-of-band and are read as static inputs: `run_plm_embed.sbatch` (ESM-C embed, then the SAE encode in the same job; skip the SAE with `--skip-modules sae`) and `run_fold.sbatch` (structures).
+
+Folds all run through colabfold-cuda's C++/CUDA binaries (`structure/colabfold.py`). The backend is the model's name (`structure/cfmodels.py:MODELS`: `ef2-fast`, the default; `boltz2`, `chai1`, `protenix2`, `af2`) and the name selects the binary (`cf-ef2` / `cf-af3` / `cf-af2`). One `--batch` process folds every uncached protein, from the sequence alone (`--search`, which sends sequences to a public server, is never passed), into `colabfold-<model>@5445ace` (`fold.backend_dir`). Binaries + weights come from `bash scripts/setup/build_colabfold.sh [ef2 af3 af2]` under `data/reference/colabfold-cuda/` (`SWISSISO_COLABFOLD` / `SWISSISO_COLABFOLD_WEIGHTS` override). Per-residue pLDDT is the mean over the residue's atoms. A campaign picks its model with `--fold_model <name>` (`run_workflow.sbatch <campaign> ... --fold_model boltz2`): the catalog records it, FOLD writes that model's directory and every reader takes it from `cfg.structure.backend`. `backend="esmfold2"` still reads the folds the `esm` package wrote (`esmfold2@45fe865`); nothing produces them any more.
 
 ### Workflow and layers
 

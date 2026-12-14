@@ -10,8 +10,6 @@ readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    # >=1.26 (not >=2.0) so the [fold] env can co-resolve boltz, which pins
-    # numpy<2.0; the main env still gets numpy 2.x. The package runs on both.
     "numpy>=1.26",
     "pandas>=2.0.0",
     "pyarrow>=15.0.0",
@@ -46,15 +44,6 @@ dev = [
     # (figures/source_divergence/export_source_divergence_distribution.py). Lazy-imported,
     # so the library + tests do not require it.
     "matplotlib>=3.7",
-]
-fold = [
-    # Boltz-2 / Chai-1, the alternative structure backends (run_fold.sbatch
-    # <fasta> boltz|chai). ESMFold2 runs in the [esm] env.
-    # Pinned to base's exact torch; chai_lab wants >=2.3.1,<2.7 and boltz >=2.2,
-    # so the range allowed drift — a rebuild landed 2.14+cu130, past both.
-    "torch==2.6.0",
-    "boltz>=2.2",
-    "chai_lab>=0.6",  # second structure backend (run_fold.sbatch <fasta> chai)
 ]
 judge = [
     # Serving Prometheus-8x7B (Mixtral 8x7B) as a local judge for the
@@ -102,11 +91,11 @@ judge = [
     "llmcompressor>=0.13.0",
 ]
 esm = [
-    # The GPU stack: ESM-C 6B embed + LLR, the 6B layer-60 SAE, and ESMFold2-Fast,
-    # all from Biohub's `esm` package (it now owns EsmcModel, EsmcSaeModel and
-    # EsmFold2Model on upstream transformers >= 5.16; the Biohub transformers fork
+    # The GPU stack: ESM-C 6B embed + LLR and the 6B layer-60 SAE,
+    # from Biohub's `esm` package (it now owns EsmcModel and EsmcSaeModel
+    # on upstream transformers >= 5.16; the Biohub transformers fork
     # it replaced no longer exists). Model weights are pinned by
-    # revision in the code (plm/embed.py, plm/sae.py, structure/esmfold2.py).
+    # revision in the code (plm/embed.py, plm/sae.py).
     # torch comes from the cu126 index (GPU nodes run a CUDA 12.6 driver):
     # scripts/setup/create_envs.sh --esm installs it first.
     "torch==2.12.1",

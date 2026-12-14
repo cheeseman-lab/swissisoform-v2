@@ -23,6 +23,7 @@ from swissisoform.plm.embed import DEFAULT_CACHE_DIR as PLM_CACHE_DIR
 from swissisoform.plm.embed import STANDARD_AA
 from swissisoform.plm.embed import load_cache as load_plm
 from swissisoform.plm.sae import DEFAULT_SAE_CACHE_DIR, load_sae_cache
+from swissisoform.structure.fold import DEFAULT_BACKEND
 from swissisoform.structure.fold import DEFAULT_CACHE_DIR as FOLD_CACHE_DIR
 from swissisoform.structure.fold import load_cache as load_fold
 
@@ -47,7 +48,7 @@ def gpu_sources(
     plm_dir: Path = PLM_CACHE_DIR,
     sae_dir: Path = DEFAULT_SAE_CACHE_DIR,
     fold_dir: Path = FOLD_CACHE_DIR,
-    backend: str = "esmfold2",
+    backend: str = DEFAULT_BACKEND,
 ) -> dict[str, dict]:
     """``track_sources``, ``pair_sources``, ``scalar_sources`` for :class:`LayerStore`."""
 
@@ -99,7 +100,7 @@ def gpu_sources(
 
 
 def fold_scalars(
-    h: str, fold_dir: Path = FOLD_CACHE_DIR, backend: str = "esmfold2"
+    h: str, fold_dir: Path = FOLD_CACHE_DIR, backend: str = DEFAULT_BACKEND
 ) -> dict[str, Any] | None:
     """The fold's ``metrics.json`` (status, ptm, plddt_mean, …) plus the CIF and PAE paths."""
     c = load_fold(h, fold_dir, backend)
