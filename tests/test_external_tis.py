@@ -458,6 +458,20 @@ def test_external_starts_options_need_the_mode(monkeypatch):
     assert run.main(["--genes", "TP53", "--evidence", "ev.csv"]) == 2
 
 
+def test_a_run_that_places_nothing_leaves_no_earlier_rows(tmp_path):
+    """The audit describes this run: a stale rows CSV would be re-assembled as its own."""
+    from swissisoform.io.external_tis import PLACEMENTS_CSV, ROWS_CSV, write_placement_audit
+
+    placed = pd.DataFrame([{"Symbol": "G", "Tid": "T.1"}])
+    write_placement_audit(tmp_path, placed, [{"gene": "G", "skipped": None}])
+    assert (tmp_path / ROWS_CSV).is_file()
+
+    # A second run into the same directory, this time placing nothing.
+    write_placement_audit(tmp_path, pd.DataFrame(), [{"gene": "H", "skipped": "no transcript"}])
+    assert not (tmp_path / ROWS_CSV).exists()
+    assert pd.read_csv(tmp_path / PLACEMENTS_CSV)["gene"].tolist() == ["H"]
+
+
 def test_external_starts_keep_the_shared_worklist(tmp_path, monkeypatch):
     """Another caller's few proteins must not replace the FASTA the GPU jobs read."""
     run, _ref, table = _catalog_inputs(tmp_path, monkeypatch, CAT_ROWS)

@@ -320,12 +320,19 @@ def place_starts(
 
 
 def write_placement_audit(out: str | Path, rows: pd.DataFrame, notes: list[dict[str, Any]]) -> None:
-    """Write :data:`PLACEMENTS_CSV` into *out*, and :data:`ROWS_CSV` when any row was built."""
+    """Write :data:`PLACEMENTS_CSV` into *out*, and :data:`ROWS_CSV` when any row was built.
+
+    The audit always describes this run: where no row was built, an earlier run's
+    :data:`ROWS_CSV` is removed rather than left to be read as this one's
+    (``export_structures.py --run`` would re-assemble the earlier run's genes).
+    """
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     pd.DataFrame(notes).to_csv(out / PLACEMENTS_CSV, index=False)
     if not rows.empty:
         rows.to_csv(out / ROWS_CSV, index=False)
+    else:
+        (out / ROWS_CSV).unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------------------
