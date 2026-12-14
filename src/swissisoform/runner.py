@@ -526,6 +526,8 @@ class RunSpec:
     # tag columns are additive — a run without the registry built still produces
     # every existing column, it just carries no tags.
     tag_registry_version: str = TAG_REGISTRY_DEFAULT
+    # The fold model the structure readers use (structure.fold.BACKENDS); None: the default.
+    fold_model: str | None = None
 
 
 @dataclass
@@ -584,7 +586,7 @@ def prepare(spec: RunSpec) -> PreparedRun:
         logger.error("No genes assembled — check gene names / isoform file / cell-line filter")
         raise _EmptyGenes
 
-    cfg = build_config(min_cell_lines=spec.min_cell_lines)
+    cfg = build_config(min_cell_lines=spec.min_cell_lines, fold_model=spec.fold_model)
     logger.info("Stage 5: precompute (skip=%s)", sorted(spec.skip) or "none")
     all_proteins = collect_all_proteins(genes)
     n_written = write_proteins_fasta(all_proteins, spec.fasta_out)

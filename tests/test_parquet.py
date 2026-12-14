@@ -389,7 +389,7 @@ class TestStructureHashColumnsInParquet:
         gene = self._gene()
         # Empty cache dir: the hashes must still be emitted (they come from the
         # sequences), which is exactly the "exists but never folded" case.
-        module = StructureModule(PipelineConfig(), cache_dir=tmp_path, backend="esmfold2")
+        module = StructureModule(PipelineConfig(), cache_dir=tmp_path, backend="ef2-fast")
         AnnotationPipeline(site_modules=[module]).run([gene])
         df = paired_tis_dataframe([gene])
 

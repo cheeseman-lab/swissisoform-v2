@@ -301,7 +301,8 @@ sbatch scripts/setup/setup_interproscan.sbatch       # InterPro member DBs (~50 
 sbatch scripts/setup/setup_pepquery_spectra.sbatch   # PepQueryDB spectra mirror (~196 GiB);
                                                      #   lets massspec search via -ms instead of
                                                      #   re-downloading from S3 on every search
-sbatch scripts/setup/setup_envs.sbatch               # build the -plm / -fold GPU conda envs
+sbatch scripts/setup/setup_envs.sbatch               # build the GPU conda env (ESM-C, SAE)
+bash scripts/setup/build_colabfold.sh                # the fold binaries (colabfold-cuda) + weights
 
 # 4. Run the canonical cheeseman13 pipeline (all cell lines, writes paired parquet)
 python scripts/run.py --preset cheeseman13
@@ -326,14 +327,12 @@ stays lightweight; each GPU env pulls only what it needs). Create them **on a
 GPU node** so the CUDA torch wheels resolve correctly:
 
 ```bash
-# GPU stack (esm 3.5: ESM-C 6B, SAE, ESMFold2-Fast) — run_plm_embed / run_fold
+# GPU stack (esm 3.5: ESM-C 6B, SAE) — run_plm_embed
 bash scripts/setup/create_envs.sh --esm
 
-# alternative structure backends (Boltz-2, Chai-1) — run_fold.sbatch <fasta> boltz|chai
-conda create -n swissisoform-v2-fold -c conda-forge python=3.12 uv pip -y
-conda activate swissisoform-v2-fold
-uv pip install -e ".[fold]"
-# for the optional Chai-1 backend (run_fold.sbatch ... chai): also `uv pip install chai_lab`
+# fold models: colabfold-cuda's C++/CUDA binaries, no Python GPU env — run_fold.sbatch <fasta> [model]
+bash scripts/setup/build_colabfold.sh               # cf-ef2 (ESMFold2-Fast, the default model)
+bash scripts/setup/build_colabfold.sh ef2 af3 af2   # also Boltz-2 / Chai-1 / Protenix-2 (af3) and AlphaFold 2
 
 ```
 
@@ -342,7 +341,7 @@ To upgrade the GPU stack, bump `esm` in the `[esm]` extra and the model revision
 
 > **Note:** the existing GPU envs were built on Python 3.11; the recipes above
 > target 3.12. Build + smoke-test the 3.12 envs on a GPU node before relying on
-> them — torch/boltz CUDA wheels are the likely failure point.
+> them — torch CUDA wheels are the likely failure point.
 
 The orchestrator populates both caches as a single Slurm job (emit FASTA →
 spawn GPU jobs → wait → full run):
@@ -357,7 +356,7 @@ Or step by step:
 ```bash
 python scripts/run.py --preset cheeseman13 --emit-fasta           # data/cache/proteins.fa
 sbatch scripts/slurm/run_plm_embed.sbatch data/cache/proteins.fa  # ESM-C → data/cache/plm_esmc/ + SAE encode → data/cache/sae_esmc/
-sbatch scripts/slurm/run_fold.sbatch      data/cache/proteins.fa boltz  # → data/cache/structure/
+sbatch scripts/slurm/run_fold.sbatch      data/cache/proteins.fa        # → data/cache/structure/
 python scripts/run.py --preset cheeseman13                        # caches now found
 ```
 
