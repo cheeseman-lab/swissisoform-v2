@@ -229,7 +229,7 @@ class TestConfig:
 
     def test_structure_config(self):
         sc = StructureConfig()
-        assert sc.backend == "esmfold2"
+        assert sc.backend == "ef2-fast"
         assert sc.device == "cuda"
         assert sc.batch_size == 4
 

@@ -18,7 +18,7 @@ from swissisoform.structure.fold import cache_path
 np = pytest.importorskip("numpy")
 
 
-def _seed_pae(cache_dir, seq, n, backend="esmfold2"):
+def _seed_pae(cache_dir, seq, n, backend="ef2-fast"):
     from swissisoform.plm.embed import protein_hash
 
     base = cache_path(cache_dir, backend, protein_hash(seq.rstrip("*").upper()))

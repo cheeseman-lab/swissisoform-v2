@@ -39,6 +39,7 @@ include { SHARD_MODULE as VARIANTS; SHARD_MODULE as INITIATION; SHARD_MODULE as 
 params.campaign      = null
 params.select        = 'preset cheeseman_test'     // run.py input mode, without its leading --
 params.skip          = ''                          // run.py --skip-modules
+params.fold_model    = 'ef2-fast'                  // structure/cfmodels.py:MODELS: ef2-fast, boltz2, chai1, protenix2, af2
 params.repo          = "${projectDir}/.."
 params.outdir        = "${params.data}/output"
 params.shard_size    = 100
@@ -69,12 +70,12 @@ def shardUnits(shards, step, ready) {
 
 // Shell prelude of the GPU processes: the esm 3.5 env (swissisoform-v2-esm), importing
 // swissisoform from this checkout rather than whatever the env was installed from.
-def gpuEnv(label, module) {
+def gpuEnv(label, module, env = 'swissisoform-v2-esm') {
     """\
 set +u  # conda's activate scripts read unset variables
     eval "\$(conda shell.bash hook)"
     source ${params.repo}/scripts/slurm/activate_gpu_env.sh
-    activate_gpu_env ${label} swissisoform-v2-esm ${module}
+    activate_gpu_env ${label} ${env} ${module}
     export PYTHONPATH=${params.repo}/src"""
 }
 
@@ -106,7 +107,7 @@ process CATALOG {
     script:
     def skip = params.skip ? "--skip-modules ${params.skip}" : ''
     """
-    python ${params.repo}/scripts/run.py --${select} ${skip} \\
+    python ${params.repo}/scripts/run.py --${select} ${skip} --fold-model ${params.fold_model} \\
         --run-name ${params.campaign} --catalog-out catalog \\
         --shard-size ${params.shard_size} \\
         --protein-chunk-size ${params.protein_chunk} \\
@@ -182,8 +183,8 @@ process FOLD {
 
     script:
     """
-    ${gpuEnv('fold', 'esm.models.esmfold2')}
-    python -m swissisoform.structure.cli ${chunk} --backend esmfold2
+    ${gpuEnv('fold', 'biotite', params.conda_env)}
+    python -m swissisoform.structure.cli ${chunk} --backend ${params.fold_model}
     """
 
     stub:

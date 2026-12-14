@@ -14,6 +14,7 @@ import pytest
 
 from swissisoform.structure.compare import compare_confidence
 from swissisoform.structure.fold import (
+    backend_dir,
     cache_path,
     derive_metrics,
     load_cache,
@@ -28,7 +29,7 @@ def _seed_cache(
     cache_dir: Path,
     seq: str,
     *,
-    backend: str = "boltz",
+    backend: str = "boltz2",
     plddt: list[float] | None = None,
     ptm: float | None = None,
     status: str = "ok",
@@ -60,7 +61,7 @@ class TestCacheRoundtrip:
     def test_write_load_roundtrip(self, tmp_path):
         seq = "MAEPRSTV"
         h = _seed_cache(tmp_path, seq, plddt=[80.0] * len(seq), ptm=0.83)
-        out = load_cache(h, tmp_path, "boltz")
+        out = load_cache(h, tmp_path, "boltz2")
         assert out is not None
         assert out["metrics"]["plddt_mean"] == pytest.approx(80.0)
         assert out["metrics"]["ptm"] == 0.83
@@ -68,13 +69,13 @@ class TestCacheRoundtrip:
 
     def test_cache_path_layout(self, tmp_path):
         h = "abc123"
-        p = cache_path(tmp_path, "boltz", h)
-        assert p == tmp_path / "boltz" / h
+        p = cache_path(tmp_path, "boltz2", h)
+        assert p == tmp_path / backend_dir("boltz2") / h
 
     def test_pae_path_absent_by_default(self, tmp_path):
         seq = "MAEPRSTV"
         h = _seed_cache(tmp_path, seq, plddt=[80.0] * len(seq), ptm=0.83)
-        out = load_cache(h, tmp_path, "boltz")
+        out = load_cache(h, tmp_path, "boltz2")
         assert out is not None
         # Entries folded before PAE capture carry no pae.npy.
         assert out["pae_path"] is None
@@ -83,9 +84,9 @@ class TestCacheRoundtrip:
         np = pytest.importorskip("numpy")
         seq = "MAEPRSTV"
         h = _seed_cache(tmp_path, seq, plddt=[80.0] * len(seq), ptm=0.83)
-        base = cache_path(tmp_path, "boltz", h)
+        base = cache_path(tmp_path, "boltz2", h)
         np.save(base / "pae.npy", np.zeros((len(seq), len(seq)), dtype=np.float16))
-        out = load_cache(h, tmp_path, "boltz")
+        out = load_cache(h, tmp_path, "boltz2")
         assert out is not None and out["pae_path"] == base / "pae.npy"
         assert out["pae_path"].exists()
 
@@ -97,7 +98,7 @@ class TestCacheRoundtrip:
     def test_precompute_returns_cached_only(self, tmp_path):
         seq = "MAEPRSTV"
         h = _seed_cache(tmp_path, seq, plddt=[70.0] * len(seq), ptm=0.5)
-        res = precompute_fold({"x": seq}, cache_dir=tmp_path, backend="boltz", inline=False)
+        res = precompute_fold({"x": seq}, cache_dir=tmp_path, backend="boltz2", inline=False)
         assert h in res
         assert res[h]["metrics"]["plddt_mean"] == pytest.approx(70.0)
 
@@ -173,7 +174,7 @@ class TestStructureModule:
     """Module contract — SiteModule semantics + status surfacing."""
 
     def test_no_cache_status(self, synthetic_tis, config, tmp_path):
-        module = StructureModule(config, cache_dir=tmp_path, backend="boltz")
+        module = StructureModule(config, cache_dir=tmp_path, backend="boltz2")
         ann = module.annotate_site(synthetic_tis[0])
         assert ann["status"] == "no_cache"
         assert ann["plddt_diffregion_mean"] is None
@@ -185,7 +186,7 @@ class TestStructureModule:
         only route from a tis_id back to a fold-cache entry after the pipeline.
         """
         site = synthetic_tis[0]
-        module = StructureModule(config, cache_dir=tmp_path, backend="boltz")
+        module = StructureModule(config, cache_dir=tmp_path, backend="boltz2")
         ann = module.annotate_site(site)
         assert ann["status"] == "no_cache"
         assert ann["canonical_hash"] == protein_hash(site.canonical_protein)
@@ -197,7 +198,7 @@ class TestStructureModule:
         _seed_cache(tmp_path, site.isoform_protein, plddt=[80.0] * 5, ptm=0.7)
         _seed_cache(tmp_path, site.canonical_protein, plddt=[80.0] * 5, ptm=0.7)
 
-        module = StructureModule(config, cache_dir=tmp_path, backend="boltz")
+        module = StructureModule(config, cache_dir=tmp_path, backend="boltz2")
         ann = module.annotate_site(site)
         for side in ("canonical", "isoform"):
             entry = cache_path(tmp_path, ann["backend"], ann[f"{side}_hash"])
@@ -207,7 +208,7 @@ class TestStructureModule:
     def test_hashes_are_none_without_a_sequence(self, synthetic_tis, config, tmp_path):
         site = synthetic_tis[0]
         site.canonical_protein = ""
-        module = StructureModule(config, cache_dir=tmp_path, backend="boltz")
+        module = StructureModule(config, cache_dir=tmp_path, backend="boltz2")
         ann = module.annotate_site(site)
         assert ann["canonical_hash"] is None
         assert ann["isoform_hash"] == protein_hash(site.isoform_protein)
@@ -227,10 +228,10 @@ class TestStructureModule:
         _seed_cache(tmp_path, site.isoform_protein, plddt=iso_plddt, ptm=0.7)
         _seed_cache(tmp_path, site.canonical_protein, plddt=can_plddt, ptm=0.7)
 
-        module = StructureModule(config, cache_dir=tmp_path, backend="boltz")
+        module = StructureModule(config, cache_dir=tmp_path, backend="boltz2")
         ann = module.annotate_site(site)
         assert ann["status"] == "ok"
-        assert ann["backend"] == "boltz"
+        assert ann["backend"] == "boltz2"
         assert ann["plddt_diffregion_mean"] == pytest.approx(85.0)
         assert ann["plddt_canonical_mean"] == pytest.approx(60.0)
         assert ann["plddt_isoform_mean"] == pytest.approx(
@@ -248,7 +249,7 @@ class TestStructureModule:
         _seed_cache(tmp_path, site.canonical_protein, plddt=can_plddt, ptm=0.7)
         _seed_cache(tmp_path, site.isoform_protein, plddt=iso_plddt, ptm=0.7)
 
-        module = StructureModule(config, cache_dir=tmp_path, backend="boltz")
+        module = StructureModule(config, cache_dir=tmp_path, backend="boltz2")
         ann = module.annotate_site(site)
         assert ann["status"] == "ok"
         assert ann["plddt_diffregion_mean"] == pytest.approx(85.0)
@@ -260,14 +261,14 @@ class TestStructureModule:
         iso_n = len(site.isoform_protein.rstrip("*"))
         _seed_cache(tmp_path, site.isoform_protein, plddt=[70.0] * iso_n, ptm=0.6)
         # check the metrics file says too_long
-        with open(tmp_path / "boltz" / h_can / "metrics.json") as fh:
+        with open(tmp_path / backend_dir("boltz2") / h_can / "metrics.json") as fh:
             assert json.load(fh)["status"] == "too_long"
-        module = StructureModule(config, cache_dir=tmp_path, backend="boltz")
+        module = StructureModule(config, cache_dir=tmp_path, backend="boltz2")
         ann = module.annotate_site(site)
         assert ann["status"] == "too_long"
 
     def test_annotate_site_keys_on_every_synthetic_site(self, synthetic_tis, config, tmp_path):
-        module = StructureModule(config, cache_dir=tmp_path, backend="boltz")
+        module = StructureModule(config, cache_dir=tmp_path, backend="boltz2")
         for s in synthetic_tis:
             keys = set(module.annotate_site(s))
             for k in [
@@ -303,7 +304,7 @@ class TestStructureModule:
         can_n = len(site.canonical_protein.rstrip("*"))
         _seed_cache(tmp_path, site.isoform_protein, plddt=[70.0] * iso_n, ptm=0.81)
         _seed_cache(tmp_path, site.canonical_protein, plddt=[70.0] * can_n, ptm=0.42)
-        module = StructureModule(config, cache_dir=tmp_path, backend="boltz")
+        module = StructureModule(config, cache_dir=tmp_path, backend="boltz2")
         ann = module.annotate_site(site)
         assert ann["ptm_isoform"] == pytest.approx(0.81)
         assert ann["ptm_canonical"] == pytest.approx(0.42)
@@ -320,8 +321,8 @@ class TestStructureModule:
         pae = np.full((iso_n, iso_n), 20.0, dtype=np.float16)
         d = site.diff_region.isoform_end
         pae[:d, :d] = 2.0  # rigid extension internally
-        np.save(cache_path(tmp_path, "boltz", h_iso) / "pae.npy", pae)
-        module = StructureModule(config, cache_dir=tmp_path, backend="boltz")
+        np.save(cache_path(tmp_path, "boltz2", h_iso) / "pae.npy", pae)
+        module = StructureModule(config, cache_dir=tmp_path, backend="boltz2")
         ann = module.annotate_site(site)
         assert ann["pae_status"] == "ok"
         assert ann["pae_diff_vs_diff"] == pytest.approx(2.0, abs=0.1)
@@ -334,7 +335,7 @@ class TestStructureModule:
         can_n = len(site.canonical_protein.rstrip("*"))
         _seed_cache(tmp_path, site.isoform_protein, plddt=[70.0] * iso_n, ptm=0.7)
         _seed_cache(tmp_path, site.canonical_protein, plddt=[70.0] * can_n, ptm=0.7)
-        module = StructureModule(config, cache_dir=tmp_path, backend="boltz")
+        module = StructureModule(config, cache_dir=tmp_path, backend="boltz2")
         ann = module.annotate_site(site)
         assert ann["pae_status"] == "no_pae"
         assert ann["pae_diff_vs_diff"] is None

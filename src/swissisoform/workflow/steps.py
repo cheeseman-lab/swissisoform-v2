@@ -133,7 +133,10 @@ def run_prot_annot_step(
 
     proteins = read_fasta(catalog.root / "protein_chunks" / f"chunk_{chunk}.fa")
     roots = [*layer_dirs, *([pepquery] if pepquery else [])]
-    store = LayerStore(catalog.root / "layers", extra_roots=roots, **gpu_sources())
+    backend = catalog.config().structure.backend
+    store = LayerStore(
+        catalog.root / "layers", extra_roots=roots, **gpu_sources(backend=backend)
+    )
     orfs = catalog.orfs() if (catalog.root / "orfs.parquet").exists() else None
     inputs_path = catalog.root / "inputs.parquet"
     inputs = pd.read_parquet(inputs_path) if inputs_path.exists() else None  # FASTA catalog
@@ -246,7 +249,11 @@ def compare_shard(
     spec = catalog.spec(out_dir=out_dir)
     ref = catalog.load_reference()
     genes = catalog.assemble_shard(shard, ref)
-    store = LayerStore(catalog.root / "layers", extra_roots=layer_dirs, **gpu_sources())
+    store = LayerStore(
+        catalog.root / "layers",
+        extra_roots=layer_dirs,
+        **gpu_sources(backend=cfg.structure.backend),
+    )
     ctx = {}
     if not {"clinical", "variant_intersection"} <= skip:
         ctx["validator"] = variant_validator(ref)

@@ -76,13 +76,11 @@ ESMC_6B_SAE = Weights(
     "29119e12de8cfe11a1da9810329538aa0559044b",
     "hf-ESMC-6B-sae-layer60@29119e1",
 )
+# Nothing folds from this checkpoint any more (colabfold-cuda carries its own
+# ESMFold2-Fast weights); it names the cache the esm package wrote, which readers
+# configured with ``backend="esmfold2"`` still read.
 ESMFOLD2_FAST = Weights(
     "biohub/ESMFold2-Fast", "45fe8656f5b3ef493c17fcf9abe9a2968902e712", "hf-ESMFold2-Fast@45fe865"
-)
-# The chemical component dictionary ESMFold2 builds its inputs from. esm reads
-# ``ccd.pkl`` from ``biohub/ESMFold2@main`` unless told otherwise.
-ESMFOLD2_CCD = Weights(
-    "biohub/ESMFold2", "69869f737beffec5294845ede23db5fc0b4f509e", "hf-ESMFold2@69869f7"
 )
 
 __all__ = [
@@ -91,7 +89,6 @@ __all__ = [
     "ESMC_600M_SAE",
     "ESMC_6B",
     "ESMC_6B_SAE",
-    "ESMFOLD2_CCD",
     "ESMFOLD2_FAST",
     "UPSTREAM_DIR",
     "Weights",
