@@ -68,7 +68,8 @@ def load_cache(
     ``metrics.json`` does not exist for ``hash`` under ``backend``.
 
     ``pae_path`` points at the optional ``pae.npy`` (L×L predicted aligned
-    error, float16); absent for older cache entries folded before PAE capture.
+    error, float16); absent for older cache entries folded before PAE capture,
+    and for a model whose output carries no usable PAE (the fold is kept anyway).
     """
     base = cache_path(cache_dir, backend, h)
     metrics_p = base / "metrics.json"

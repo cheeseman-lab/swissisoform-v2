@@ -84,6 +84,19 @@ skip_has() {  # skip_has <module>
     return 1
 }
 
+# The value of a "--flag value" / "--flag=value" option in RUN_ARGS; last wins
+# (argparse). Empty when the flag is absent.
+arg_value() {  # arg_value <--flag>
+    local want="$1" i val=""
+    for ((i = 0; i < ${#RUN_ARGS[@]}; i++)); do
+        case "${RUN_ARGS[i]}" in
+            "$want")   val="${RUN_ARGS[i+1]:-}" ;;
+            "$want"=*) val="${RUN_ARGS[i]#"$want"=}" ;;
+        esac
+    done
+    printf '%s' "$val"
+}
+
 # --no-gpu / both-GPU-modules-skipped also implies no GPU stage.
 skip_gpu=$annotate_only
 if [[ " ${RUN_ARGS[*]} " == *" --no-gpu "* ]]; then
@@ -142,10 +155,15 @@ else
         fi
         # Fold with the backend the consumer reads — single source of truth is
         # cfg.structure.backend (StructureModule + precompute_fold read the same).
-        local struct_backend
-        struct_backend=$(python -c \
-            "from swissisoform.references import build_config; print(build_config().structure.backend)" \
-            2>/dev/null || echo ef2-fast)
+        # --fold-model has to go in: it is what the annotate stage's own config is
+        # built from, and folding into another model's directory leaves every site
+        # "no_cache" after a full GPU run.
+        local struct_backend fold_model
+        fold_model=$(arg_value --fold-model)
+        struct_backend=$(FOLD_MODEL="$fold_model" python -c \
+            "import os; from swissisoform.references import build_config; \
+print(build_config(fold_model=os.environ['FOLD_MODEL'] or None).structure.backend)" \
+            2>/dev/null || echo "${fold_model:-ef2-fast}")
         plm_id=$(sbatch --parsable "${plm_export[@]+"${plm_export[@]}"}" \
             scripts/slurm/run_plm_embed.sbatch "$FASTA")
         fold_id=$(sbatch --parsable scripts/slurm/run_fold.sbatch "$FASTA" "$struct_backend")

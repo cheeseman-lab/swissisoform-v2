@@ -4,13 +4,18 @@ The fake mimics the binary's batch contract (``<out> --sequence=<SEQ>`` lines; p
 fold ``fold.cif``, ``fold_confidences.json``, ``fold_summary_confidences.json``;
 ``Error (line N, <out>): ...`` for a line it gives up on). Env vars steer it:
 ``FAKE_FAIL`` / ``FAKE_SILENT`` (a sequence to report as failed / to skip quietly),
-``FAKE_DIE_AFTER`` (stop with exit 1 after N folds); every call is logged to
-``FAKE_CALLS``.
+``FAKE_DIE_AFTER`` (stop with exit 1 after N folds), ``FAKE_FAIL_ALL`` (exit 1 at
+once, as a broken environment does), ``FAKE_HANG`` (never exit), ``FAKE_NO_PAE`` /
+``FAKE_BAD_PAE`` / ``FAKE_GAP`` (malformed output), ``FAKE_WAIT_FOR`` (keep running
+until a path exists); every call is logged to ``FAKE_CALLS``.
 """
 
 from __future__ import annotations
 
+import os
 import sys
+import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -23,11 +28,16 @@ from swissisoform.structure.fold import backend_dir, cache_path, load_cache, pre
 from swissisoform.structure.sse import annotate_sse
 
 FAKE = r"""
-import json, os, shlex, sys
+import json, os, shlex, sys, time
 
 args = sys.argv[1:]
 with open(os.environ["FAKE_CALLS"], "a") as fh:
     fh.write(" ".join(args) + "\n")
+if os.environ.get("FAKE_FAIL_ALL"):  # the environment is broken, not the protein
+    print("Error: no usable GPU", file=sys.stderr)
+    sys.exit(1)
+if os.environ.get("FAKE_HANG"):
+    time.sleep(3600)
 batch = next((a.split("=", 1)[1] for a in args if a.startswith("--batch=")), None)
 if batch:
     lines = [shlex.split(t) for t in open(batch) if t.strip()]
@@ -52,6 +62,8 @@ for k, words in enumerate(lines, start=1):
     tok = [50.0 + i for i in range(n)]
     rows = []
     for i in range(n):
+        if os.environ.get("FAKE_GAP") and i == 1:
+            continue  # no atoms for residue 2: label_seq_id skips it
         for j, (name, el) in enumerate((("N", "N"), ("CA", "C"), ("C", "C"), ("O", "O"))):
             b = tok[i] + (5.0 if name == "CA" else -5.0 / 3)
             x, y, z = 3.8 * i + 0.5 * j, 1.0 * (i % 2) + 0.3 * j, 0.2 * j
@@ -65,12 +77,19 @@ for k, words in enumerate(lines, start=1):
     stem = out[:-4]
     pae = [[round(abs(i - j) * 1.5 + 0.25, 2) for j in range(n)] for i in range(n)]
     conf = {"pae": pae, "token_plddts": tok}
-    if os.environ.get("FAKE_ATOM_PLDDT"):
+    if os.environ.get("FAKE_ATOM_PLDDT") or os.environ.get("FAKE_GAP"):
         conf = {"pae": pae, "atom_plddts": [float(r.split()[14]) for r in rows]}
+    if os.environ.get("FAKE_NO_PAE"):
+        conf.pop("pae")
+    if os.environ.get("FAKE_BAD_PAE"):  # e.g. per-atom rather than per-token
+        conf["pae"] = [[0.25] * (n + 3)] * (n + 3)
     json.dump(conf, open(stem + "_confidences.json", "w"))
     json.dump({"ptm": 0.4321, "iptm": None, "mean_plddt": 60.0},
               open(stem + "_summary_confidences.json", "w"))
-    print(f"folded {out}")
+    print(f"folded {out}", flush=True)
+    if os.environ.get("FAKE_WAIT_FOR"):  # still running: the fold is cached meanwhile
+        while not os.path.exists(os.environ["FAKE_WAIT_FOR"]):
+            time.sleep(0.01)
 """
 
 SEQS = {"a": "MAEGSAAVKL", "b": "MKTAYIAKQRQISFVKSHFSRQ", "c": "MGGRGSYGGG"}
@@ -254,11 +273,90 @@ def test_a_model_without_batch_runs_one_process_per_protein(tmp_path, fake, monk
     assert status == {"a": "ok", "b": "failed", "c": "ok"}
 
 
-def test_every_process_failing_caches_nothing(tmp_path, fake, monkeypatch):
-    monkeypatch.setenv("FAKE_FAIL", SEQS["a"])
+def test_every_process_of_a_batch_failing_caches_nothing(tmp_path, fake, monkeypatch):
+    # Nothing folding at all is the environment's failure, not the proteins'.
+    monkeypatch.setenv("FAKE_FAIL_ALL", "1")
     with pytest.raises(RuntimeError):
-        _fold(tmp_path, fake, {"a": SEQS["a"]}, backend="af2")
-    assert load_cache(protein_hash(SEQS["a"]), tmp_path / "cache", "af2") is None
+        _fold(tmp_path, fake, {k: SEQS[k] for k in ("a", "b")}, backend="af2")
+    for s in (SEQS["a"], SEQS["b"]):
+        assert load_cache(protein_hash(s), tmp_path / "cache", "af2") is None
+
+
+def test_the_only_protein_failing_is_cached_as_failed(tmp_path, fake, monkeypatch):
+    """A chunk of one must still record its failure, or every campaign re-folds it."""
+    monkeypatch.setenv("FAKE_FAIL", SEQS["a"])
+    _fold(tmp_path, fake, {"a": SEQS["a"]}, backend="af2")
+    m = load_cache(protein_hash(SEQS["a"]), tmp_path / "cache", "af2")["metrics"]
+    assert m["status"] == "failed" and "exited 1" in m["error"]
+
+
+def test_a_fold_is_cached_while_the_batch_is_still_running(tmp_path, fake, monkeypatch):
+    """A job killed mid-batch (walltime, preemption) must keep what it folded."""
+    monkeypatch.setattr(colabfold, "DRAIN_INTERVAL_S", 0.0)
+    release = tmp_path / "release"
+    monkeypatch.setenv("FAKE_WAIT_FOR", str(release))
+    seq = SEQS["a"]
+    entry = cache_path(tmp_path / "cache", "ef2-fast", protein_hash(seq)) / "metrics.json"
+
+    done = threading.Event()
+    thread = threading.Thread(target=lambda: (_fold(tmp_path, fake, {"a": seq}), done.set()))
+    thread.start()
+    try:
+        deadline = time.monotonic() + 30
+        while not entry.exists() and time.monotonic() < deadline:
+            assert not done.is_set(), "the program exited before the entry was cached"
+            time.sleep(0.02)
+        assert entry.exists(), "the fold was not cached while the program was still running"
+    finally:
+        release.touch()
+        thread.join(timeout=30)
+    entry = load_cache(protein_hash(seq), tmp_path / "cache", "ef2-fast")
+    assert entry["metrics"]["status"] == "ok"
+
+
+def test_a_hung_program_is_killed_rather_than_taking_the_walltime(tmp_path, fake, monkeypatch):
+    monkeypatch.setattr(colabfold, "TIMEOUT_BASE_S", 1)
+    monkeypatch.setattr(colabfold, "TIMEOUT_PER_PROTEIN_S", 0)
+    monkeypatch.setenv("FAKE_HANG", "1")
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="left uncached"):
+        _fold(tmp_path, fake, {"a": SEQS["a"]})
+    assert time.monotonic() - started < 60
+    assert load_cache(protein_hash(SEQS["a"]), tmp_path / "cache", "ef2-fast") is None
+
+
+@pytest.mark.parametrize("knob", ["FAKE_NO_PAE", "FAKE_BAD_PAE"])
+def test_a_fold_without_usable_pae_is_still_cached(tmp_path, fake, monkeypatch, knob):
+    """PAE is optional (``load_cache`` says so): a fold is not lost for want of it."""
+    monkeypatch.setenv(knob, "1")
+    seq = SEQS["a"]
+    _fold(tmp_path, fake, {"a": seq})
+    entry = load_cache(protein_hash(seq), tmp_path / "cache", "ef2-fast")
+    assert entry["metrics"]["status"] == "ok"
+    assert entry["pae_path"] is None
+    expected = [(50.0 + i) / 100 for i in range(len(seq))]
+    assert entry["confidence"]["plddt"] == pytest.approx(expected)
+
+
+def test_a_residue_with_no_atoms_fails_rather_than_caching_nan(tmp_path, fake, monkeypatch):
+    monkeypatch.setenv("FAKE_GAP", "1")
+    seq = SEQS["a"]
+    _fold(tmp_path, fake, {"a": seq})
+    m = load_cache(protein_hash(seq), tmp_path / "cache", "ef2-fast")["metrics"]
+    assert m["status"] == "failed" and "non-contiguous" in m["error"]
+    assert m["plddt_mean"] is None
+
+
+def test_a_stale_staging_directory_is_swept(tmp_path, fake, monkeypatch):
+    root = tmp_path / "cache" / backend_dir("ef2-fast")
+    root.mkdir(parents=True)
+    stale, fresh = root / ".batch-old", root / ".batch-new"
+    for d in (stale, fresh):
+        d.mkdir()
+    os.utime(stale, (0, time.time() - colabfold.STALE_STAGE_S - 60))
+    _fold(tmp_path, fake, {"a": SEQS["a"]})
+    assert not stale.exists()
+    assert fresh.exists(), "another job's staging directory must survive"
 
 
 def test_a_campaign_fold_model_reaches_every_reader_config() -> None:
