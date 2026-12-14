@@ -69,6 +69,7 @@ from swissisoform_site.data import (
     _isoform_view,
     _region_noun,
     biophysics_card_for_isoform,
+    conservation_views_for_isoform,
     criterion_evidence_for,
     data_dir,
     has_shared_region,
@@ -85,7 +86,11 @@ from swissisoform_site.data import (
 )
 from swissisoform_site.genomics import interval_intersection
 from swissisoform_site.landing import landing_index
-from swissisoform_site.plots import build_gene_protein_figure
+from swissisoform_site.plots import (
+    build_conservation_figure,
+    build_gene_protein_figure,
+    build_species_tree_figure,
+)
 from swissisoform_site.plots.protein import CONSEQ_COLOR, CONSEQ_SHORT
 from swissisoform_site.scanview import (
     LIMIT_RESPONSES,
@@ -483,6 +488,11 @@ def create_app() -> Flask:
         sae = sae_card_for_isoform(iso)
         bio = biophysics_card_for_isoform(iso)
 
+        # Staged from the run's layer store at build time; None when not built.
+        cons = conservation_views_for_isoform(
+            data_dir_path / "conservation_views.parquet", iso.tis_id
+        )
+
         return render_template(
             "isoform.html",
             isoform=_isoform_view(iso, gene),
@@ -513,6 +523,8 @@ def create_app() -> Flask:
             region_name_cap=_region_noun(iso, cap=True),
             canonical_length_aa=iso.canonical_len,
             isoform_length_aa=iso.isoform_len,
+            conservation_figure=build_conservation_figure(cons["residues"]) if cons else None,
+            species_tree_figure=build_species_tree_figure(cons["species_tree"]) if cons else None,
         )
 
     @app.get("/api/data.json")
