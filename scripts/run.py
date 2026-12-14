@@ -77,6 +77,11 @@ logging.basicConfig(
 )
 logger = logging.getLogger("run")
 
+#: The worklist the GPU precompute jobs read when given no FASTA of their own
+#: (``run_plm_embed.sbatch``, ``run_fold.sbatch``). Written whole by a run of the
+#: start list; a run of another caller's starts keeps its FASTA per-run instead.
+SHARED_FASTA = ROOT / "data" / "cache" / "proteins.fa"
+
 
 # ── CLI ──────────────────────────────────────────────────────────────────
 
@@ -183,9 +188,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--peptide-chunk-size", type=int, default=DEFAULT_PEPTIDE_CHUNK_SIZE,
                    help="Peptides per PepQuery chunk in the catalog (default: %(default)s)")
     p.add_argument(
-        "--fasta-out", type=Path, default=ROOT / "data" / "cache" / "proteins.fa",
-        help="Path for the deduped proteins FASTA (default data/cache/proteins.fa); "
-             "set per-run so concurrent runs don't clobber each other",
+        "--fasta-out", type=Path, default=None,
+        help="Path for the deduped proteins FASTA (default data/cache/proteins.fa, the "
+             "worklist the GPU jobs read; --external-starts writes its own run directory "
+             "instead); set per-run so concurrent runs don't clobber each other",
     )
 
     return p.parse_args(argv)
@@ -340,6 +346,14 @@ def main(argv: list[str] | None = None) -> int:
 
     gene_names, isoform_picks = resolve_gene_selection(args)
     run_name = derive_run_name(args, gene_names)
+
+    if args.fasta_out is None:
+        # Another caller's starts are a handful of proteins, not the catalog: writing
+        # them to the shared worklist would leave the GPU jobs precomputing those alone
+        # (run_external_starts.py keeps its FASTA per-run for the same reason).
+        args.fasta_out = (
+            OUT / run_name / "proteins.fa" if args.external_starts is not None else SHARED_FASTA
+        )
 
     restricted_df = external = None
     if args.external_starts is not None:

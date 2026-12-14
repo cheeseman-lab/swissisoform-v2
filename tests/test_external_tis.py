@@ -456,3 +456,28 @@ def test_external_starts_options_reach_the_catalog(tmp_path, monkeypatch):
 def test_external_starts_options_need_the_mode(monkeypatch):
     run = _load_run_script()
     assert run.main(["--genes", "TP53", "--evidence", "ev.csv"]) == 2
+
+
+def test_external_starts_keep_the_shared_worklist(tmp_path, monkeypatch):
+    """Another caller's few proteins must not replace the FASTA the GPU jobs read."""
+    run, _ref, table = _catalog_inputs(tmp_path, monkeypatch, CAT_ROWS)
+    shared = tmp_path / "cache" / "proteins.fa"
+    shared.parent.mkdir(parents=True)
+    shared.write_text(">kept\nMKEPT\n")
+    monkeypatch.setattr(run, "SHARED_FASTA", shared)
+    monkeypatch.setattr(run, "OUT", tmp_path / "output")
+
+    specs = []
+    monkeypatch.setattr(run.runner, "run", lambda spec: (specs.append(spec), 0)[1])
+
+    assert run.main(["--external-starts", str(table), "--run-name", "ext"]) == 0
+    assert specs[-1].fasta_out == tmp_path / "output" / "ext" / "proteins.fa"
+    assert shared.read_text() == ">kept\nMKEPT\n"
+
+    # Every other mode still writes the shared worklist, as the GPU jobs expect.
+    assert run.main(["--genes", "G", "--run-name", "normal"]) == 0
+    assert specs[-1].fasta_out == shared
+
+    # An explicit --fasta-out always wins.
+    assert run.main(["--external-starts", str(table), "--fasta-out", str(shared)]) == 0
+    assert specs[-1].fasta_out == shared
