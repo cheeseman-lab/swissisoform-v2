@@ -329,6 +329,23 @@ def test_frame_layers_keep_the_species_tree(tmp_path):
     frame_layers(bare, [], store, "shard_0")
     assert FrameLayer(store).newick is None
 
+    # A tree the reference genome isn't a leaf of (hal_ref_genome and the HAL
+    # disagree on its name) builds no depths, so it keeps no Newick either --
+    # otherwise the site draws a tree with no reference while every metric on the
+    # same run reports no tree at all.
+    mismatched = ConservationFrameModule(
+        PipelineConfig(
+            conservation=ConservationConfig(
+                hal_path=fake_hal, hal_tree_newick=newick, hal_ref_genome="Homo_sapiens"
+            )
+        )
+    )
+    assert mismatched.depth_map == {}
+    assert mismatched.newick is None
+    store = LayerStore(tmp_path / "ref_not_in_tree")
+    frame_layers(mismatched, [], store, "shard_0")
+    assert FrameLayer(store).newick is None
+
     # A store written before the Newick was kept reads as no tree.
     old = LayerStore(tmp_path / "old")
     old_meta = pd.DataFrame([{"key": "run", "hal_path": None, "depth_map": "{}"}])

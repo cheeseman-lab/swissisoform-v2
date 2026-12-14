@@ -478,7 +478,7 @@ def test_isoform_page_contains_graphs_and_synthesis_block(client):
 
 
 def test_isoform_page_conservation_panel_is_drawn_or_says_not_built(client):
-    """The panel carries both figures when the views are staged, else says they were not built."""
+    """The panel carries both figures when this isoform has views, else says they were not built."""
     import pandas as pd
     from swissisoform_site.data import tis_slug as make_slug
 
@@ -486,11 +486,16 @@ def test_isoform_page_conservation_panel_is_drawn_or_says_not_built(client):
     row = df.iloc[0]
     body = client.get(f"/genes/{row['gene_name']}/isoforms/{make_slug(row['tis_id'])}").data
     assert b"iso-panel-conservation" in body
-    if (WEBSITE_DATA / "conservation_views.parquet").exists():
-        figs = re.search(rb'id="conservation-figures">(.*?)</script>', body, re.S)
-        assert set(json.loads(figs.group(1))) == {"graph-conservation", "graph-species-tree"}
-    else:
+    # Staging conservation_views.parquet isn't the condition: the template renders
+    # the blob only where that parquet carries a row for *this* isoform, and a views
+    # build legitimately covers fewer ORFs than the paired table (its CLI reports the
+    # tis_ids it skipped). Branch on what was rendered, so the probed isoform having
+    # no row fails an assertion instead of raising AttributeError on a None match.
+    figs = re.search(rb'id="conservation-figures">(.*?)</script>', body, re.S)
+    if figs is None:
         assert b"Conservation views were not built for this run." in body
+    else:
+        assert set(json.loads(figs.group(1))) == {"graph-conservation", "graph-species-tree"}
 
 
 def test_isoform_page_has_evidence_tiles(client):

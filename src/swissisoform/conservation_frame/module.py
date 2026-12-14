@@ -254,6 +254,16 @@ class ConservationFrameModule:
         except ValueError as exc:
             logger.warning("Failed to parse Cactus species tree: %s", exc)
             return {}
+        if not depth_map:
+            # depth_from_reference returns {} *without raising* when the reference
+            # genome isn't a leaf of the tree (hal_ref_genome and the HAL disagree
+            # on its name). Leave the Newick unset so every consumer agrees there
+            # is no tree: the meta layer, summary.tree_loaded, and the site's tree
+            # figure, which would otherwise draw 241 leaves with no reference.
+            logger.warning(
+                "Cactus species tree has no leaf %r — ignoring the tree", self._ref_genome
+            )
+            return {}
         self._newick = newick
         return depth_map
 
