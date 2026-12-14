@@ -86,7 +86,7 @@ def test_structure_from_layers_matches_the_module(tmp_path: Path, synthetic_gene
                 metrics={"status": status, "ptm": 0.5, "length": L},
             )
             if status == "ok":
-                base = cache_path(tmp_path, "esmfold2", protein_hash(seq))
+                base = cache_path(tmp_path, "ef2-fast", protein_hash(seq))
                 np.save(base / "pae.npy", rng.random((L, L)).astype(np.float16))
     module = StructureModule(PipelineConfig(), cache_dir=tmp_path)
     run = compare_structure(

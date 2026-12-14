@@ -63,10 +63,10 @@ def test_plm_and_sae_round_trip(tmp_path: Path) -> None:
 
 
 def test_a_fold_entry_without_metrics_is_not_cached(tmp_path: Path) -> None:
-    base = fold.cache_path(tmp_path, "esmfold2", H)
+    base = fold.cache_path(tmp_path, "ef2-fast", H)
     base.mkdir(parents=True)
     (base / "confidence.json").write_text('{"plddt": [0.9]}')  # killed before metrics
-    assert fold.load_cache(H, tmp_path, "esmfold2") is None
+    assert fold.load_cache(H, tmp_path, "ef2-fast") is None
 
 
 def test_fold_writes_metrics_last(tmp_path: Path, monkeypatch) -> None:
@@ -80,17 +80,17 @@ def test_fold_writes_metrics_last(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(fold, "write_json_atomic", die_on_metrics)
     with pytest.raises(Killed):
         fold.write_cache(
-            H, cache_dir=tmp_path, backend="esmfold2",
+            H, cache_dir=tmp_path, backend="ef2-fast",
             confidence={"plddt": [0.9]}, metrics={"status": "ok"}, cif_text="data_x\n",
         )
-    assert fold.load_cache(H, tmp_path, "esmfold2") is None
+    assert fold.load_cache(H, tmp_path, "ef2-fast") is None
 
     monkeypatch.setattr(fold, "write_json_atomic", real)
     fold.write_cache(
-        H, cache_dir=tmp_path, backend="esmfold2",
+        H, cache_dir=tmp_path, backend="ef2-fast",
         confidence={"plddt": [0.9]}, metrics={"status": "ok"}, cif_text="data_x\n",
     )
-    entry = fold.load_cache(H, tmp_path, "esmfold2")
+    entry = fold.load_cache(H, tmp_path, "ef2-fast")
     assert entry["metrics"] == {"status": "ok"} and entry["cif_path"].exists()
 
 

@@ -10,30 +10,25 @@
 #SBATCH --output=logs/%x_%j.out
 #SBATCH --error=logs/%x_%j.err
 
-# Precompute ESMFold2 (default), Boltz-2 or Chai-1 structures for a FASTA of
-# proteins. Caches per-protein under
-# data/cache/structure/<backend>/<hash>/{model.cif, confidence.json, metrics.json}.
+# Fold a FASTA of proteins with a colabfold-cuda model (structure/cfmodels.py:
+# ef2-fast, boltz2, chai1, protenix2, af2). Caches per-protein under
+# data/cache/structure/<backend dir>/<hash>/{model.cif, confidence.json, metrics.json}.
 #
 # Usage:
-#   sbatch scripts/slurm/run_fold.sbatch <fasta_path> [esmfold2|boltz|chai]
-# Defaults: data/cache/proteins.fa, backend=esmfold2.
+#   sbatch scripts/slurm/run_fold.sbatch <fasta_path> [model]
+# Defaults: data/cache/proteins.fa, model=ef2-fast.
 
 set -euo pipefail
 
 cd "${SLURM_SUBMIT_DIR:-.}"
 
 eval "$(conda shell.bash hook)"
-# ESMFold2 runs in the esm 3.5 GPU env (create_envs.sh --esm); Boltz-2 / Chai-1
-# keep the -fold env.
+# The models are binaries (scripts/setup/build_colabfold.sh) driven from the CPU env.
 source scripts/slurm/activate_gpu_env.sh
-if [[ "${2:-esmfold2}" == "esmfold2" ]]; then
-    activate_gpu_env fold swissisoform-v2-esm esm.models.esmfold2
-else
-    activate_gpu_env fold swissisoform-v2-fold boltz
-fi
+activate_gpu_env fold swissisoform-v2 biotite
 
 FASTA="${1:-data/cache/proteins.fa}"
-BACKEND="${2:-esmfold2}"
+BACKEND="${2:-ef2-fast}"
 if [[ ! -f "$FASTA" ]]; then
     echo "FASTA not found: $FASTA  (run: python scripts/run.py <mode> --emit-fasta)" >&2
     exit 1
