@@ -187,6 +187,20 @@ def test_a_skipped_module_writes_nothing(tmp_path: Path) -> None:
     assert (tmp_path / "ran" / "demo" / "rows" / "shard_2.parquet").exists()
 
 
+def test_a_tool_that_returns_nothing_fails_the_step(tmp_path: Path, monkeypatch) -> None:
+    """A failed precompute is an error, not a chunk of ``no_data`` proteins."""
+    from types import SimpleNamespace
+
+    import swissisoform.runner as runner
+    from swissisoform.layers.registry import MODULES
+
+    (tmp_path / "protein_chunks").mkdir()
+    (tmp_path / "protein_chunks" / "chunk_0.fa").write_text(">p1\nMKAAAR\n")
+    monkeypatch.setattr(runner, "precompute_protein_tool", lambda name, proteins: {})
+    with pytest.raises(RuntimeError, match="interproscan: the tool returned nothing"):
+        MODULES["domains"].annotate(SimpleNamespace(root=tmp_path), 0)
+
+
 def test_rows_where_filters_before_loading(tmp_path: Path) -> None:
     store = LayerStore(tmp_path)
     df = pd.DataFrame({"key": ["k", "k", "j"], "gene": ["A", "B", "A"], "n": [1, 2, 3]})
