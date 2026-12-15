@@ -41,6 +41,7 @@ from swissisoform.evidence.l1_localization.localization import LocalizationModul
 from swissisoform.evidence.l2_targeting.signalp import SignalPModule
 from swissisoform.evidence.l2_targeting.targetp import TargetPModule
 from swissisoform.models import Gene, ORFType, TranslationInitiationSite
+from swissisoform.modules.stability import StabilityModule
 
 try:
     from swissisoform.evidence.s1_domains.interproscan import is_real_functional_domain
@@ -167,7 +168,7 @@ class _Predictor:
 # lose its ran-check.
 _PREDICTORS: dict[str, _Predictor] = {
     mod.MODULE_NAME: _Predictor(frozenset(mod.CATEGORICAL_FIELDS), mod.RAN_FIELD)
-    for mod in (LocalizationModule, SignalPModule, TargetPModule)
+    for mod in (LocalizationModule, SignalPModule, TargetPModule, StabilityModule)
 }
 
 

@@ -197,6 +197,15 @@ class StabilityModule:
     ]
     SCOPE: str = "C"
 
+    # Declared to the comparator (see compare.comparator._Predictor). ``nterm``
+    # is the one categorical call; ``psi``/``psi_spread`` are scalars, read
+    # through their deltas, and must not be flagged — None on both sides is the
+    # model not having run, which the value-driven branch would call "no change".
+    CATEGORICAL_FIELDS: tuple[str, ...] = ("nterm",)
+    # Filled whenever the ensemble scored, None in every path that did not: no
+    # model provisioned, a sequence under NTERM_LEN, or a non-standard residue.
+    RAN_FIELD: str = "nterm"
+
     _ANNOTATION_KEYS: list[str] = ["psi", "psi_spread", "nterm"]
 
     def __init__(self, config: PipelineConfig, version: str | None = None) -> None:

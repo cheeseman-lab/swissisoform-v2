@@ -228,6 +228,17 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=None, help="defaults to the reference-data dir")
     args = ap.parse_args()
 
+    if args.out is None:
+        # Resolved before training, not after: this import fails in the GPU
+        # environment, which carries torch but not the swissisoform package, and
+        # failing here costs a second instead of discarding a trained ensemble.
+        # Pass --out explicitly to build there.
+        from swissisoform import references
+
+        args.out = references.STABILITY_DIR / args.version
+    out = args.out
+    out.mkdir(parents=True, exist_ok=True)
+
     arch = Arch()
     frame, digest = load_dataset(args.dataset)
     split = gene_split(frame.gene.values)
@@ -266,14 +277,6 @@ def main() -> None:
     }
     print(json.dumps(metrics, indent=2), flush=True)
 
-    if args.out is None:
-        # Imported lazily: training runs in the GPU environment, which carries
-        # torch but not the swissisoform package.
-        from swissisoform import references
-
-        args.out = references.STABILITY_DIR / args.version
-    out = args.out
-    out.mkdir(parents=True, exist_ok=True)
     arrays = {
         f"m{i}/{k}": v.detach().cpu().numpy()
         for i, m in enumerate(members)
