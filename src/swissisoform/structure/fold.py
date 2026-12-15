@@ -19,18 +19,16 @@ from typing import Any
 
 from swissisoform.hashing import protein_hash
 from swissisoform.io.atomic import atomic_write
-from swissisoform.paths import CACHE
+from swissisoform.paths import GPU_CACHE
 from swissisoform.structure.cfmodels import MODELS as COLABFOLD_MODELS
 from swissisoform.structure.cfmodels import model_dir
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_CACHE_DIR = CACHE / "structure"
+DEFAULT_CACHE_DIR = GPU_CACHE / "structure"
 DEFAULT_BACKEND = "ef2-fast"
 BACKENDS = tuple(COLABFOLD_MODELS)
 DEFAULT_MAX_SEQ_LEN = 1024
-
-
 
 
 def backend_dir(backend: str) -> str:

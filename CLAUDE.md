@@ -75,7 +75,7 @@ All Ribo-TISH filtering (counts, significance, dedup, canonical imputation, star
 
 `modules/conservation_homology.py` (DIAMOND/blastp homology) is dormant: kept, not wired in.
 
-GPU precomputes run out-of-band and are read as static inputs: `run_plm_embed.sbatch` (ESM-C embed, then the SAE encode in the same job; skip the SAE with `--skip-modules sae`) and `run_fold.sbatch` (structures).
+GPU precomputes land in the shared cache (`data/cache/plm_esmc`, `sae_esmc`, `structure`, keyed by `protein_hash`): from the workflow's ESMC / SAE / FOLD steps (see "Workflow and layers"), or out-of-band from `run_plm_embed.sbatch` (ESM-C embed, then the SAE encode in the same job; skip the SAE with `--skip-modules sae`) and `run_fold.sbatch` (structures). `SWISSISO_GPU_CACHE` (`paths.GPU_CACHE`) points the GPU readers and writers at another root.
 
 Folds all run through colabfold-cuda's C++/CUDA binaries (`structure/colabfold.py`). The backend is the model's name (`structure/cfmodels.py:MODELS`: `ef2-fast`, the default; `boltz2`, `chai1`, `protenix2`, `af2`) and the name selects the binary (`cf-ef2` / `cf-af3` / `cf-af2`). One `--batch` process folds every uncached protein, from the sequence alone (`--search`, which sends sequences to a public server, is never passed), into `colabfold-<model>@5445ace` (`fold.backend_dir`). Binaries + weights come from `bash scripts/setup/build_colabfold.sh [ef2 af3 af2]` under `data/reference/colabfold-cuda/` (`SWISSISO_COLABFOLD` / `SWISSISO_COLABFOLD_WEIGHTS` override). Per-residue pLDDT is the mean over the residue's atoms. A campaign picks its model with `--fold_model <name>` (`run_workflow.sbatch <campaign> ... --fold_model boltz2`): the catalog records it, FOLD writes that model's directory and every reader takes it from `cfg.structure.backend`. `backend="esmfold2"` still reads the folds the `esm` package wrote (`esmfold2@45fe865`); nothing produces them any more.
 
@@ -86,7 +86,7 @@ Folds all run through colabfold-cuda's C++/CUDA binaries (`structure/colabfold.p
 ```
 CATALOG (start list → genes, ORFs, proteins, peptides, generef; protein chunks + gene shards)
   ├─ per protein chunk: BIOPHYSICS MOTIFS LOCALIZATION SIGNALP TARGETP DOMAINS
-  ├─ GPU: ESMC → SAE, FOLD → SSE
+  ├─ per protein chunk: GPU_CACHED → ESMC → SAE, FOLD → SSE; GPU_CHUNK (→ PROT_ANNOT), GPU_ALL (→ COMPARE)
   ├─ MASSSPEC_SEARCH (dataset × peptide chunk) → MASSSPEC_COLLECT (PSMs + every protein's digest)
   ├─ per protein chunk: PROT_ANNOT (one row per protein from its own layers)
   ├─ per gene shard: VARIANTS (+ AlphaMissense) INITIATION CONSERVATION CONSERVATIONFRAME
@@ -97,6 +97,7 @@ Each module writes only its own **layer** (`src/swissisoform/layers/`): `Feature
 
 - **`prot_annot.parquet`** (`layers/prot_annot.py`): one row per protein with its identity (genes, TIS ids, roles), each protein module's dict (JSON, plus readable scalar columns and a status), its mass-spec digest with PSM evidence and `searched` flags, and its ESM-C / SAE / fold / SSE status. Genome-keyed layers stay out (they describe a locus, not a protein).
 - **COMPARE** reads protein modules from `prot_annot` and site-level layers directly (`compare/layered.py`, `workflow/steps.py:compare_shard`), and holds every canonical-vs-isoform rule. Mass spec's ORF logic (diagnostic peptides, uniqueness, validation) is `compare/massspec.py:MassSpecCompare`.
+- **GPU results are process outputs** (`workflow/gpu.py`, `swissiso gpu link|merge|persist`): GPU_CACHED links each chunk's entries from the shared cache into a root and counts what is missing; ESMC / SAE / FOLD run only on chunks with missing entries, each writing a root of its own (and putting what it computed into the shared cache); GPU_CHUNK overlays them per chunk and GPU_ALL across chunks. Consumers read their root through `SWISSISO_GPU_CACHE`. `--gpu false` runs no GPU step: the roots hold what the cache has.
 - **FASTA-only:** `--select 'fasta /abs/path.fa'` builds a protein-only catalog (`write_fasta_catalog`): no shards or peptides, so COLLECT publishes `prot_annot.parquet` alone, with `input_labels` from the FASTA headers.
 - **External starts:** `--select 'external-starts /abs/path.tsv [--keep-starts /abs/keep.csv] [--transcript-override GENE=ENST…]… [--evidence /abs/manifest.csv]'` builds a full catalog from another caller's start codons (the table `run_external_starts.py` reads, below) instead of the start list, so every module, genome-keyed ones included, runs on them. The options are `run_external_starts.py`'s `--select` / `--transcript-override` / `--evidence` through the same `external_tis.load_external_starts` (the row filter is `--keep-starts` here, as the workflow's `--select` already means the input mode); paths must be absolute, predict files in the manifest included. The placed rows, evidence columns included, become the catalog's `starts.parquet`, which later steps re-assemble from, so no step re-reads the table or the predict files; the evidence samples become the run's cell lines. `catalog.json` records the table and options under `population.starts`; the placement audit lands beside the outputs. Without `--evidence`, expression stays None.
 
