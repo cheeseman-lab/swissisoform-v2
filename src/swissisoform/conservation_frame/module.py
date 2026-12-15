@@ -23,6 +23,7 @@ When the HAL or the binary isn't available the module emits
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,7 @@ from swissisoform.conservation_frame import (
 )
 from swissisoform.conservation_frame.hal import (
     extract_maf,
+    extract_maf_batch,
     extract_tree,
     hal2maf_available,
 )
@@ -228,6 +230,8 @@ class ConservationFrameModule:
         self.species_log: dict[tuple[str, str], tuple[list, list]] = {}
         self._newick: str | None = None
         self._depth_map: dict[str, int] = self._load_depth_map()
+        # hal2maf text per interval, for this instance (one step) only.
+        self._maf_text: dict[tuple[str, int, int], str | None] = {}
 
         if not self._available:
             logger.info(
@@ -322,6 +326,50 @@ class ConservationFrameModule:
 
         return ok_result(site, unique_metrics, shared_metrics, self.hal_path, bool(self._depth_map))
 
+    def prefetch(self, sites: list[TranslationInitiationSite], workers: int) -> None:
+        """Run the hal2maf calls the sites will need, *workers* at a time.
+
+        Fills the per-interval text memo, so a later :meth:`annotate_site` pass
+        reads it instead of waiting on a subprocess; results are unchanged.
+        """
+        if not self._available or workers < 2:
+            return
+        from swissisoform.models import region_split
+
+        keys: dict[tuple[str, int, int], None] = {}
+        for site in sites:
+            if not site.orf_exons:
+                continue
+            unique, shared = region_split(site)
+            if not unique:
+                continue
+            for start, end in [*unique, *shared]:
+                key = (site.chrom, start, end)
+                if key not in self._maf_text:
+                    keys[key] = None
+        if len(keys) < 2:
+            return
+
+        key_list = list(keys)
+        # One batch per worker: each runs its intervals inside a single container.
+        n_chunks = min(workers, len(key_list))
+        chunks = [key_list[i::n_chunks] for i in range(n_chunks)]
+
+        def fetch(chunk: list[tuple[str, int, int]]) -> list[str | None]:
+            return extract_maf_batch(
+                self._hal_path,
+                [(chrom, start, end - start) for chrom, start, end in chunk],
+                ref_genome=self._ref_genome,
+                hal2maf_binary=self._binary,
+                timeout=self._hal_timeout,
+                target_genomes=self._target_genomes,
+            )
+
+        with ThreadPoolExecutor(max_workers=len(chunks)) as pool:
+            for chunk, texts in zip(chunks, pool.map(fetch, chunks)):
+                for key, text in zip(chunk, texts):
+                    self._maf_text[key] = text
+
     @property
     def hal_path(self) -> str | None:
         """The HAL, resolved so the value does not depend on which checkout ran it."""
@@ -391,16 +439,19 @@ class ConservationFrameModule:
 
         ordered = sorted(intervals)
         for start, end in ordered:
-            maf_text = extract_maf(
-                self._hal_path,
-                chrom,
-                start,
-                end - start,
-                ref_genome=self._ref_genome,
-                hal2maf_binary=self._binary,
-                timeout=self._hal_timeout,
-                target_genomes=self._target_genomes,
-            )
+            key = (chrom, start, end)
+            if key not in self._maf_text:
+                self._maf_text[key] = extract_maf(
+                    self._hal_path,
+                    chrom,
+                    start,
+                    end - start,
+                    ref_genome=self._ref_genome,
+                    hal2maf_binary=self._binary,
+                    timeout=self._hal_timeout,
+                    target_genomes=self._target_genomes,
+                )
+            maf_text = self._maf_text[key]
             if not maf_text:
                 continue
             blocks = parse_maf(maf_text)
