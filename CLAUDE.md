@@ -58,6 +58,7 @@ All Ribo-TISH filtering (counts, significance, dedup, canonical imputation, star
 |---|---|---|---|
 | Biophysics | `modules/biophysics.py` | ProteinModule | Scalar properties (pI, GRAVY, …), inline |
 | Motifs | `modules/motifs.py` | ProteinModule | Positional regex hits |
+| Stability | `modules/stability.py` | ProteinModule | Predicted N-terminal Protein Stability Index (PSI, 1-6) from the first 23 residues: an 8-member transformer ensemble trained on the Timms 2019 GPS screen, run in NumPy. `psi`, `psi_spread` (member disagreement) and the `nterm` scored; None under 23 residues or with a non-standard residue |
 | Localization | `evidence/l1_localization/localization.py` | ProteinModule | DeepLoc lookup (precomputed) |
 | Clinical | `clinical/module.py` | ProteinModule | gnomAD / ClinVar / COSMIC variants from local DBs, codon-level consequence validation |
 | Mass spec | `evidence/d3_mass_spec/massspec.py` | ProteinModule | Tryptic digest + PepQuery search of isoform-unique peptides |
@@ -85,7 +86,7 @@ Folds all run through colabfold-cuda's C++/CUDA binaries (`structure/colabfold.p
 
 ```
 CATALOG (start list → genes, ORFs, proteins, peptides, generef; protein chunks + gene shards)
-  ├─ per protein chunk: BIOPHYSICS MOTIFS LOCALIZATION SIGNALP TARGETP DOMAINS
+  ├─ per protein chunk: BIOPHYSICS MOTIFS STABILITY LOCALIZATION SIGNALP TARGETP DOMAINS
   ├─ per protein chunk: GPU_CACHED → ESMC → SAE, FOLD → SSE; GPU_CHUNK (→ PROT_ANNOT), GPU_ALL (→ COMPARE)
   ├─ MASSSPEC_SEARCH (dataset × peptide chunk) → MASSSPEC_COLLECT (PSMs + every protein's digest)
   ├─ per protein chunk: PROT_ANNOT (one row per protein from its own layers)
@@ -147,6 +148,11 @@ Rules the code alone won't teach. Build history lives in `git log`, not here.
 - `--cutoffs config` reproduces today's scoring exactly, so build it first: a calibration finding must never be confusable with a wiring bug. Under `--cutoffs distribution`, D1/D3 land between integers and need cutoffs chosen on the integers.
 - Firing-time guards apply to every registry version without a rebuild: a `*_ratio` with a `*_shared` sibling is NA where shared ≤ 0 (a negative denominator inverts it); unique-region constraint metrics are valid only off `NO_CANONICAL_BASELINE_ORFS`, M1's own gate, and `Tag.label_for(orf_type)` names the unique region "extension" / "lost region" / "ORF" by ORF type and reads "gained" as "lost" on truncations; a `*_changed` bool with one side present is a change, not-evaluable only when the predictor did not run. Registries carry a per-ORF-type `cutoff_by_stratum` from the sweep (`choose_cutoffs_by_stratum`); the registry builder refuses a candidate table that wasn't re-swept against the distributions version it builds from.
 - Tags run **last, over the finished frame** (`runner.annotate` → `_attach_tags`). A **missing registry warns and emits nothing** rather than failing the run.
+
+**Stability model**
+- The ensemble is **provisioned reference data** in `data/reference/stability/<version>/` (`model.npz` + `manifest.json`; `SWISSISO_STABILITY_DIR` moves it). Provision it with `setup_databases.py stability`, which trains rather than downloads — drop the Timms 2019 GPS screen CSV in `data/reference/stability/raw/` first and run it on a GPU node; it refuses to train on CPU. It wraps `scripts/setup/build_stability_model.py`, which you can also call directly. A missing model warns and scores every protein None.
+- Inference is NumPy so the annotation env needs no torch. `tests/test_stability.py::test_matches_torch` is the only thing holding the NumPy forward pass to the PyTorch model; it skips without torch, so run it in the `[esm]` env after touching either side.
+- The split is by gene and the manifest's `held_out` metrics are from genes never trained or tuned on. `cmp_stability_psi_delta` (isoform minus canonical) is the quantity the model was selected for. PSI describes the N-terminus as translated, initiator Met included; it is not a half-life and says nothing about processing after methionine excision.
 
 **Validation**
 - The canonical validation set is `cheeseman13` (`presets/cheeseman13.toml`; `python scripts/run.py --preset cheeseman13`). Integration is gated by the snapshot harness `tests/regression/snapshot_paired.py` (`capture` / `compare` on `all_paired.parquet`), not by pytest, which covers fast unit tests only.

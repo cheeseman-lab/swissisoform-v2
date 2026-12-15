@@ -45,6 +45,11 @@ PHYLOP_BW = DATA / "zoonomia" / "cactus241way.phyloP.bw"
 PHASTCONS_BW = DATA / "zoonomia" / "hg38.phastCons100way.bw"
 HAL_FILE = DATA / "zoonomia" / "241-mammalian-2020v2.hal"
 HAL_SIF = DATA / "zoonomia" / "singularity" / "cactus.sif"
+# The N-terminal stability ensemble, provisioned like the tag registry: built once
+# by scripts/setup/build_stability_model.py and read by hash, never trained per run.
+STABILITY_DIR = Path(os.environ.get("SWISSISO_STABILITY_DIR") or DATA / "stability")
+STABILITY_VERSION = "v1"
+
 HAL2MAF_BIN = ROOT / "scripts" / "bin" / "hal2maf"
 HALSTATS_BIN = ROOT / "scripts" / "bin" / "halStats"
 
@@ -71,7 +76,7 @@ PRESETS = load_presets()
 
 ALL_PROTEIN_MODULES = [
     "biophysics", "motifs", "massspec", "clinical",
-    "localization", "signalp", "targetp", "interproscan",
+    "localization", "signalp", "targetp", "interproscan", "stability",
 ]
 ALL_SITE_MODULES = [
     "core_identity", "initiation_context", "conservation", "conservation_frame",

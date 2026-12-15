@@ -293,10 +293,14 @@ class BiophysicsLayers(Scalars):
 
 
 Biophysics = BiophysicsLayers("biophysics", "length")
+Stability = Scalars("stability", "psi")
 SignalP = Targeting("signalp", "signalp_prediction")
 TargetP = Targeting("targetp", "targetp_prediction")
 
-ADAPTERS = {a.MODULE: a for a in (Motifs, Domains, Localization, Biophysics, SignalP, TargetP)}
+ADAPTERS = {
+    a.MODULE: a
+    for a in (Motifs, Domains, Localization, Biophysics, Stability, SignalP, TargetP)
+}
 
 #: Pipeline module name -> layer module name, where they differ.
 LAYER_NAME = {"interproscan": "domains"}
@@ -451,6 +455,18 @@ PROTEIN_MODULES = (
         ),
     ),
     ProteinModule(
+        Stability,
+        "stability",
+        (
+            _spec(
+                "stability",
+                "scalars",
+                "scalar",
+                "predicted N-terminal stability index and the ensemble's spread",
+            ),
+        ),
+    ),
+    ProteinModule(
         Localization,
         "localization",
         (_spec("localization", "scalars", "scalar", "DeepLoc class, signals and probabilities"),),
@@ -472,6 +488,7 @@ __all__ = [
     "ProteinModule",
     "Scalars",
     "SignalP",
+    "Stability",
     "TargetP",
     "Targeting",
     "empty_preds",

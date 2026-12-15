@@ -31,7 +31,15 @@ from swissisoform.layers.shapes import NOT_RUN, OK
 from swissisoform.layers.store import LayerStore
 
 #: Protein modules, by the name ``all_paired`` uses (``interproscan`` is layer ``domains``).
-MODULES = ("biophysics", "motifs", "localization", "signalp", "targetp", "interproscan")
+MODULES = (
+    "biophysics",
+    "motifs",
+    "stability",
+    "localization",
+    "signalp",
+    "targetp",
+    "interproscan",
+)
 #: The layer whose status stands for the module's (every layer of a key shares it).
 _STATUS_LAYER = {"motifs": "hits", "domains": "hits"}
 

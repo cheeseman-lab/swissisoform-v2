@@ -6,10 +6,10 @@
  * only says what runs on what unit, with which resources, and what waits for what:
  *
  *   CATALOG ─► protein chunks, peptide chunks, gene shards
- *     ├─► per protein chunk: BIOPHYSICS, MOTIFS, LOCALIZATION, SIGNALP, TARGETP, DOMAINS ─┐
- *     ├─► per protein chunk: GPU_CACHED ─► ESMC (GPU) ─► SAE (GPU) ─► GPU_CHUNK ───────────┼─► PROT_ANNOT (per chunk)
- *     │                                  └► FOLD (GPU) ─┴► SSE ────────────────────────────┤
- *     ├─► MASSSPEC_SEARCH (peptide chunk × dataset) ─► MASSSPEC_COLLECT ──────────────────┘
+ *     ├─► per protein chunk: BIOPHYSICS, MOTIFS, STABILITY, LOCALIZATION, SIGNALP, TARGETP, DOMAINS ─┐
+ *     ├─► per protein chunk: GPU_CACHED ─► ESMC (GPU) ─► SAE (GPU) ─► GPU_CHUNK ──────────────────────┼─► PROT_ANNOT (per chunk)
+ *     │                                  └► FOLD (GPU) ─┴► SSE ───────────────────────────────────────┤
+ *     ├─► MASSSPEC_SEARCH (peptide chunk × dataset) ─► MASSSPEC_COLLECT ─────────────────────────────┘
  *     └─► per shard: VARIANTS, INITIATION, CONSERVATION, CONSERVATIONFRAME ─► COMPARE (per shard) ─► COLLECT
  *                                                    every chunk's GPU_CHUNK ─► GPU_ALL ─┘
  *
@@ -39,7 +39,8 @@ import groovy.json.JsonSlurper
 
 include { PROTEIN_MODULE as BIOPHYSICS; PROTEIN_MODULE as MOTIFS;
           PROTEIN_MODULE as LOCALIZATION; PROTEIN_MODULE as SIGNALP;
-          PROTEIN_MODULE as TARGETP; PROTEIN_MODULE as DOMAINS } from './modules/steps.nf'
+          PROTEIN_MODULE as TARGETP; PROTEIN_MODULE as DOMAINS;
+          PROTEIN_MODULE as STABILITY } from './modules/steps.nf'
 include { SHARD_MODULE as VARIANTS; SHARD_MODULE as INITIATION; SHARD_MODULE as CONSERVATION;
           SHARD_MODULE as CONSERVATIONFRAME } from './modules/steps.nf'
 
@@ -69,8 +70,8 @@ def token(step) {
 // Base units (protein chunks or shards) per task of a step: its --module_chunk size
 // over the base size, 1 unless set.
 def perTask(step, base) {
-    def steps = ['biophysics', 'motifs', 'localization', 'signalp', 'targetp', 'domains',
-                 'variants', 'initiation', 'conservation', 'conservationframe']
+    def steps = ['biophysics', 'motifs', 'stability', 'localization', 'signalp', 'targetp',
+                 'domains', 'variants', 'initiation', 'conservation', 'conservationframe']
     def sizes = (params.module_chunk ?: '').toString().tokenize(',')*.trim()
         .collectEntries { def kv = it.tokenize(':'); [(kv[0]): kv[1] as int] }
     if (sizes.keySet() - steps) {
@@ -531,9 +532,10 @@ workflow {
             LOCALIZATION(proteinUnits(chunks, 'localization')),
             SIGNALP(proteinUnits(chunks, 'signalp')),
             TARGETP(proteinUnits(chunks, 'targetp')),
-            DOMAINS(proteinUnits(chunks, 'domains'))
+            DOMAINS(proteinUnits(chunks, 'domains')),
+            STABILITY(proteinUnits(chunks, 'stability'))
         ))
-    protein_results = protein_units.groupTuple(size: 6)  // one directory per protein module, per chunk
+    protein_results = protein_units.groupTuple(size: 7)  // one directory per protein module, per chunk
     sse_units = SSE(chunks.map { c, i -> tuple(i, c) }.join(cached).join(fold)
             .map { i, c, r, n, f -> tuple(i, chunkFasta(c, i), c, token('sse'), r, f) })
     sse_results = sse_units.map { it[1] }.collect().ifEmpty([])
