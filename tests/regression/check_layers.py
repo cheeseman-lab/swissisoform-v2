@@ -350,10 +350,10 @@ def check_frame(catalog: Path, out: Path) -> bool:
 def check_massspec_layers(catalog: Path, search_dirs: list[Path], out: Path) -> bool:
     """psms_by_dataset re-merged over datasets == psms; peptides cover every protein."""
     from swissisoform.layers.massspec import METRICS, read_validated
-    from swissisoform.workflow import pepquery
+    from swissisoform.workflow import massspec
 
     d = out / "pepquery_collect"
-    n_valid = pepquery.collect(search_dirs, d, catalog=catalog)
+    n_valid = massspec.collect(search_dirs, d, catalog=catalog)
     store = LayerStore(d)
     merged: dict[str, dict] = {}
     by_ds = store.rows("massspec", "psms_by_dataset")
@@ -564,7 +564,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--catalog", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--validated", type=Path, help="a PEPQUERY_COLLECT validated.json")
+    ap.add_argument("--validated", type=Path, help="a MASSSPEC_COLLECT validated.json")
     ap.add_argument("--frame", action="store_true", help="also rerun conservationframe (HAL)")
     ap.add_argument("--searches", type=Path, nargs="*", help="PepQuery search dirs to collect")
     ap.add_argument("--peptide-catalog", type=Path, help="a catalog with proteins.parquet")

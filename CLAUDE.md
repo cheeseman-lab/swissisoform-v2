@@ -87,7 +87,7 @@ Folds all run through colabfold-cuda's C++/CUDA binaries (`structure/colabfold.p
 CATALOG (start list → genes, ORFs, proteins, peptides, generef; protein chunks + gene shards)
   ├─ per protein chunk: BIOPHYSICS MOTIFS LOCALIZATION SIGNALP TARGETP DOMAINS
   ├─ GPU: ESMC → SAE, FOLD → SSE
-  ├─ MASSSPEC_SEARCH (dataset × peptide chunk) → PEPQUERY_COLLECT (PSMs + every protein's digest)
+  ├─ MASSSPEC_SEARCH (dataset × peptide chunk) → MASSSPEC_COLLECT (PSMs + every protein's digest)
   ├─ per protein chunk: PROT_ANNOT (one row per protein from its own layers)
   ├─ per gene shard: VARIANTS (+ AlphaMissense) INITIATION CONSERVATION CONSERVATIONFRAME
   └─ COMPARE (per shard) → COLLECT (workflow/collect.py) → prot_annot.parquet + all_paired.parquet
