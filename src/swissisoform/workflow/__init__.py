@@ -3,7 +3,7 @@
 ``scripts/run.py --catalog-out <dir>`` writes the catalog once (the restricted
 start frame, gene shards, protein and peptide chunks); ``swissiso module run``
 runs one step over one shard or protein chunk and writes its results;
-``swissiso pepquery search`` runs one PepQuery search; ``swissiso compare``
+``swissiso massspec search`` runs one PepQuery search; ``swissiso compare``
 attaches every step's results to the shard's genes and runs today's compare →
 score → tags → write (``runner.finish`` / ``runner.write_outputs``).
 

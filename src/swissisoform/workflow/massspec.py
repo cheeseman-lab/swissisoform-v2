@@ -1,4 +1,4 @@
-"""PepQuery as its own stage: one search per peptide chunk and dataset, then one collect.
+"""Mass spec as its own stage (PepQuery): a search per peptide chunk and dataset, then one collect.
 
 ``search`` runs the same command ``precompute_pepquery`` builds (same flags via
 :func:`~swissisoform.evidence.d3_mass_spec.massspec.pepquery_search_flags`), with
@@ -87,7 +87,7 @@ def collect(search_dirs: list[Path], out: Path, catalog: Path | None = None) -> 
     module = MassSpec()
     cat = Catalog.open(catalog) if catalog is not None else None
     n = module.write_layers(cat, search_dirs, LayerStore(out), module.part(None))
-    logger.info("pepquery collect: %d validated peptides -> %s", n, out)
+    logger.info("massspec collect: %d validated peptides -> %s", n, out)
     return n
 
 

@@ -373,9 +373,11 @@ def _run_interproscan(
         if proc.stdout:
             logger.info("precompute_interproscan stdout (tail):\n%s", proc.stdout[-800:])
     except subprocess.CalledProcessError as exc:
+        # Nextflow reports a failed run on stdout; stderr alone hid the cause.
         logger.error(
-            "precompute_interproscan: nextflow run failed (exit %d). stderr=%s",
+            "precompute_interproscan: nextflow run failed (exit %d). stdout=%s stderr=%s",
             exc.returncode,
+            exc.stdout[-3000:] if exc.stdout else "",
             exc.stderr[-800:] if exc.stderr else "",
         )
         # Fallback: try to recover from the per-task aggregated JSON.

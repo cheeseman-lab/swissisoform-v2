@@ -1,7 +1,7 @@
 """Export named, viewable Boltz structures (.cif) for a run's isoforms.
 
 Folding backends cache structures by sequence sha1
-(data/cache/structure/<backend>/<hash>/model.cif, default backend ``esmfold2``),
+(data/cache/structure/<backend>/<hash>/model.cif, default backend ``ef2-fast``),
 which is unusable for a human. This maps each isoform (and its
 canonical) protein to its cache entry by hash and copies the model.cif into a
 run's ``structures/`` directory with names like
@@ -40,7 +40,7 @@ def export_structures(
     """Copy cached folded .cif files for *genes* into *outdir* + write a manifest.
 
     Reads the ``data/cache/structure/<backend>/<hash>/model.cif`` cache (default
-    backend ``esmfold2``). Returns ``(n_iso, n_can, n_missing, manifest_path)``.
+    backend ``ef2-fast``). Returns ``(n_iso, n_can, n_missing, manifest_path)``.
     """
     outdir.mkdir(parents=True, exist_ok=True)
 

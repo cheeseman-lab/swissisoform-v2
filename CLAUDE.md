@@ -2,7 +2,26 @@
 
 ## Project
 
-**SwissIsoform v2** — Modular pipeline for annotating alternative protein isoforms from translation initiation sequencing (TI-seq). Consolidates code from three repos (`swissisoform`, `tiap`, `coTISja`) into a unified 9-module architecture with rich domain objects and symmetric canonical/isoform annotation.
+**SwissIsoform v2** — A protein characterization pipeline. It takes a set of protein products (alternative isoforms from translation initiation sequencing, an external start table, or a FASTA), annotates each one with independent modules, and compares each isoform with its canonical. Consolidates code from three repos (`swissisoform`, `tiap`, `coTISja`).
+
+## Pipeline contract
+
+The pipeline has three stages, always in this order. Do not move work between them.
+
+```
+1. MODULES     each measures one thing about a protein or a locus, alone   (the slow part)
+2. PROT_ANNOT  collects every protein module's result into one row per protein
+3. COMPARE     pairs each isoform with its canonical; compares, scores, tags, writes
+   └─ COLLECT  concatenates the chunks and shards into the two final tables
+```
+
+- **A module is one approach in its own Nextflow step, writing only its own layer.** It reads no other module's output and knows nothing about canonical versus isoform. Swapping how a module works (the fold model, a predictor, a search) means rerunning that step and what follows it (`--rerun <step>`), nothing else.
+- **`PROT_ANNOT` is the global collection step. It waits for every module, mass spec included, and that wait is intended.** Never take a module out of `PROT_ANNOT`, and never add a module's columns to `prot_annot` somewhere else (in `COLLECT`, in compare) so that `PROT_ANNOT` can finish sooner. One step builds the whole row.
+- **`COMPARE` is the only place that holds isoform-versus-canonical logic.** It reads protein results through `prot_annot` and the site-, genome- and peptide-keyed layers directly, and it compares, scores, tags and writes in one step. Do not split it, and do not give a module its own compare step.
+- **Everything after the modules is fast, so nothing downstream needs to start early.** The slow part is the modules (mass spec search by hours). Speed work goes inside a module: how it chunks, batches and parallelises its own step. It never goes into reordering, bypassing or splitting `PROT_ANNOT`, `COMPARE` or `COLLECT`.
+- **Built for thousands of protein products, end to end.** The test presets (`cheeseman_smoke`, `cheeseman_test`) check the pipeline; they are not what it is designed around.
+
+Before changing what a step waits for or where a result is assembled, stop and ask: that is a change to this contract, not an optimisation.
 
 ## What's Built
 
@@ -44,12 +63,12 @@ All Ribo-TISH filtering (counts, significance, dedup, canonical imputation, star
 | Clinical | `clinical/module.py` | ProteinModule | gnomAD / ClinVar / COSMIC variants from local DBs, codon-level consequence validation |
 | Mass spec | `evidence/d3_mass_spec/massspec.py` | ProteinModule | Tryptic digest + PepQuery search of isoform-unique peptides |
 | Conservation | `modules/conservation.py` | SiteModule | Zoonomia 241-mammal PhyloP + PhastCons exact per-base means at the TIS codon (3 nt) and Kozak window (13 nt, strand-aware), plus unique/shared region means and enrichment (None with a negative side) |
-| Conservation frame | `conservation_frame/` | SiteModule | Primate (25) + mammalian (20) reading-frame integrity over the unique region, with the shared region scored the same way as its baseline (`{clade}_shared_*`): MAF parse, per-species start-codon / frameshift / premature-stop / identity, deepest intact species from the HAL species tree (`halStats --tree`). Statuses `not_run` / `no_skeleton` / `no_unique_region` / `no_alignment` / `ok` |
+| Conservation frame | `conservation_frame/` | SiteModule | Primate (25) + mammalian (20) reading-frame integrity over the unique region, with the shared region scored the same way as its baseline (`{clade}_shared_*`): MAF parse, per-species start-codon / frameshift / premature-stop / identity, deepest intact species from the HAL species tree (`halStats --tree`), whose Newick the `conservationframe/meta` run row keeps. Statuses `not_run` / `no_skeleton` / `no_unique_region` / `no_alignment` / `ok` |
 | Variant intersection | `modules/variant_intersection.py` | SiteModule | Tags each clinical hit as isoform-unique or shared by genomic membership; emits aggregate + pathogenic-in-unique counts |
 | Variant effect | `modules/varianteffect.py` | SiteModule | Per-variant ESM-C masked-marginal ΔLLR (frame-aware) + AlphaMissense, aggregated over the unique region |
 | PLM VEP | `plm/module.py` | SiteModule | ESM-C per-residue constraint from cached `logP(wt)`, unique vs shared region enrichment |
 | SAE features | `plm/sae.py`, `plm/sae_module.py`, `plm/atlas.py` | SiteModule | Top-K SAE on the ESM-C residual stream (default 6B layer 60), features differentially active in unique vs shared region, with ESM-Atlas term labels (aligned only for 6B) |
-| Structure | `structure/module.py` | SiteModule | Cached fold lookups (ESMFold2 default; Boltz-2 / Chai-1 supported) for canonical + isoform: diff-region pLDDT, TM-score, shared-region RMSD, contacts |
+| Structure | `structure/module.py` | SiteModule | Cached fold lookups (colabfold-cuda models; ESMFold2-Fast default) for canonical + isoform: diff-region pLDDT, TM-score, shared-region RMSD, contacts |
 | Secondary structure | `structure/sse.py` | (in Structure) | P-SEA helix/strand elements with per-type length floors (`MIN_LENGTH = {helix: 5, strand: 3}`), each tagged `unique` / `shared` / `spans` |
 | Core identity, initiation context | `modules/core_identity.py`, `modules/initiation_context.py` | SiteModule | TIS metadata |
 | GeneRef | `modules/generef.py` | Gene-level | External reference context, not diffed |
@@ -57,7 +76,9 @@ All Ribo-TISH filtering (counts, significance, dedup, canonical imputation, star
 
 `modules/conservation_homology.py` (DIAMOND/blastp homology) is dormant: kept, not wired in.
 
-GPU precomputes run out-of-band and are read as static inputs: `run_plm_embed.sbatch` (ESM-C embed, then the SAE encode in the same job; skip the SAE with `--skip-modules sae`) and `run_fold.sbatch` (structures).
+GPU precomputes land in the shared cache (`data/cache/plm_esmc`, `sae_esmc`, `structure`, keyed by `protein_hash`): from the workflow's ESMC / SAE / FOLD steps (see "Workflow and layers"), or out-of-band from `run_plm_embed.sbatch` (ESM-C embed, then the SAE encode in the same job; skip the SAE with `--skip-modules sae`) and `run_fold.sbatch` (structures). `SWISSISO_GPU_CACHE` (`paths.GPU_CACHE`) points the GPU readers and writers at another root.
+
+Folds all run through colabfold-cuda's C++/CUDA binaries (`structure/colabfold.py`). The backend is the model's name (`structure/cfmodels.py:MODELS`: `ef2-fast`, the default; `boltz2`, `chai1`, `protenix2`, `af2`) and the name selects the binary (`cf-ef2` / `cf-af3` / `cf-af2`). One `--batch` process folds every uncached protein, from the sequence alone (`--search`, which sends sequences to a public server, is never passed), into `colabfold-<model>@5445ace` (`fold.backend_dir`). Binaries + weights come from `bash scripts/setup/build_colabfold.sh [ef2 af3 af2]` under `data/reference/colabfold-cuda/` (`SWISSISO_COLABFOLD` / `SWISSISO_COLABFOLD_WEIGHTS` override). Per-residue pLDDT is the mean over the residue's atoms. A campaign picks its model with `--fold_model <name>` (`run_workflow.sbatch <campaign> ... --fold_model boltz2`): the catalog records it, FOLD writes that model's directory and every reader takes it from `cfg.structure.backend`. `backend="esmfold2"` still reads the folds the `esm` package wrote (`esmfold2@45fe865`); nothing produces them any more.
 
 ### Workflow and layers
 
@@ -66,8 +87,8 @@ GPU precomputes run out-of-band and are read as static inputs: `run_plm_embed.sb
 ```
 CATALOG (start list → genes, ORFs, proteins, peptides, generef; protein chunks + gene shards)
   ├─ per protein chunk: BIOPHYSICS MOTIFS STABILITY LOCALIZATION SIGNALP TARGETP DOMAINS
-  ├─ GPU: ESMC → SAE, FOLD → SSE
-  ├─ MASSSPEC_SEARCH (dataset × peptide chunk) → PEPQUERY_COLLECT (PSMs + every protein's digest)
+  ├─ per protein chunk: GPU_CACHED → ESMC → SAE, FOLD → SSE; GPU_CHUNK (→ PROT_ANNOT), GPU_ALL (→ COMPARE)
+  ├─ MASSSPEC_SEARCH (dataset × peptide chunk) → MASSSPEC_COLLECT (PSMs + every protein's digest)
   ├─ per protein chunk: PROT_ANNOT (one row per protein from its own layers)
   ├─ per gene shard: VARIANTS (+ AlphaMissense) INITIATION CONSERVATION CONSERVATIONFRAME
   └─ COMPARE (per shard) → COLLECT (workflow/collect.py) → prot_annot.parquet + all_paired.parquet
@@ -77,13 +98,15 @@ Each module writes only its own **layer** (`src/swissisoform/layers/`): `Feature
 
 - **`prot_annot.parquet`** (`layers/prot_annot.py`): one row per protein with its identity (genes, TIS ids, roles), each protein module's dict (JSON, plus readable scalar columns and a status), its mass-spec digest with PSM evidence and `searched` flags, and its ESM-C / SAE / fold / SSE status. Genome-keyed layers stay out (they describe a locus, not a protein).
 - **COMPARE** reads protein modules from `prot_annot` and site-level layers directly (`compare/layered.py`, `workflow/steps.py:compare_shard`), and holds every canonical-vs-isoform rule. Mass spec's ORF logic (diagnostic peptides, uniqueness, validation) is `compare/massspec.py:MassSpecCompare`.
+- **GPU results are process outputs** (`workflow/gpu.py`, `swissiso gpu link|merge|persist`): GPU_CACHED links each chunk's entries from the shared cache into a root and counts what is missing; ESMC / SAE / FOLD run only on chunks with missing entries, each writing a root of its own (and putting what it computed into the shared cache); GPU_CHUNK overlays them per chunk and GPU_ALL across chunks. Consumers read their root through `SWISSISO_GPU_CACHE`. `--gpu false` runs no GPU step: the roots hold what the cache has.
 - **FASTA-only:** `--select 'fasta /abs/path.fa'` builds a protein-only catalog (`write_fasta_catalog`): no shards or peptides, so COLLECT publishes `prot_annot.parquet` alone, with `input_labels` from the FASTA headers.
+- **External starts:** `--select 'external-starts /abs/path.tsv [--keep-starts /abs/keep.csv] [--transcript-override GENE=ENST…]… [--evidence /abs/manifest.csv]'` builds a full catalog from another caller's start codons (the table `run_external_starts.py` reads, below) instead of the start list, so every module, genome-keyed ones included, runs on them. The options are `run_external_starts.py`'s `--select` / `--transcript-override` / `--evidence` through the same `external_tis.load_external_starts` (the row filter is `--keep-starts` here, as the workflow's `--select` already means the input mode); paths must be absolute, predict files in the manifest included. The placed rows, evidence columns included, become the catalog's `starts.parquet`, which later steps re-assemble from, so no step re-reads the table or the predict files; the evidence samples become the run's cell lines. `catalog.json` records the table and options under `population.starts`; the placement audit lands beside the outputs. Without `--evidence`, expression stays None.
 
 `scripts/run.py` still runs the same modules in one process for small runs. Work files live in `data/nextflow/<campaign>/`, outputs in `data/output/<campaign>/`.
 
 ### External start sites and offline export
 
-- **`scripts/run_external_starts.py`** runs the pipeline on start codons from outside our Ribo-TISH calls (a MAF-like position table, e.g. a screen's design library). `io/external_tis.py` derives each start's `GenomePos` / `Start` / `AASeq` on its GENCODE transcript (override → same ENST at the GTF's version → the gene's MANE when retired; kept only if the codon is exonic and matches), imputes the canonicals, and the rows enter `runner.run` as `restricted_df`. The start list is never read. The rows carry no read evidence, so expression criteria are None. Writes `external_tis_rows.csv` + `external_tis_placements.csv` into the run dir; `export_structures.py --run <run>` re-assembles from the former.
+- **`scripts/run_external_starts.py`** (and `run.py --external-starts`, the same placement and options as a workflow input mode) runs the pipeline on start codons from outside our Ribo-TISH calls (a MAF-like position table, e.g. a screen's design library). `io/external_tis.py` derives each start's `GenomePos` / `Start` / `AASeq` on its GENCODE transcript (override → same ENST at the GTF's version → the gene's MANE when retired; kept only if the codon is exonic and matches), imputes the canonicals, and the rows enter `runner.run` as `restricted_df`. The start list is never read. Without `--evidence` (Ribo-TISH predict files, matched by genomic site) the rows carry no read evidence, so expression criteria are None. Writes `external_tis_rows.csv` + `external_tis_placements.csv` into the run dir; `export_structures.py --run <run>` re-assembles from the former.
 - **`scripts/export/export_static_html.py`** renders a staged site (`prepare_deploy.sh` output) into one offline HTML file: every page from the Flask test client, in its own iframe, with runtime fetches embedded and pages gzipped. For sharing a run without a Railway deploy.
 
 ### Not built
@@ -100,7 +123,7 @@ Rules the code alone won't teach. Build history lives in `git log`, not here.
 - The release's GENCODE must match swissisoform's references (`references.GTF` etc., v50); `load_starts` refuses another release.
 - Initiation efficiency is ribotish's (`{line}_InitiationEfficiency`), never recomputed here, so the two repos cannot define it differently. None where ribotish has none (no gene RNA-seq reads).
 - `references.parquet` rows count as `present_{line}` (`{line}_Role = "reference"`), as imputed canonicals always did. Imputed rows carry no p-values, so they never count toward D1.
-- External starts (`run_external_starts.py`) bypass the start list through `RunSpec.restricted_df`, and still use swissisoform's own canonical imputation (`io/canonical.py`) and `sourceresolve/mrna.py`.
+- External starts (`run_external_starts.py`, `run.py --external-starts`) bypass the start list through `RunSpec.restricted_df`, and still use swissisoform's own canonical imputation (`io/canonical.py`) and `sourceresolve/mrna.py`.
 
 **Coordinates and canonicals**
 - Genomic coordinates are **0-based half-open, plus-strand** throughout (`TranscriptCoordinates`, `coords.py`). mRNA-order concerns live in the walker (`orf_exons_from_skeleton`), not in the data.
@@ -109,6 +132,11 @@ Rules the code alone won't teach. Build history lives in `git log`, not here.
 
 **Not evaluable ≠ absent**
 - A value that couldn't be computed is `None`, never `False` or `0`. Keep statuses like `not_run` distinct from `no_hits`. Turning "could not evaluate" into "evidence absent" is the failure the tag layer (issue #30) exists to remove.
+
+**Runs and campaigns**
+- `run_workflow.sbatch <campaign>` namespaces the work dir (`data/nextflow/<campaign>/`) and every output. `-resume` reuses a finished task whose inputs and command line are unchanged; it does not see the Python code a task runs. After a code, config or gene-set change, use a new campaign name or `--rerun <step>` (that step and everything after it).
+- GPU results (ESM-C, SAE, folds) are keyed by `protein_hash` and shared between campaigns. A step that reads a missing one still finishes, recording `status="no_cache"`; the holes show as `frac_no_cache_*` in `merge_report.tsv`.
+- Mass spec searches only isoform-unique diagnostic peptides (`collect_unique_peptides`: the isoform's diagnostic digest minus its canonical's), against the spectra library mirrored by `python -m swissisoform.setup.databases pepquery-spectra` (~196 GiB, `data/reference/pepquery/spectra/<dataset>/`); an unmirrored dataset falls back to on-demand download.
 
 **Scoring naming (CDLMPS)**
 - Criteria are named C/D/L/M/P/S all the way through `ScoringConfig` fields (`c1_pident_min`, `p1_plddt_threshold`, …). **The E/F axis is not criterion numbering and stays**: `"axis": "E"/"F"`, `EXISTENCE_CRITERIA` (C+D) / `FUNCTIONAL_CRITERIA` (L+M+P+S), and the `isoform_scoring_{existence,functional}_*` columns are the two-score framing the site renders.
@@ -234,25 +262,6 @@ Modules produce two kinds of output:
 - **Extensions:** `isoform[0 : delta_aa]`
 - **Truncations:** `canonical[0 : abs(delta_aa)]` (the lost region)
 - **uORFs/altORFs:** entire isoform (no shared region)
-
-## Execution Contract — fresh reruns
-
-**The CPU pipeline recomputes from scratch on every run. No step may rely on cached results of a prior run.** Identical inputs → identical outputs, computed fresh; no hidden accumulated state. Speed comes from parallelism and per-unit efficiency, never from skipping work via a results cache (the InterProScan non-reproducibility — 337→107 hits on rebuild — is the cautionary example).
-
-The only persisted artifacts allowed are:
-
-1. **Provisioned reference data** — genome, GTF, `pc_translations`, the clinical parquets (ClinVar / gnomAD / COSMIC), and the local PepQuery spectra library (`python -m swissisoform.setup.databases pepquery-spectra` mirrors the public PepQueryDB S3 library, ~196 GiB). These are *inputs* downloaded once via the setup phase; identical regardless of what runs against them.
-2. **GPU precomputes** — ESM/PLM embeddings and Boltz structures, keyed by `protein_hash`. The *sole compute exception*, because they are prohibitively expensive inline; produced by the GPU sbatch scripts and treated as static inputs to the CPU run.
-
-Everything else — PepQuery search, all annotation, scoring, comparison — runs fresh each run.
-
-**Carve-out: `-resume` within one campaign.** Nextflow's `-resume` reuses a finished task whose inputs and script are unchanged, which *is* a CPU result cache, so the boundary is drawn explicitly:
-
-- **The exception is scoped to one campaign.** `run_workflow.sbatch <campaign>` namespaces the work dir (`data/nextflow/<campaign>/`) and every output. Within one campaign, resuming after a failed or preempted task is resume, not caching.
-- **A fresh campaign gets a fresh name.** Task hashes cover a step's inputs and command line, not the Python code it runs, so any code, config or gene-set change means a new campaign name; never `-resume` an old campaign after changing what the pipeline computes. Launch long campaigns from a detached worktree that is not edited while they run. `--rerun <step>` reruns a step and everything after it within a campaign.
-- **Finished is not complete.** A step that read a missing GPU cache entry still finishes, recording `status="no_cache"` for structure / PLM / SAE; those holes surface as `frac_no_cache_*` in `merge_report.tsv`.
-
-**PepQuery implication:** the only contract-legal prep is **pre-downloading the spectra library** (reference data): the `pepquery-spectra` setup target mirrors the public PepQueryDB S3 library to `data/reference/pepquery/spectra/<dataset>/`, and `precompute_pepquery` / `MASSSPEC_SEARCH` search each mirrored dataset from disk with `-ms <folder>` (falling back to `-b` on-demand download only when a dataset isn't mirrored). The search input is scoped to the differential region: `collect_unique_peptides` submits only isoform-unique diagnostic peptides (the isoform's diagnostic digest minus its canonical's digest), so canonical and shared peptides are never searched. The workflow shards the search (`MASSSPEC_SEARCH` per dataset × peptide chunk); every search runs fresh.
 
 ## Module Contract
 

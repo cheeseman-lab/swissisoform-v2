@@ -1,0 +1,7 @@
+# Three of cheeseman_test's genes, with ALL of their TIS in ribotish's start list:
+# 24 ORFs that cover every ORF type (extended, truncated, uorf, uoorf, internal_oof).
+# A fast wiring check before the 13-gene set, not a replacement for it.
+# Output: data/output/cheeseman_smoke/.
+run_name = "cheeseman_smoke"
+min_cell_lines = 1
+genes = ["MAD2L1", "MSRA", "UBE2M"]

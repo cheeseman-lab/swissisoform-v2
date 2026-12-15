@@ -10,7 +10,7 @@ from swissisoform.evidence.d3_mass_spec.massspec import _parse_pepquery_output
 from swissisoform.layers import LayerStore
 from swissisoform.layers.massspec import read_validated
 from swissisoform.references import ALL_GENE_MODULES, ALL_PROTEIN_MODULES, ALL_SITE_MODULES
-from swissisoform.workflow import pepquery
+from swissisoform.workflow import massspec
 from swissisoform.workflow.catalog import annotated_proteins
 from swissisoform.workflow.steps import (
     COMPARE_MODULES,
@@ -58,10 +58,60 @@ def test_collect_over_split_searches_equals_one_pooled_search(tmp_path: Path) ->
     _rank(tmp_path / "c0_gtex" / "gtex", gtex)
 
     out = tmp_path / "pepquery"
-    pepquery.collect([tmp_path / "c0_deep", tmp_path / "c0_gtex"], out)
+    massspec.collect([tmp_path / "c0_deep", tmp_path / "c0_gtex"], out)
     got = read_validated(LayerStore(out))
     assert got == _parse_pepquery_output(tmp_path / "pooled")
     assert got["PEPA"] == {"hyperscore": 41.5, "pvalue": 0.002, "n_psms": 2}
+
+
+def test_no_search_reads_as_not_evaluated(tmp_path: Path, monkeypatch) -> None:
+    """No search reached collect: no peptide searched, and D3 is None rather than False.
+
+    A search that ran and matched nothing for the gene stays evaluated (D3 False).
+    """
+    import pandas as pd
+
+    import swissisoform.evidence.d3_mass_spec as d3
+    from swissisoform.compare.massspec import MassSpecCompare
+    from swissisoform.config import ScoringConfig
+    from swissisoform.contract import ORFType
+    from swissisoform.hashing import protein_hash
+    from swissisoform.models import TranslationInitiationSite
+    from swissisoform.modules.scoring import _d3_mass_spec
+    from swissisoform.workflow.steps import _massspec_digest, _massspec_peptides
+
+    seq, can = "MKAAAAAAARGGGGGGGK", "MKGGGGGGGK"
+    cat = tmp_path / "catalog"
+    cat.mkdir()
+    (cat / "catalog.json").write_text('{"skip": []}')
+    pd.DataFrame(
+        {"protein_hash": [protein_hash(p) for p in (seq, can)], "sequence": [seq, can]}
+    ).to_parquet(cat / "proteins.parquet")
+    (cat / "peptides.txt").write_text("AAAAAAAR\n")
+    monkeypatch.setattr(d3, "collect_unique_peptides", lambda genes: {"G": {"AAAAAAAR"}})
+    _rank(tmp_path / "s0" / "deep", [("OTHERPEPK", "Yes", 30.0, 0.01)])
+    for searches, ran in (([], False), ([tmp_path / "s0"], True)):
+        out = tmp_path / f"pepquery_{ran}"
+        massspec.collect(searches, out, catalog=cat)
+        peps = LayerStore(out).rows("massspec", "peptides")
+        assert {a["searched"] for a, n in zip(peps["attrs"], peps["name"]) if n == "AAAAAAAR"} == {
+            ran
+        }
+        validated = _massspec_peptides([], out)
+        assert validated == ({"G": {}} if ran else {})
+        site = TranslationInitiationSite(
+            tis_id="chr1:1000:+:ATG", gene_name="G", transcript_id="ENST_G", chrom="chr1",
+            position=1000, strand="+", start_codon="ATG", orf_type=ORFType.EXTENDED,
+            canonical_protein=can, isoform_protein=seq,
+        )
+        ms = MassSpecCompare(validated, digest=_massspec_digest(out))
+        site.isoform_annotations["massspec"] = ms.annotate(
+            seq, canonical_protein=can, gene_name="G"
+        )
+        summary = site.isoform_annotations["massspec"]["summary"]
+        assert summary["pepquery_run"] is ran
+        assert summary["validated_peptides"] == (0 if ran else None)
+        assert _d3_mass_spec(site, ScoringConfig()).value is (False if ran else None)
 
 
 class _Site:

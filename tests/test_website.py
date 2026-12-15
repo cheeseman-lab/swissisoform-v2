@@ -477,6 +477,27 @@ def test_isoform_page_contains_graphs_and_synthesis_block(client):
     assert b"evidence-tile" in body
 
 
+def test_isoform_page_conservation_panel_is_drawn_or_says_not_built(client):
+    """The panel carries both figures when this isoform has views, else says they were not built."""
+    import pandas as pd
+    from swissisoform_site.data import tis_slug as make_slug
+
+    df = pd.read_parquet(WEBSITE_DATA / "all_paired.parquet", columns=["gene_name", "tis_id"])
+    row = df.iloc[0]
+    body = client.get(f"/genes/{row['gene_name']}/isoforms/{make_slug(row['tis_id'])}").data
+    assert b"iso-panel-conservation" in body
+    # Staging conservation_views.parquet isn't the condition: the template renders
+    # the blob only where that parquet carries a row for *this* isoform, and a views
+    # build legitimately covers fewer ORFs than the paired table (its CLI reports the
+    # tis_ids it skipped). Branch on what was rendered, so the probed isoform having
+    # no row fails an assertion instead of raising AttributeError on a None match.
+    figs = re.search(rb'id="conservation-figures">(.*?)</script>', body, re.S)
+    if figs is None:
+        assert b"Conservation views were not built for this run." in body
+    else:
+        assert set(json.loads(figs.group(1))) == {"graph-conservation", "graph-species-tree"}
+
+
 def test_isoform_page_has_evidence_tiles(client):
     """The V2 isoform page renders the scored evidence tiles plus the bespoke
     Biophysics (S2) and SAE (S3) cards, in one flat grid (no group headers).
