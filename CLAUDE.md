@@ -150,7 +150,7 @@ Rules the code alone won't teach. Build history lives in `git log`, not here.
 - Tags run **last, over the finished frame** (`runner.annotate` → `_attach_tags`). A **missing registry warns and emits nothing** rather than failing the run.
 
 **Stability model**
-- The ensemble is **provisioned reference data** in `data/reference/stability/<version>/` (`model.npz` + `manifest.json`; `SWISSISO_STABILITY_DIR` moves it), built by `python scripts/setup/build_stability_model.py --dataset <GPS csv> --version v1` in the `[esm]` env on a GPU. A missing model warns and scores every protein None.
+- The ensemble is **provisioned reference data** in `data/reference/stability/<version>/` (`model.npz` + `manifest.json`; `SWISSISO_STABILITY_DIR` moves it). Provision it with `setup_databases.py stability`, which trains rather than downloads — drop the Timms 2019 GPS screen CSV in `data/reference/stability/raw/` first and run it on a GPU node; it refuses to train on CPU. It wraps `scripts/setup/build_stability_model.py`, which you can also call directly. A missing model warns and scores every protein None.
 - Inference is NumPy so the annotation env needs no torch. `tests/test_stability.py::test_matches_torch` is the only thing holding the NumPy forward pass to the PyTorch model; it skips without torch, so run it in the `[esm]` env after touching either side.
 - The split is by gene and the manifest's `held_out` metrics are from genes never trained or tuned on. `cmp_stability_psi_delta` (isoform minus canonical) is the quantity the model was selected for. PSI describes the N-terminus as translated, initiator Met included; it is not a half-life and says nothing about processing after methionine excision.
 

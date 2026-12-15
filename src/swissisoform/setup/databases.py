@@ -16,6 +16,8 @@ expensive annotation modules depend on:
     pepquery-db     — UniProt human reference proteome for PepQuery's -db
     pepquery-spectra — mirror PepQueryDB MS/MS library to a local store
                (~196 GiB, opt-in; lets runs search via local `-ms`, no per-run S3)
+    stability — Timms 2019 GPS screen CSV (manual prereq) → trained ensemble
+               (stability module; trains rather than downloads, needs a GPU)
 
 Each subcommand writes:
     data/reference/<db>/<artifact>
@@ -1624,6 +1626,131 @@ def setup_alphamissense(refresh: bool = False) -> None:
 
 
 # ---------------------------------------------------------------------------
+# stability — N-terminal stability ensemble (built from the Timms 2019 GPS screen)
+# ---------------------------------------------------------------------------
+
+STABILITY_DIR = REF / "stability"
+STABILITY_RAW_DIR = STABILITY_DIR / "raw"
+STABILITY_DATASET_GLOB = "*.csv"
+STABILITY_ENV_NAME = "swissisoform-v2-esm"
+STABILITY_BUILD_SCRIPT = ROOT / "scripts" / "setup" / "build_stability_model.py"
+STABILITY_SOURCE = "Timms et al. 2019 GPS N-terminal stability screen"
+
+STABILITY_PREREQ_MSG = f"""
+The stability ensemble is trained locally — there is no artifact to download.
+
+Before running `setup_databases.py stability`, drop the {STABILITY_SOURCE}
+measurements CSV into:
+    {rel_to_root(STABILITY_RAW_DIR)}/
+
+The CSV needs these three columns (other columns are ignored):
+    Gene Symbol, PSI, Amino Acid Sequence
+
+Training needs torch and a GPU, so this target must run on a GPU node:
+    srun --partition=<gpu-partition> --gres=gpu:1 --mem=32G --time=4:00:00 \\
+        python scripts/setup/setup_databases.py stability
+
+Without the model every protein scores None and the comparator reports the
+stability fields as unevaluated.
+"""
+
+
+def setup_stability(refresh: bool = False) -> None:
+    """Build the N-terminal stability ensemble from the GPS screen CSV.
+
+    Unlike the other targets this one trains rather than downloads: the weights
+    are not published anywhere, so the artifact exists only once this has run.
+    The measurements CSV is a manual prereq (see ``STABILITY_PREREQ_MSG``).
+
+    Refuses to train without a GPU rather than falling back to CPU, which on a
+    login node would be both wrong and extremely slow — the build script picks
+    its device from ``torch.cuda.is_available()`` and would not complain.
+
+    Idempotent: skips when the versioned artifact is already present.
+    """
+    from swissisoform import references
+
+    version = references.STABILITY_VERSION
+    out_dir = STABILITY_DIR / version
+    model, manifest = out_dir / "model.npz", out_dir / "manifest.json"
+
+    if model.exists() and manifest.exists() and not refresh:
+        logger.info("stability: %s already built — skipping", rel_to_root(out_dir))
+        return
+
+    STABILITY_RAW_DIR.mkdir(parents=True, exist_ok=True)
+    datasets = sorted(STABILITY_RAW_DIR.glob(STABILITY_DATASET_GLOB))
+    if not datasets:
+        logger.warning("stability: no measurements CSV in %s", rel_to_root(STABILITY_RAW_DIR))
+        logger.warning("%s", STABILITY_PREREQ_MSG)
+        return
+    if len(datasets) > 1:
+        raise RuntimeError(
+            f"stability: {len(datasets)} CSVs in {rel_to_root(STABILITY_RAW_DIR)} "
+            f"({', '.join(d.name for d in datasets)}) — leave exactly one, "
+            "its checksum goes in the manifest as the training data's identity"
+        )
+    dataset = datasets[0]
+
+    if not _conda_env_exists(STABILITY_ENV_NAME):
+        logger.warning(
+            "stability: conda env %s not found — it carries torch for training. "
+            "Create it from the [esm] extra first.",
+            STABILITY_ENV_NAME,
+        )
+        return
+
+    probe_code = "import torch; print(torch.cuda.is_available())"
+    probe = subprocess.run(
+        ["conda", "run", "-n", STABILITY_ENV_NAME, "python", "-c", probe_code],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONNOUSERSITE": "1"},
+    )
+    if probe.stdout.strip().splitlines()[-1:] != ["True"]:
+        logger.warning("stability: no GPU visible — refusing to train on CPU")
+        logger.warning("%s", STABILITY_PREREQ_MSG)
+        return
+
+    logger.info("stability: training %s from %s", version, rel_to_root(dataset))
+    build_cmd = ["python", str(STABILITY_BUILD_SCRIPT), "--dataset", str(dataset)]
+    build_cmd += ["--version", version, "--out", str(out_dir)]
+    _conda_run(STABILITY_ENV_NAME, build_cmd)
+
+    if not (model.exists() and manifest.exists()):
+        raise RuntimeError(f"stability: build finished but {rel_to_root(out_dir)} is incomplete")
+
+    # Load it back the way the module will, so a build that wrote an artifact
+    # the reader cannot use fails here rather than silently scoring None later.
+    from swissisoform.modules.stability import load_ensemble
+
+    members, loaded = load_ensemble(out_dir)
+    if len(members) != loaded["members"] or any(not m for m in members):
+        raise RuntimeError(
+            f"stability: {rel_to_root(manifest)} declares {loaded['members']} members "
+            f"but model.npz yields {sum(1 for m in members if m)} usable weight sets"
+        )
+    logger.info(
+        "stability: %d members, held-out r2=%.3f",
+        len(members), loaded.get("held_out", {}).get("r2_ensemble", float("nan")),
+    )
+
+    write_sidecar(
+        STABILITY_DIR,
+        source_url=STABILITY_SOURCE,
+        version=version,
+        artifact=out_dir,
+        extra={
+            "dataset": dataset.name,
+            "dataset_sha256": loaded.get("dataset_sha256"),
+            "built_by": rel_to_root(STABILITY_BUILD_SCRIPT),
+            "trained_locally": True,
+        },
+    )
+    logger.info("stability: built %s + sidecar written", rel_to_root(out_dir))
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -1642,6 +1769,7 @@ _HANDLERS: dict[str, Any] = {
     "signalp": setup_signalp,
     "targetp": setup_targetp,
     "interproscan": setup_interproscan,
+    "stability": setup_stability,
 }
 
 
