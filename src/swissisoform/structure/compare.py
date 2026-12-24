@@ -319,6 +319,81 @@ def _kabsch_rmsd(p: Any, q: Any) -> float | None:
         return None
 
 
+def shared_block_rmsd(
+    iso_xyz: Any,
+    can_xyz: Any,
+    iso_idx: Any,
+    can_idx: Any,
+    iso_blocks: list[list[int]],
+    can_blocks: list[list[int]],
+    *,
+    min_block: int,
+) -> dict[str, Any]:
+    """Cα RMSD of each rigid block the two structures share, each superposed alone.
+
+    The shared region's residues are paired 1:1 (``iso_idx[t]`` ↔ ``can_idx[t]``,
+    0-based indices into each full protein). A pair belongs to the block formed
+    by its isoform block and its canonical block; every such intersection of at
+    least ``min_block`` pairs is superposed on its own. Residues are chosen from
+    each structure's own blocks, never from the coordinates being compared.
+
+    Returns:
+        ``rmsd_shared_block`` (max over blocks), ``shared_block_len`` (pairs
+        compared), ``shared_block_frac`` (of the shared region),
+        ``shared_n_blocks``, ``shared_block_hits`` (one per block: isoform
+        ``pos``/``end`` and canonical ``canonical_pos``/``canonical_end``,
+        1-based inclusive, ``n``, ``rmsd``), and ``rmsd_shared_block_status``
+        (``ok`` | ``no_rigid_block``).
+    """
+    import numpy as np
+
+    iso_idx = np.asarray(iso_idx, dtype=int)
+    can_idx = np.asarray(can_idx, dtype=int)
+    label_iso = {r: k for k, b in enumerate(iso_blocks) for r in b}
+    label_can = {r: k for k, b in enumerate(can_blocks) for r in b}
+    groups: dict[tuple[int, int], list[int]] = {}
+    for t, (i, c) in enumerate(zip(iso_idx.tolist(), can_idx.tolist())):
+        if i in label_iso and c in label_can:
+            groups.setdefault((label_iso[i], label_can[c]), []).append(t)
+
+    hits = []
+    for ts in groups.values():
+        if len(ts) < min_block:
+            continue
+        rmsd = _kabsch_rmsd(iso_xyz[iso_idx[ts]], can_xyz[can_idx[ts]])
+        if rmsd is None:
+            continue
+        hits.append(
+            {
+                "pos": int(iso_idx[ts].min()) + 1,
+                "end": int(iso_idx[ts].max()) + 1,
+                "canonical_pos": int(can_idx[ts].min()) + 1,
+                "canonical_end": int(can_idx[ts].max()) + 1,
+                "n": len(ts),
+                "rmsd": rmsd,
+            }
+        )
+    hits.sort(key=lambda h: h["pos"])
+    if not hits:
+        return {
+            "rmsd_shared_block": None,
+            "shared_block_len": None,
+            "shared_block_frac": None,
+            "shared_n_blocks": 0,
+            "shared_block_hits": [],
+            "rmsd_shared_block_status": "no_rigid_block",
+        }
+    n = sum(h["n"] for h in hits)
+    return {
+        "rmsd_shared_block": max(h["rmsd"] for h in hits),
+        "shared_block_len": n,
+        "shared_block_frac": n / len(iso_idx),
+        "shared_n_blocks": len(hits),
+        "shared_block_hits": hits,
+        "rmsd_shared_block_status": "ok",
+    }
+
+
 def compare_structures(
     canonical_cif: Path | None,
     isoform_cif: Path | None,
@@ -330,6 +405,9 @@ def compare_structures(
     orf_type: str | None = None,
     diff_region_confidence: str | None = None,
     contact_distance: float = 8.0,
+    isoform_blocks: list[list[int]] | None = None,
+    canonical_blocks: list[list[int]] | None = None,
+    min_block: int = 20,
 ) -> dict[str, Any]:
     """Compute TM-score, shared-region RMSD, and extension contacts.
 
@@ -349,6 +427,10 @@ def compare_structures(
             region RMSD is only computed for the residue-verified tiers
             (``exact`` / ``tail_verified``); the fallback tiers aren't aligned.
         contact_distance: Cα-Cα distance threshold (Å) for contacts.
+        isoform_blocks: The isoform's rigid blocks (``structure.rigid``), 0-based
+            residue indices; ``None`` when it has no PAE.
+        canonical_blocks: The canonical's rigid blocks, likewise.
+        min_block: Fewest residue pairs a shared block needs to be compared.
 
     Returns:
         Dict with ``tm_score``, ``rmsd_global``, ``extension_contacts`` and the
@@ -358,6 +440,8 @@ def compare_structures(
         (``ok | no_cache | no_shared_region | unverified_alignment``). The
         ``rmsd_global`` is the tm-align global alignment RMSD over BOTH proteins,
         NOT a shared-residue-only RMSD — ``rmsd_shared`` is the strict one.
+        The block metrics (``shared_block_rmsd``) carry their own status, which
+        adds ``no_pae`` and ``no_rigid_block`` to ``rmsd_shared_status``'s.
     """
     out: dict[str, Any] = {
         "tm_score": None,
@@ -367,6 +451,12 @@ def compare_structures(
         "tm_score_shared": None,
         "shared_region_len": None,
         "rmsd_shared_status": "no_cache",
+        "rmsd_shared_block": None,
+        "shared_block_len": None,
+        "shared_block_frac": None,
+        "shared_n_blocks": None,
+        "shared_block_hits": [],
+        "rmsd_shared_block_status": "no_cache",
     }
     if canonical_cif is None or isoform_cif is None:
         return out
@@ -397,12 +487,13 @@ def compare_structures(
     else:
         iso_shared = can_shared = None
         iso_shared_seq = can_shared_seq = ""
+        iso_off = can_off = 0  # where each shared slice starts in its full protein
         if orf_type == "extended" and diff_isoform_end is not None:
-            k = int(diff_isoform_end)
+            k = iso_off = int(diff_isoform_end)
             iso_shared, iso_shared_seq = iso_xyz[k:], iso_seq[k:]
             can_shared, can_shared_seq = can_xyz, can_seq
         elif orf_type == "truncated" and diff_canonical_end is not None:
-            k = int(diff_canonical_end)
+            k = can_off = int(diff_canonical_end)
             can_shared, can_shared_seq = can_xyz[k:], can_seq[k:]
             iso_shared, iso_shared_seq = iso_xyz, iso_seq
 
@@ -429,6 +520,22 @@ def compare_structures(
                 out["shared_region_len"] = int(n)
                 out["rmsd_shared"] = rmsd_shared
                 out["rmsd_shared_status"] = "ok" if rmsd_shared is not None else "no_cache"
+                if rmsd_shared is not None and (isoform_blocks is None or canonical_blocks is None):
+                    out["rmsd_shared_block_status"] = "no_pae"
+                elif rmsd_shared is not None:
+                    import numpy as np
+
+                    out.update(
+                        shared_block_rmsd(
+                            iso_xyz,
+                            can_xyz,
+                            np.arange(n) + iso_off + io,
+                            np.arange(n) + can_off + co,
+                            isoform_blocks,
+                            canonical_blocks,
+                            min_block=min_block,
+                        )
+                    )
                 try:
                     from tmtools import tm_align
 
@@ -440,6 +547,9 @@ def compare_structures(
                     ) / 2.0
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("shared tm_align failed: %s", exc)
+
+    if out["rmsd_shared_status"] != "ok":
+        out["rmsd_shared_block_status"] = out["rmsd_shared_status"]
 
     # TM-score via tmtools (if available).
     try:

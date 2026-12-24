@@ -154,7 +154,7 @@ def test_every_step_runs_registered_modules_that_declare_their_layers() -> None:
     from swissisoform.workflow.steps import LAYER_MODULES, PROTEIN_STEPS, SHARD_STEPS
 
     in_steps = {name for names in LAYER_MODULES.values() for name in names}
-    assert in_steps | {"sse", "massspec"} == set(MODULES)  # those two have their own commands
+    assert in_steps | {"sse", "rigid", "massspec"} == set(MODULES)  # these have their own commands
     assert set(PROTEIN_STEPS) | set(SHARD_STEPS) <= set(LAYER_MODULES)
     for name, module in MODULES.items():
         assert module.MODULE_NAME == name and module.LAYERS
@@ -162,6 +162,7 @@ def test_every_step_runs_registered_modules_that_declare_their_layers() -> None:
     assert {MODULES[n].UNIT for n in PROTEIN_STEPS} == {"chunk"}
     assert MODULES["variants"].part(3) == "shard_3" and MODULES["motifs"].part(0) == "chunk_0"
     assert MODULES["sse"].part(Path("x/chunk_7.fa")) == "chunk_7"
+    assert MODULES["rigid"].part(Path("x/chunk_7.fa")) == "chunk_7"
     assert MODULES["massspec"].part(None) == "collect"
 
 

@@ -9,6 +9,7 @@ from swissisoform.layers.initiation import Initiation
 from swissisoform.layers.massspec import MassSpec
 from swissisoform.layers.module import LayerModule, LayerSpec
 from swissisoform.layers.protein import PROTEIN_MODULES
+from swissisoform.layers.rigid import RigidBlocks
 from swissisoform.layers.sources import GPU_LAYERS
 from swissisoform.layers.sse import SecondaryStructure
 from swissisoform.layers.variants import Variants
@@ -18,6 +19,7 @@ MODULES: dict[str, LayerModule] = {
     for m in (
         *PROTEIN_MODULES,
         SecondaryStructure(),
+        RigidBlocks(),
         MassSpec(),
         Conservation(),
         Initiation(),

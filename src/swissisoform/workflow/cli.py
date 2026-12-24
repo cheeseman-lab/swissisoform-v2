@@ -44,6 +44,11 @@ def _parser() -> argparse.ArgumentParser:
     sse.add_argument("--proteins", type=Path, required=True, help="the chunk's FASTA")
     sse.add_argument("--out", type=Path, required=True)
 
+    rigid = sub.add_parser("rigid", help="PAE rigid blocks of one FOLD chunk's proteins")
+    rigid.add_argument("--catalog", type=Path, required=True)
+    rigid.add_argument("--proteins", type=Path, required=True, help="the chunk's FASTA")
+    rigid.add_argument("--out", type=Path, required=True)
+
     pq = sub.add_parser("massspec", help="mass spec (PepQuery) search and collect")
     pq_sub = pq.add_subparsers(dest="massspec_cmd", required=True)
     search = pq_sub.add_parser("search")
@@ -171,6 +176,14 @@ def main(argv: list[str] | None = None) -> int:
 
         n = MODULES["sse"].run(Catalog.open(args.catalog), args.proteins, args.out)
         logging.getLogger(__name__).info("sse %s: %d folded proteins", args.proteins.name, n)
+        return 0
+
+    if args.cmd == "rigid":
+        from swissisoform.layers.registry import MODULES
+        from swissisoform.workflow.catalog import Catalog
+
+        n = MODULES["rigid"].run(Catalog.open(args.catalog), args.proteins, args.out)
+        logging.getLogger(__name__).info("rigid %s: %d folded proteins", args.proteins.name, n)
         return 0
 
     if args.cmd == "massspec":

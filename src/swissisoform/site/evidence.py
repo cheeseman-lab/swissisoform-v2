@@ -1095,6 +1095,11 @@ CRITERIA: dict[str, dict[str, Any]] = {
         "label": "Core Fold Perturbation",
         "short_label": "Shared RMSD",
         "evidence_cols": [
+            "isoform_structure_rmsd_shared_block",
+            "isoform_structure_shared_n_blocks",
+            "isoform_structure_shared_block_len",
+            "isoform_structure_shared_block_frac",
+            "isoform_structure_rmsd_shared_block_status",
             "isoform_structure_rmsd_shared",
             "isoform_structure_tm_score_shared",
             "isoform_structure_shared_region_len",
@@ -1109,30 +1114,27 @@ CRITERIA: dict[str, dict[str, Any]] = {
             "isoform_structure_pae_diff_vs_body",
             "isoform_structure_pae_status",
         ],
-        "headline_col": "isoform_structure_rmsd_shared",
+        "headline_col": "isoform_structure_rmsd_shared_block",
         "interpretation_hint": (
             "Does the retained (shared) region fold differently in the isoform vs "
-            "the canonical protein? The shared region is identical in sequence, so a "
-            "high Cα RMSD (Kabsch-superposed on the shared residues only) is "
-            "CONSISTENT WITH the extension/truncation reorganizing how that region "
-            "folds. TM-score is a length-normalized companion. "
-            "CONFIDENCE GATE — a high RMSD is NOT on its own evidence of refolding. "
-            "The common cause is ESMFold placing a poorly-determined region "
-            "differently between two low-confidence models, which is placement/"
-            "orientation uncertainty, not a conformational change. Before calling it "
-            "a real refold, check the fold-confidence metrics carried here and in the "
-            "Fold Confidence member of this same category: global pTM (ptm_isoform / "
-            "ptm_canonical), shared-region pLDDT (plddt_shared_mean_isoform / "
-            "plddt_shared_mean_canonical), and the PAE (pae_status, plus the block "
-            "means where this record carries them). If pTM ≲ 0.50, OR either shared pLDDT < "
-            "0.70, OR PAE is high, treat the RMSD as an artifact of low confidence: "
-            "state it as an unresolved hypothesis at most, and never make it the "
-            "headline or say the isoform 'remodels'/'reorganizes'/'destabilizes' the "
-            "core. Always cite the pTM alongside any RMSD claim, and read rmsd_shared "
-            "against rmsd_global rather than in isolation. "
-            "Only scored when both structures are confidently folded (min "
-            "shared-region pLDDT ≥ 0.70); uORF/altORF isoforms have no shared region "
-            "and are not evaluable."
+            "the canonical protein? The shared region is identical in sequence. Each "
+            "fold is first split, on its own, into rigid blocks: residues with "
+            "pLDDT ≥ 0.70 grouped by low PAE, so a block is a set of residues whose "
+            "relative placement the model is confident about. Each block both folds "
+            "share is Kabsch-superposed on its own, and rmsd_shared_block is the "
+            "largest of those per-block RMSDs. A high value therefore means a "
+            "confidently predicted domain changed shape, not that two domains sit at "
+            "a different angle: an arrangement the model is unsure of in either fold "
+            "is never compared. shared_n_blocks and shared_block_frac say how much of "
+            "the shared region was compared; a low fraction means most of it was "
+            "disordered or uncertain and the call rests on a small part. "
+            "rmsd_shared is the older single fit over the whole shared region and "
+            "mostly reflects domain placement; read it only as context. Always cite "
+            "pTM (ptm_isoform / ptm_canonical) alongside any RMSD claim, and never "
+            "say the isoform 'remodels' the core when shared_block_frac is low. "
+            "Only scored when both folds have PAE and the shared blocks cover at "
+            "least 40 residues or half the shared region; uORF/altORF isoforms have "
+            "no shared region and are not evaluable."
         ),
     },
     # S2/S3 are first-class scored criteria whose evidence is nested (a biophysics
