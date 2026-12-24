@@ -27,6 +27,10 @@ _DOMAIN_FILL = "rgba(44, 160, 44, 0.45)"
 _DISORDER_FILL = "rgba(148, 163, 184, 0.55)"  # slate — intrinsically disordered
 _COIL_COLOR = "#ea580c"  # orange — coiled-coil
 _MOTIF_COLOR = "#9467bd"
+_ACCEL_COLOR = "#ea580c"  # orange — phyloP < 0 (faster than neutral)
+# The gene view's phyloP lane: values clipped to this range, drawn this tall (y units).
+_PHYLOP_CLIP = (-4.0, 8.0)
+_PHYLOP_LANE_H = 0.6
 
 _FONT_FAMILY = (
     '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif'
@@ -124,7 +128,8 @@ def build_gene_protein_figure(view: Any, collapse_domains: bool = False) -> dict
             ``domains`` (``name``/``interpro_id``/``x0``/``x1``/``isoforms``),
             ``disorder``/``coiled_coil`` (``x0``/``x1``), ``motifs`` (``name``/
             ``x0``/``x1``), ``cell_lines`` (``sample`` + ``marks`` of
-            ``residue``/``log2_ie``/``label``), and ``x_left``.
+            ``residue``/``log2_ie``/``label``), ``x_left``, and optionally
+            ``conservation`` (``x``/``phylop``/``phastcons``, None per gap).
         collapse_domains: when True, merge all domains onto a single lane
             (compact) instead of the greedy per-entry row stack.
 
@@ -516,6 +521,51 @@ def build_gene_protein_figure(view: Any, collapse_domains: bool = False) -> dict
             legend_shown = True
         _left_label("motifs (ELM)", motif_y)
         y_cur = motif_y - row_h * 0.35 - 0.13
+
+    cons = getattr(view, "conservation", None)
+    if cons and cons.get("x"):
+        lo, hi = _PHYLOP_CLIP
+        top, bot = y_cur, y_cur - _PHYLOP_LANE_H
+        scale = _PHYLOP_LANE_H / (hi - lo)
+        base = bot - lo * scale  # phyloP 0
+        xs, heights, colors, hover = [], [], [], []
+        for x, p, c in zip(cons["x"], cons["phylop"], cons["phastcons"], strict=True):
+            if p is None:  # a gap, never drawn as 0
+                continue
+            xs.append(x)
+            heights.append(min(max(p, lo), hi) * scale)
+            colors.append(_CANON_COLOR if p >= 0 else _ACCEL_COLOR)
+            pc = f"{c:.2f}" if c is not None else "n/a"
+            hover.append(f"frame residue {x}<br>phyloP {p:.2f}<br>phastCons {pc}")
+        traces.append(
+            {
+                "type": "bar",
+                "name": "phyloP (241 mammals)",
+                "x": xs,
+                "y": heights,
+                "base": base,
+                "width": 1,
+                "marker": {"color": colors, "line": {"width": 0}},
+                "hovertext": hover,
+                "hoverinfo": "text",
+                "legendgroup": "phylop",
+            }
+        )
+        shapes.append(
+            {
+                "type": "line",
+                "xref": "x",
+                "yref": "y",
+                "x0": cons["x"][0] - 0.5,
+                "x1": cons["x"][-1] + 0.5,
+                "y0": base,
+                "y1": base,
+                "line": {"color": "#cbd5e1", "width": 1},
+                "layer": "below",
+            }
+        )
+        _left_label("conservation (phyloP)", (top + bot) / 2)
+        y_cur = bot - 0.13
 
     # ── Per-cell-line initiation lanes (each isoform's start, dot sized by IE) ──
     y_bottom = y_cur - 0.1

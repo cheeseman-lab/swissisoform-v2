@@ -392,7 +392,7 @@ def create_app() -> Flask:
 
         # Uploaded-VCF markers are not drawn here: the scan lives in the browser,
         # and gene_overlay.js adds them to both figures before the first render.
-        view = _make_gene_protein_view(gene)
+        view = _make_gene_protein_view(gene, data_dir() / "conservation_views.parquet")
         gene_fig = build_gene_protein_figure(view)
         gene_fig_collapsed = build_gene_protein_figure(view, collapse_domains=True)
 
@@ -523,7 +523,11 @@ def create_app() -> Flask:
             region_name_cap=_region_noun(iso, cap=True),
             canonical_length_aa=iso.canonical_len,
             isoform_length_aa=iso.isoform_len,
-            conservation_figure=build_conservation_figure(cons["residues"]) if cons else None,
+            conservation_figure=(
+                build_conservation_figure(cons["residues"], _conservation_means(iso))
+                if cons
+                else None
+            ),
             species_tree_figure=build_species_tree_figure(cons["species_tree"]) if cons else None,
         )
 
@@ -1071,7 +1075,7 @@ def _isoform_x_offset(
     return canonical_len - isoform_len if has_shared and canonical_len else 0
 
 
-def _make_gene_protein_view(gene: Any) -> types.SimpleNamespace:
+def _make_gene_protein_view(gene: Any, cons_path: Path | None = None) -> types.SimpleNamespace:
     """Residue-frame combined view consumed by ``build_gene_protein_figure``.
 
     One canonical bar (residues ``1..canonical_len``) plus one bar per isoform,
@@ -1087,7 +1091,9 @@ def _make_gene_protein_view(gene: Any) -> types.SimpleNamespace:
     no shared region (``offset = 0``, whole isoform shaded).
 
     Variants / domains / disorder / coil / motifs / cell-line starts are mapped
-    into that frame and deduplicated across isoforms.
+    into that frame and deduplicated across isoforms. With *cons_path* (the staged
+    ``conservation_views.parquet``), per-residue conservation too: see
+    :func:`_gene_conservation`.
     """
     can_len = int(getattr(gene, "canonical_len", 0) or 0)
     bars: list[dict[str, Any]] = []
@@ -1097,6 +1103,7 @@ def _make_gene_protein_view(gene: Any) -> types.SimpleNamespace:
     coil_iv: list[tuple[int, int]] = []
     motifs: dict[tuple, dict[str, Any]] = {}
     cell_by_sample: dict[str, list] = {}
+    cons_sources: list[tuple[bool, int, dict[str, Any]]] = []
     # Representative canonical-start IE per sample (max non-null over the gene's
     # isoform rows — rows sharing a canonical Tid carry identical values; max is
     # a stable pick when isoforms map to different canonical Tids).
@@ -1150,6 +1157,23 @@ def _make_gene_protein_view(gene: Any) -> types.SimpleNamespace:
             }
         )
         x_left = min(x_left, float(x0))
+
+        if cons_path is not None and has_shared and float(offset).is_integer():
+            cons = conservation_views_for_isoform(cons_path, iso.tis_id)
+            if cons and (cons.get("residues") or {}).get("status") == "ok":
+                res = cons["residues"]
+                n_res = len(res["tracks"].get("phylop") or [])
+                # An extension's view is over the isoform: residue r sits at r + offset.
+                # A truncation's is over its own canonical, whose residue r is isoform
+                # residue r - (n_res - iso_len): the bar's offset carries any shift
+                # from that canonical to the gene's.
+                shift = int(offset)
+                if res.get("frame") == "canonical":
+                    shift -= n_res - iso_len
+                rec = orf_index.by_tis_id(iso.tis_id) if orf_index else None
+                own = getattr(rec, "canonical_per_tid_length", None)
+                on_gene_canonical = own is None or int(own) == can_len
+                cons_sources.append((on_gene_canonical, shift, res["tracks"]))
 
         # Classified InterProScan features in isoform-residue space, offset into
         # the canonical frame. (Classify directly rather than via the full
@@ -1312,6 +1336,7 @@ def _make_gene_protein_view(gene: Any) -> types.SimpleNamespace:
         for m in t["marks"]:
             m["residue"] -= 1
     x_left -= 1
+    conservation = _gene_conservation(cons_sources)
 
     return types.SimpleNamespace(
         canonical_len=can_len,
@@ -1324,7 +1349,48 @@ def _make_gene_protein_view(gene: Any) -> types.SimpleNamespace:
         motifs=motif_list,
         cell_lines=cell_lines,
         x_left=x_left,
+        conservation=conservation,
     )
+
+
+def _conservation_means(iso: Any) -> dict[str, tuple[Any, Any]]:
+    """The run's unique / shared region means per track, as the evidence cards report them."""
+    raw = getattr(iso, "raw", None) or {}
+    return {
+        t: (
+            raw.get(f"isoform_conservation_{t}_unique_region_mean"),
+            raw.get(f"isoform_conservation_{t}_shared_region_mean"),
+        )
+        for t in ("phylop", "phastcons")
+    }
+
+
+def _gene_conservation(
+    sources: list[tuple[bool, int, dict[str, Any]]],
+) -> dict[str, list] | None:
+    """One phyloP / phastCons value per canonical-frame residue, from the isoforms' views.
+
+    *sources* is ``(own canonical is the gene's, residue shift, tracks)`` per extension
+    or truncation; uORFs and altORFs read another frame, so they are never passed.
+    Where several cover a residue, one on the gene canonical wins, then the first.
+    Positions carry the gene view's global shift (residue 1 at x=0), and a residue no
+    source covers, or covers without a value, is None (a gap, not 0). None when no
+    source has a value.
+    """
+    by_x: dict[int, tuple[float | None, float | None]] = {}
+    for _, shift, tracks in sorted(sources, key=lambda s: not s[0]):
+        phylop = tracks.get("phylop") or []
+        phastcons = tracks.get("phastcons") or []
+        for i, p in enumerate(phylop):
+            x = i + 1 + shift - 1
+            c = phastcons[i] if i < len(phastcons) else None
+            if x not in by_x or (by_x[x][0] is None and p is not None):
+                by_x[x] = (p, c)
+    if not any(p is not None for p, _ in by_x.values()):
+        return None
+    xs = list(range(min(by_x), max(by_x) + 1))
+    vals = [by_x.get(x, (None, None)) for x in xs]
+    return {"x": xs, "phylop": [p for p, _ in vals], "phastcons": [c for _, c in vals]}
 
 
 def _isoform_to_dict(iso: Isoform) -> dict[str, Any]:

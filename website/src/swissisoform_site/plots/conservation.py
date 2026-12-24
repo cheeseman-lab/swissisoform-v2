@@ -89,11 +89,16 @@ def _runs(flags: list[bool]) -> list[tuple[int, int]]:
     return out
 
 
-def build_conservation_figure(view: dict[str, Any]) -> dict[str, Any]:
+def build_conservation_figure(
+    view: dict[str, Any], means: dict[str, tuple[Any, Any]] | None = None
+) -> dict[str, Any]:
     """Per-residue PhyloP (bars) and PhastCons (line) over one ORF, unique region shaded.
 
     *view* is ``conservation_views.isoform_conservation``'s dict. Each track is a
-    legend entry, so a click on it hides or shows the track.
+    legend entry, so a click on it hides or shows the track. *means* maps ``phylop``
+    / ``phastcons`` to the run's ``(unique, shared)`` region means; each is drawn as
+    a dashed line over its region's residues, so the plot reads against the numbers
+    the evidence cards report. A None mean is not drawn.
     """
     status = view.get("status")
     tracks = view.get("tracks") or {}
@@ -108,6 +113,7 @@ def build_conservation_figure(view: dict[str, Any]) -> dict[str, Any]:
         {
             "type": "bar",
             "name": "phyloP",
+            "legendgroup": "phylop",
             "x": x,
             "y": phylop,
             "marker": {
@@ -119,6 +125,7 @@ def build_conservation_figure(view: dict[str, Any]) -> dict[str, Any]:
             "type": "scatter",
             "mode": "lines",
             "name": "phastCons",
+            "legendgroup": "phastcons",
             "x": x,
             "y": phastcons,
             "yaxis": "y2",
@@ -159,6 +166,34 @@ def build_conservation_figure(view: dict[str, Any]) -> dict[str, Any]:
                 "font": {"size": 11, "color": fill},
             }
         )
+    if unique is not None and means:
+        shared_runs = _runs([not u for u in unique])
+        for track, axis, color, label in (
+            ("phylop", "y", _CANON_COLOR, "phyloP"),
+            ("phastcons", "y2", _PHASTCONS_COLOR, "phastCons"),
+        ):
+            pair = means.get(track) or (None, None)
+            for region, value, runs in (
+                (noun, pair[0], _runs(list(unique))),
+                ("shared region", pair[1], shared_runs),
+            ):
+                if not isinstance(value, int | float) or value != value:  # None or NaN
+                    continue
+                for a, b in runs:
+                    traces.append(
+                        {
+                            "type": "scatter",
+                            "mode": "lines",
+                            "x": [a - 0.5, b + 0.5],
+                            "y": [value, value],
+                            "yaxis": axis,
+                            "line": {"color": color, "width": 1.5, "dash": "dash"},
+                            "name": f"{label} region mean",
+                            "legendgroup": track,  # hidden with its track
+                            "showlegend": False,
+                            "hovertemplate": f"{region} mean {label} {value:.2f}<extra></extra>",
+                        }
+                    )
     notes = []
     for label, values in (("phyloP", phylop), ("phastCons", phastcons)):
         n_missing = sum(v is None for v in values)
