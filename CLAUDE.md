@@ -68,7 +68,8 @@ All Ribo-TISH filtering (counts, significance, dedup, canonical imputation, star
 | Variant effect | `modules/varianteffect.py` | SiteModule | Per-variant ESM-C masked-marginal ΔLLR (frame-aware) + AlphaMissense, aggregated over the unique region |
 | PLM VEP | `plm/module.py` | SiteModule | ESM-C per-residue constraint from cached `logP(wt)`, unique vs shared region enrichment |
 | SAE features | `plm/sae.py`, `plm/sae_module.py`, `plm/atlas.py` | SiteModule | Top-K SAE on the ESM-C residual stream (default 6B layer 60), features differentially active in unique vs shared region, with ESM-Atlas term labels (aligned only for 6B) |
-| Structure | `structure/module.py` | SiteModule | Cached fold lookups (colabfold-cuda models; ESMFold2-Fast default) for canonical + isoform: diff-region pLDDT, TM-score, shared-region RMSD, contacts |
+| Structure | `structure/module.py` | SiteModule | Cached fold lookups (colabfold-cuda models; ESMFold2-Fast default) for canonical + isoform: diff-region pLDDT, TM-score, shared-region RMSD (single fit, and per shared rigid block: P2 scores the max over blocks), contacts |
+| Rigid blocks | `structure/rigid.py`, `layers/rigid.py` | Layer module (RIGID step, after FOLD) | Per structure: residues with pLDDT ≥ `rigid_plddt_min` grouped by PAE (edges below `rigid_pae_edge_max`, greedy modularity, communities with a confident mean PAE between them merged back, blocks with mean internal PAE ≥ `rigid_block_pae_max` dropped as chains rather than rigid units). Blocks are where the model is sure of the arrangement; compare superposes each shared block on its own |
 | Secondary structure | `structure/sse.py` | (in Structure) | P-SEA helix/strand elements with per-type length floors (`MIN_LENGTH = {helix: 5, strand: 3}`), each tagged `unique` / `shared` / `spans` |
 | Core identity, initiation context | `modules/core_identity.py`, `modules/initiation_context.py` | SiteModule | TIS metadata |
 | GeneRef | `modules/generef.py` | Gene-level | External reference context, not diffed |
@@ -87,7 +88,7 @@ Folds all run through colabfold-cuda's C++/CUDA binaries (`structure/colabfold.p
 ```
 CATALOG (start list → genes, ORFs, proteins, peptides, generef; protein chunks + gene shards)
   ├─ per protein chunk: BIOPHYSICS MOTIFS STABILITY LOCALIZATION SIGNALP TARGETP DOMAINS
-  ├─ per protein chunk: GPU_CACHED → ESMC → SAE, FOLD → SSE; GPU_CHUNK (→ PROT_ANNOT), GPU_ALL (→ COMPARE)
+  ├─ per protein chunk: GPU_CACHED → ESMC → SAE, FOLD → SSE, RIGID; GPU_CHUNK (→ PROT_ANNOT), GPU_ALL (→ COMPARE)
   ├─ MASSSPEC_SEARCH (dataset × peptide chunk) → MASSSPEC_COLLECT (PSMs + every protein's digest)
   ├─ per protein chunk: PROT_ANNOT (one row per protein from its own layers)
   ├─ per gene shard: VARIANTS (+ AlphaMissense) INITIATION CONSERVATION CONSERVATIONFRAME
@@ -96,7 +97,7 @@ CATALOG (start list → genes, ORFs, proteins, peptides, generef; protein chunks
 
 Each module writes only its own **layer** (`src/swissisoform/layers/`): `FeatureData` / `TrackData` / `VariantData` / `ScalarData` / `PairData` rows keyed by `protein_hash`, genome position or site, through `LayerStore`, with a status per key (`ok` / `no_data` / `not_run`). No module reads another module's output.
 
-- **`prot_annot.parquet`** (`layers/prot_annot.py`): one row per protein with its identity (genes, TIS ids, roles), each protein module's dict (JSON, plus readable scalar columns and a status), its mass-spec digest with PSM evidence and `searched` flags, and its ESM-C / SAE / fold / SSE status. Genome-keyed layers stay out (they describe a locus, not a protein).
+- **`prot_annot.parquet`** (`layers/prot_annot.py`): one row per protein with its identity (genes, TIS ids, roles), each protein module's dict (JSON, plus readable scalar columns and a status), its mass-spec digest with PSM evidence and `searched` flags, and its ESM-C / SAE / fold / SSE / rigid-block status. Genome-keyed layers stay out (they describe a locus, not a protein).
 - **COMPARE** reads protein modules from `prot_annot` and site-level layers directly (`compare/layered.py`, `workflow/steps.py:compare_shard`), and holds every canonical-vs-isoform rule. Mass spec's ORF logic (diagnostic peptides, uniqueness, validation) is `compare/massspec.py:MassSpecCompare`.
 - **GPU results are process outputs** (`workflow/gpu.py`, `swissiso gpu link|merge|persist`): GPU_CACHED links each chunk's entries from the shared cache into a root and counts what is missing; ESMC / SAE / FOLD run only on chunks with missing entries, each writing a root of its own (and putting what it computed into the shared cache); GPU_CHUNK overlays them per chunk and GPU_ALL across chunks. Consumers read their root through `SWISSISO_GPU_CACHE`. `--gpu false` runs no GPU step: the roots hold what the cache has.
 - **FASTA-only:** `--select 'fasta /abs/path.fa'` builds a protein-only catalog (`write_fasta_catalog`): no shards or peptides, so COLLECT publishes `prot_annot.parquet` alone, with `input_labels` from the FASTA headers.

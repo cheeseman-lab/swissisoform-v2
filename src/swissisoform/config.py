@@ -88,11 +88,22 @@ class StructureConfig:
         backend: Folding backend (one of structure.fold.BACKENDS; 'ef2-fast' default).
         device: Compute device ('cuda' or 'cpu').
         batch_size: Number of sequences per prediction batch.
+        rigid_plddt_min: pLDDT (0-1) a residue needs to join a rigid block.
+        rigid_pae_edge_max: PAE (Å) below which two residues are joined.
+        rigid_min_block: Fewest residues in a rigid block, per structure and shared.
+        rigid_resolution: Greedy-modularity resolution of the block split.
+        rigid_block_pae_max: Mean internal PAE (Å) below which a block counts as rigid.
     """
 
     backend: str = "ef2-fast"
     device: str = "cuda"
     batch_size: int = 4
+    # Rigid blocks (structure/rigid.py): per-structure, so a change means `--rerun rigid`.
+    rigid_plddt_min: float = 0.70
+    rigid_pae_edge_max: float = 5.0
+    rigid_min_block: int = 20
+    rigid_resolution: float = 1.0
+    rigid_block_pae_max: float = 10.0
 
 
 # Filename of the per-run sidecar recording the ScoringConfig a run was scored

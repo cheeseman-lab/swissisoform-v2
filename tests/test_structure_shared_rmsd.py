@@ -248,7 +248,15 @@ def _struct_ann(**over):
     base = {
         "status": "ok",
         "rmsd_shared_status": "ok",
-        "rmsd_shared": 3.0,
+        "rmsd_shared": 9.0,  # the single fit: context only, never scored
+        "rmsd_shared_block_status": "ok",
+        "rmsd_shared_block": 3.0,
+        "shared_n_blocks": 2,
+        "shared_block_frac": 0.8,
+        "shared_block_hits": [
+            {"pos": 10, "end": 60, "n": 50, "rmsd": 3.0},
+            {"pos": 70, "end": 115, "n": 46, "rmsd": 0.4},
+        ],
         "tm_score_shared": 0.6,
         "shared_region_len": 120,
         "plddt_shared_mean_isoform": 0.85,
@@ -274,14 +282,20 @@ class TestF7Score:
 
     def test_no_shared_region_is_none(self):
         r = p2_shared_rmsd.score(
-            _FakeSite(_struct_ann(rmsd_shared_status="no_shared_region", rmsd_shared=None)),
+            _FakeSite(
+                _struct_ann(rmsd_shared_block_status="no_shared_region", rmsd_shared_block=None)
+            ),
             self.cfg,
         )
         assert r.value is None
 
     def test_unverified_alignment_is_none(self):
         r = p2_shared_rmsd.score(
-            _FakeSite(_struct_ann(rmsd_shared_status="unverified_alignment", rmsd_shared=None)),
+            _FakeSite(
+                _struct_ann(
+                    rmsd_shared_block_status="unverified_alignment", rmsd_shared_block=None
+                )
+            ),
             self.cfg,
         )
         assert r.value is None
@@ -299,13 +313,23 @@ class TestF7Score:
         assert "confidently folded" in r.reason
 
     def test_high_confidence_over_threshold_is_true(self):
-        r = p2_shared_rmsd.score(_FakeSite(_struct_ann(rmsd_shared=3.0)), self.cfg)
+        r = p2_shared_rmsd.score(_FakeSite(_struct_ann(rmsd_shared_block=3.0)), self.cfg)
         assert r.value is True
-        assert "RMSD 3.00" in r.reason
+        assert "RMSD 3.00" in r.reason and "isoform 10-60" in r.reason
 
     def test_high_confidence_under_threshold_is_false(self):
-        r = p2_shared_rmsd.score(_FakeSite(_struct_ann(rmsd_shared=0.8)), self.cfg)
+        r = p2_shared_rmsd.score(_FakeSite(_struct_ann(rmsd_shared_block=0.8)), self.cfg)
         assert r.value is False
+
+    def test_scores_the_block_rmsd_not_the_single_fit(self):
+        ann = _struct_ann(rmsd_shared=12.0, rmsd_shared_block=0.5)
+        assert p2_shared_rmsd.score(_FakeSite(ann), self.cfg).value is False
+
+    def test_no_pae_or_no_rigid_block_is_none(self):
+        for st in ("no_pae", "no_rigid_block"):
+            ann = _struct_ann(rmsd_shared_block_status=st, rmsd_shared_block=None)
+            r = p2_shared_rmsd.score(_FakeSite(ann), self.cfg)
+            assert r.value is None and st in r.reason
 
     def test_name_is_stable(self):
         r = p2_shared_rmsd.score(_FakeSite(_struct_ann()), self.cfg)

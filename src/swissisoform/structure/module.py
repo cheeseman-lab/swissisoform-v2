@@ -33,6 +33,7 @@ from swissisoform.structure.fold import (
     load_cache,
     protein_hash,
 )
+from swissisoform.structure.rigid import MIN_BLOCK, rigid_blocks, rigid_params
 from swissisoform.structure.sse import annotate_sse, classify_elements, sse_elements
 
 logger = logging.getLogger(__name__)
@@ -59,6 +60,16 @@ class StructureModule:
         "structure_tm_score_shared",
         "structure_shared_region_len",
         "structure_rmsd_shared_status",
+        # Shared-region RMSD per rigid block (structure/rigid.py): each block both
+        # folds share is superposed on its own, so domains whose arrangement the
+        # model is unsure of are never fitted together. The headline is the max
+        # over blocks; the hits give each block's range, size and RMSD.
+        "structure_rmsd_shared_block",
+        "structure_shared_block_len",
+        "structure_shared_block_frac",
+        "structure_shared_n_blocks",
+        "structure_shared_block_hits",
+        "structure_rmsd_shared_block_status",
         "structure_ptm_isoform",
         "structure_ptm_canonical",
         "structure_pae_diff_vs_diff",
@@ -95,6 +106,7 @@ class StructureModule:
         backend: str = DEFAULT_BACKEND,
         load_fold: Callable[[str], dict[str, Any] | None] | None = None,
         load_sse: Callable[[str], str | None] | None = None,
+        load_blocks: Callable[[str], list[list[int]] | None] | None = None,
     ) -> None:
         """Initialize the module.
 
@@ -107,12 +119,16 @@ class StructureModule:
                 fold cache. Compare passes the ``fold`` layers' reader.
             load_sse: ``protein_hash -> P-SEA string``; default assigns it from
                 the fold's CIF. Compare passes the ``sse`` layer's reader.
+            load_blocks: ``protein_hash -> rigid blocks``; default splits the
+                fold's pLDDT and PAE. Compare passes the ``rigid`` layer's reader.
         """
         self.config = config
         self.cache_dir = Path(cache_dir)
         self.backend = backend
         self._load_fold = load_fold or (lambda h: load_cache(h, self.cache_dir, self.backend))
         self._load_sse = load_sse
+        self._load_blocks = load_blocks
+        self._rigid = rigid_params(config.structure if config else None)
 
     def _assign(self, protein: str, entry: dict[str, Any] | None) -> str | None:
         if not entry:
@@ -120,6 +136,14 @@ class StructureModule:
         if self._load_sse is not None:
             return self._load_sse(protein_hash(protein))
         return annotate_sse(entry.get("cif_path"))
+
+    def _blocks(self, protein: str, entry: dict[str, Any] | None) -> list[list[int]] | None:
+        if not entry:
+            return None
+        if self._load_blocks is not None:
+            return self._load_blocks(protein_hash(protein))
+        plddt = (entry.get("confidence") or {}).get("plddt")
+        return rigid_blocks(plddt, load_pae(entry.get("pae_path")), **self._rigid)
 
     def _load(self, protein: str) -> dict[str, Any] | None:
         if not protein:
@@ -145,6 +169,12 @@ class StructureModule:
             "tm_score_shared": None,
             "shared_region_len": None,
             "rmsd_shared_status": reason,
+            "rmsd_shared_block": None,
+            "shared_block_len": None,
+            "shared_block_frac": None,
+            "shared_n_blocks": None,
+            "shared_block_hits": [],
+            "rmsd_shared_block_status": reason,
             "ptm_isoform": None,
             "ptm_canonical": None,
             "pae_diff_vs_diff": None,
@@ -234,6 +264,9 @@ class StructureModule:
             diff_canonical_end=getattr(dr, "canonical_end", None) if dr else None,
             orf_type=site.orf_type.value if site.orf_type else None,
             diff_region_confidence=getattr(dr, "confidence", None) if dr else None,
+            isoform_blocks=self._blocks(site.isoform_protein, iso),
+            canonical_blocks=self._blocks(site.canonical_protein, can),
+            min_block=self._rigid.get("min_block", MIN_BLOCK),
         )
         for k, v in struct_metrics.items():
             out[k] = v

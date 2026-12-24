@@ -110,6 +110,7 @@ def _massspec(store: LayerStore, h: str, df: pd.DataFrame | None) -> dict[str, A
 
 
 def _gpu(store: LayerStore, h: str) -> dict[str, Any]:
+    from swissisoform.layers.rigid import read_rigid
     from swissisoform.layers.sse import read_sse
     from swissisoform.structure.sse import MIN_LENGTH, sse_elements
 
@@ -124,6 +125,9 @@ def _gpu(store: LayerStore, h: str) -> dict[str, Any]:
     out["fold_plddt_mean"] = float(np.nanmean(plddt.column("plddt"))) if plddt is not None else None
     sse = read_sse(store, h)
     out["sse_status"] = store.status("sse", "elements", h)
+    blocks = read_rigid(store, h)
+    out["rigid_status"] = store.status("rigid", "blocks", h)
+    out["rigid_n_blocks"] = None if blocks is None else len(blocks)
     elements = sse_elements(sse, min_length=MIN_LENGTH) if sse is not None else None
     for kind in ("helix", "strand"):
         out[f"sse_n_{kind}"] = (

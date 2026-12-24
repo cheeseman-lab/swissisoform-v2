@@ -19,6 +19,7 @@ from swissisoform.hashing import protein_hash
 from swissisoform.layers import NOT_RUN, OK, LayerStore
 from swissisoform.layers.frame import FrameLayer
 from swissisoform.layers.initiation import KozakLayer, baseline_start
+from swissisoform.layers.rigid import read_rigid
 from swissisoform.layers.sse import read_sse
 from swissisoform.layers.variants import read_variants
 from swissisoform.modules.conservation import ConservationModule
@@ -92,6 +93,7 @@ def compare_structure(store: LayerStore, cfg: PipelineConfig, ctx: dict) -> Any:
         backend=backend,
         load_fold=lambda h: fold_from_layers(store, h),
         load_sse=lambda h: read_sse(store, h),
+        load_blocks=lambda h: read_rigid(store, h),
     )
 
 

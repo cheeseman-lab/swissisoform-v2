@@ -119,7 +119,7 @@ CRITERION_SEEDS: tuple[CriterionSeed, ...] = (
         "p1_plddt_threshold", "Differential region is confidently folded",
     ),
     CriterionSeed(
-        "P2_shared_structural_change", "isoform_structure_rmsd_shared", ">=",
+        "P2_shared_structural_change", "isoform_structure_rmsd_shared_block", ">=",
         "p2_rmsd_shared_min", "Shared core refolds",
         "Only meaningful when tx:min_shared_plddt clears its gate.",
     ),
@@ -260,6 +260,10 @@ VALIDITY_OVERRIDES: dict[str, tuple[str, ...]] = {
     # No shared region ⇒ no denominator, no retained core to compare.
     "isoform_variant_intersection_disease_enrichment_ratio": PAIRED_ORF_TYPES,
     "isoform_structure_rmsd_shared": PAIRED_ORF_TYPES,
+    "isoform_structure_rmsd_shared_block": PAIRED_ORF_TYPES,
+    "isoform_structure_shared_block_len": PAIRED_ORF_TYPES,
+    "isoform_structure_shared_block_frac": PAIRED_ORF_TYPES,
+    "isoform_structure_shared_n_blocks": PAIRED_ORF_TYPES,
     "isoform_structure_shared_region_len": PAIRED_ORF_TYPES,
     "isoform_structure_tm_score_shared": PAIRED_ORF_TYPES,
     "isoform_conservation_phylop_shared_region_mean": PAIRED_ORF_TYPES,
@@ -421,7 +425,8 @@ TAG_LABELS: dict[tuple[str, str], str] = {
     ),
     # ── P, predicted structure ─────────────────────────────────────────
     ("isoform_structure_plddt_diffregion_mean", ">="): "Differential region folds",
-    ("isoform_structure_rmsd_shared", ">="): "Shared core refolds",
+    ("isoform_structure_rmsd_shared_block", ">="): "Shared core refolds",
+    ("isoform_structure_rmsd_shared", ">="): "Shared region moves (single fit)",
     ("isoform_structure_tm_score", "<"): "Overall fold diverges",
     ("isoform_structure_sse_all_elements__len", "<"): "Little secondary structure",
     ("isoform_structure_plddt_isoform_mean", "<"): "Low-confidence fold",
