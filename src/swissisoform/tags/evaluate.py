@@ -153,7 +153,8 @@ def effective_scoring(reg: TagRegistry, base: ScoringConfig) -> ScoringConfig:
 
     **Overrides are partial, deliberately.** A criterion may consult several
     thresholds while the sweep only ever cuts its headline metric — P2 also reads
-    ``p2_min_shared_len`` and ``p2_plddt_min``, P3 also reads ``p3_min_sse_plddt``.
+    ``p2_min_shared_len``, ``p2_block_len_min`` and ``p2_block_frac_min``, P3 also
+    reads ``p3_min_sse_plddt``.
     Those are *gates*, not the criterion's cutoff, and calibrating a gate against
     the distribution of the quantity it does not gate would be meaningless. They
     stay at their ``base`` values under every registry version.

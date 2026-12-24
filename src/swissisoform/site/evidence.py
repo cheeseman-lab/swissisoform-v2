@@ -1132,8 +1132,8 @@ CRITERIA: dict[str, dict[str, Any]] = {
             "mostly reflects domain placement; read it only as context. Always cite "
             "pTM (ptm_isoform / ptm_canonical) alongside any RMSD claim, and never "
             "say the isoform 'remodels' the core when shared_block_frac is low. "
-            "Only scored when both structures are confidently folded (min "
-            "shared-region pLDDT ≥ 0.70) and both have PAE; uORF/altORF isoforms have "
+            "Only scored when both folds have PAE and the shared blocks cover at "
+            "least 40 residues or half the shared region; uORF/altORF isoforms have "
             "no shared region and are not evaluable."
         ),
     },

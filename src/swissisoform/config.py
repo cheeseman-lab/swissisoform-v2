@@ -174,9 +174,11 @@ class ScoringConfig:
             call a significant structural change in the retained region.
         p2_min_shared_len: P2 guard — minimum shared-region length (aa) below
             which the RMSD is too noisy to score (criterion → None).
-        p2_plddt_min: P2 confidence gate — minimum of the two per-side mean
-            shared-region pLDDTs required before the RMSD is trusted (a floppy
-            low-confidence region must not read as a structural change).
+        p2_block_len_min: P2 coverage gate — residues the shared rigid blocks
+            must cover (``shared_block_len``) before the RMSD is trusted.
+        p2_block_frac_min: P2 coverage gate, alternative — fraction of the shared
+            region the blocks must cover. Either one passing is enough, so a long
+            shared region with a real disordered tail still scores on its domain.
     """
 
     min_cell_lines: int = 3
@@ -237,7 +239,8 @@ class ScoringConfig:
     # to be picked from the genome-wide distribution (near-zero spike + tail).
     p2_rmsd_shared_min: float = 2.0  # CALIBRATE ON GENOME-WIDE RUN — provisional
     p2_min_shared_len: int = 20  # CALIBRATE ON GENOME-WIDE RUN — provisional
-    p2_plddt_min: float = 0.70  # CALIBRATE ON GENOME-WIDE RUN — provisional
+    p2_block_len_min: int = 40  # CALIBRATE ON GENOME-WIDE RUN — provisional
+    p2_block_frac_min: float = 0.5  # CALIBRATE ON GENOME-WIDE RUN — provisional
     # P3 secondary structure in the differential region. BOTH must hold for an
     # element to count: length (a helix turn is ~3.6 residues, so 6+ is a real
     # element rather than a geometric blip) AND its own mean pLDDT — secondary

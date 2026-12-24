@@ -253,6 +253,7 @@ def _struct_ann(**over):
         "rmsd_shared_block": 3.0,
         "shared_n_blocks": 2,
         "shared_block_frac": 0.8,
+        "shared_block_len": 96,
         "shared_block_hits": [
             {"pos": 10, "end": 60, "n": 50, "rmsd": 3.0},
             {"pos": 70, "end": 115, "n": 46, "rmsd": 0.4},
@@ -305,12 +306,23 @@ class TestF7Score:
         assert r.value is None
         assert "too short" in r.reason
 
-    def test_low_confidence_is_none(self):
-        r = p2_shared_rmsd.score(
-            _FakeSite(_struct_ann(plddt_shared_mean_isoform=0.55)), self.cfg
-        )
+    def test_low_coverage_is_none(self):
+        ann = _struct_ann(shared_block_len=20, shared_block_frac=0.08, shared_region_len=245)
+        r = p2_shared_rmsd.score(_FakeSite(ann), self.cfg)
         assert r.value is None
-        assert "confidently folded" in r.reason
+        assert "cover too little" in r.reason
+
+    def test_coverage_by_length_or_fraction(self):
+        # A confident domain in a long, partly disordered shared region still scores.
+        by_len = _struct_ann(shared_block_len=150, shared_block_frac=0.33, shared_region_len=450)
+        assert p2_shared_rmsd.score(_FakeSite(by_len), self.cfg).value is True
+        # A short shared region mostly covered scores though under the length floor.
+        by_frac = _struct_ann(shared_block_len=30, shared_block_frac=0.75, shared_region_len=40)
+        assert p2_shared_rmsd.score(_FakeSite(by_frac), self.cfg).value is True
+
+    def test_low_mean_plddt_no_longer_gates(self):
+        ann = _struct_ann(plddt_shared_mean_isoform=0.55)
+        assert p2_shared_rmsd.score(_FakeSite(ann), self.cfg).value is True
 
     def test_high_confidence_over_threshold_is_true(self):
         r = p2_shared_rmsd.score(_FakeSite(_struct_ann(rmsd_shared_block=3.0)), self.cfg)
