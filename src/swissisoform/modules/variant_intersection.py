@@ -354,10 +354,12 @@ class VariantIntersectionModule:
                 for g in gains:
                     g["relative_to"] = relative
                 tagged["start_gains"] = gains
-                # Canonical-frame validation called a 5'UTR base "intronic"; it isn't.
-                tagged["consequence"] = (
-                    variantclass.UTR5_START_GAIN if gains else variantclass.UTR5_VARIANT
-                )
+                # Validation calls any base off the ORF "intronic"; a 5'UTR base isn't.
+                # An indel reaching the start keeps its ORF-frame call (start_lost).
+                term = variantclass.UTR5_START_GAIN if gains else variantclass.UTR5_VARIANT
+                for field in ("consequence", "isoform_consequence"):
+                    if tagged.get(field) in (None, "intronic"):
+                        tagged[field] = term
                 utr["n_in_5utr"] += 1
                 for outcome in {g["outcome"] for g in gains}:
                     utr[f"n_start_gain_{outcome}"] += 1

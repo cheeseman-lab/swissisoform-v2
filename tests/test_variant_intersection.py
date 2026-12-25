@@ -393,7 +393,14 @@ class TestUpstreamOfTheStart:
 
     @staticmethod
     def _var(pos: int, ref: str, alt: str) -> dict:
-        return dict(_hit(pos), ref=ref, alt=alt, consequence="intronic", protein_pos=None)
+        return dict(
+            _hit(pos),
+            ref=ref,
+            alt=alt,
+            consequence="intronic",
+            isoform_consequence="intronic",
+            protein_pos=None,
+        )
 
     def test_utr_variants_kept_and_classified(self):
         from swissisoform.variantclass import UTR5_START_GAIN, UTR5_VARIANT
@@ -423,11 +430,24 @@ class TestUpstreamOfTheStart:
         assert gain["start_gains"] == [
             {"frame": 0, "outcome": "extension", "distance": 12, "relative_to": "orf"}
         ]
+        assert gain["isoform_consequence"] == UTR5_START_GAIN
         assert by_pos[111]["consequence"] == UTR5_VARIANT and by_pos[111]["start_gains"] == []
+        assert by_pos[111]["isoform_consequence"] == UTR5_VARIANT
         kozak = by_pos[203]
         assert kozak["in_5utr"] is False and kozak["in_isoform_unique"] is True
         assert kozak["canonical_kozak_effect"]["effect"] == "weakened"
         assert kozak["canonical_kozak_effect"]["minus3"] == ["A", "C"]
+
+    def test_utr_hit_keeps_an_orf_frame_call(self):
+        from swissisoform.variantclass import UTR5_VARIANT
+
+        hit = self._var(111, "C", "G")
+        hit["isoform_consequence"] = "start_lost"  # e.g. a deletion running into the start
+        site, skeletons = self._site([hit])
+        out = VariantIntersectionModule(self._validator(), skeletons).annotate_site(site)
+        (h,) = out["hits"]
+        assert h["in_5utr"] is True
+        assert h["isoform_consequence"] == "start_lost" and h["consequence"] == UTR5_VARIANT
 
     def test_utr_variants_do_not_reach_the_region_counts(self):
         hits = [self._var(105, "C", "T"), self._var(111, "C", "G")]
