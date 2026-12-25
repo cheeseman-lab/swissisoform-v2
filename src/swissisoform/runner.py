@@ -321,13 +321,15 @@ def _load_generef() -> dict[str, dict] | None:
     return None
 
 
-def _gene_locus(gene) -> tuple[str, int, int] | None:
+def _gene_locus(gene, skeletons: dict | None = None) -> tuple[str, int, int] | None:
     """``(chrom, start, end)`` bounding box over a gene's canonical + isoform ORFs.
 
     Covers the canonical CDS and every isoform ORF — including 5′ extensions —
-    so the gnomAD fetch can pull variants by position (flag B), recovering those
-    VEP attributed to an overlapping gene. ``None`` when no genomic intervals or
-    chrom are available (e.g. skeleton not loaded).
+    so the variant fetch can pull variants by position (flag B), recovering those
+    a database attributed to an overlapping gene. With *skeletons*, the box also
+    reaches each ORF's transcript 5' end, so its 5'UTR is fetched the same way.
+    ``None`` when no genomic intervals or chrom are available (e.g. skeleton not
+    loaded).
     """
     chrom: str | None = None
     intervals: list[tuple[int, int]] = list(gene.canonical_orf_exons or [])
@@ -336,6 +338,13 @@ def _gene_locus(gene) -> tuple[str, int, int] | None:
             chrom = getattr(s, "chrom", None)
         intervals.extend(s.orf_exons or [])
         intervals.extend(s.canonical_orf_exons or [])
+        sk = (skeletons or {}).get(s.transcript_id)
+        if sk is not None and sk.exons and s.orf_exons:
+            # The 5'UTR runs from the transcript's 5' end to the ORF.
+            if sk.strand == "+":
+                intervals.append((sk.exons[0][0], s.orf_exons[0][0]))
+            else:
+                intervals.append((s.orf_exons[-1][1], sk.exons[-1][1]))
     if not chrom or not intervals:
         return None
     return chrom, min(a for a, _ in intervals), max(b for _, b in intervals)
@@ -357,11 +366,16 @@ def fetch_gene_clinical(
         logger.warning("Clinical fetch failed for %s: %s", gene_name, e)
 
 
-def fetch_clinical(clinical_mod: ClinicalModule, genes: list) -> None:
+def fetch_clinical(
+    clinical_mod: ClinicalModule, genes: list, skeletons: dict | None = None
+) -> None:
     """Fill *clinical_mod*'s per-gene cache with each gene's validated variants."""
     for gene in genes:
         fetch_gene_clinical(
-            clinical_mod, gene.gene_name, gene.canonical_transcript_id, _gene_locus(gene)
+            clinical_mod,
+            gene.gene_name,
+            gene.canonical_transcript_id,
+            _gene_locus(gene, skeletons),
         )
 
 
@@ -393,7 +407,7 @@ def build_pipeline(cfg, preds, ref, genes, skip: set[str]) -> AnnotationPipeline
         protein_mods.append(MassSpecCompare(validated_peptides=preds["pepquery"]))
     if "clinical" not in skip:
         clinical_mod = ClinicalModule(cfg, validator=validator)
-        fetch_clinical(clinical_mod, genes)
+        fetch_clinical(clinical_mod, genes, getattr(ref, "exon_skeletons", None))
         protein_mods.append(clinical_mod)
     if "localization" not in skip:
         protein_mods.append(LocalizationModule(cfg, predictions=preds["deeploc"]))
@@ -414,7 +428,11 @@ def build_pipeline(cfg, preds, ref, genes, skip: set[str]) -> AnnotationPipeline
     if "conservation_frame" not in skip:
         site_mods.append(ConservationFrameModule(cfg))
     if "variant_intersection" not in skip:
-        site_mods.append(VariantIntersectionModule(validator=validator))
+        site_mods.append(
+            VariantIntersectionModule(
+                validator=validator, skeletons=getattr(ref, "exon_skeletons", None)
+            )
+        )
     if "plm_vep" not in skip:
         site_mods.append(PLMVEPModule(cfg))
     if "sae" not in skip:

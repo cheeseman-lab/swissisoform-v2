@@ -13,6 +13,8 @@ variant resolved against it can still be classified by length alone.
 
 from __future__ import annotations
 
+from swissisoform.variantclass import UTR5_START_GAIN, UTR5_VARIANT
+
 # Terms the gene figure knows how to draw (plots/protein.py). Anything outside this
 # set lands in a generic row, so new terms must be added to both.
 FRAMESHIFT = "frameshift_variant"
@@ -24,6 +26,9 @@ SYNONYMOUS = "synonymous_variant"
 INFRAME_DELETION = "inframe_deletion"
 INFRAME_INSERTION = "inframe_insertion"
 OTHER = "other"
+# 5'UTR terms (issue #34), spelled once in variantclass and re-exported here. The
+# figure does not draw them yet, so they land in the generic row.
+UTR5_TERMS = (UTR5_START_GAIN, UTR5_VARIANT)
 
 _NO_SEQUENCE = "no coding sequence in the index"
 

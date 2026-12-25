@@ -726,3 +726,222 @@ def null_result(validated: bool) -> dict[str, Any]:
         "note": "",
         "validated": validated,
     }
+
+
+# ---------------------------------------------------------------------------
+# Upstream effects: what a variant on the transcript does to a start it sits near
+# ---------------------------------------------------------------------------
+#
+# These read the *transcript's* spliced mRNA (5'UTR + CDS + 3'UTR), not one ORF's
+# coding sequence, because what a 5'UTR variant does depends on starts and stops
+# it is not inside: a new ATG upstream, the Kozak bases flanking a start, a uORF
+# stop that decides whether the uORF reaches the main start.
+
+#: SO:0001988, a new ATG in the 5'UTR.
+UTR5_START_GAIN = "5_prime_UTR_premature_start_codon_gain_variant"
+#: SO:0001623, any other 5'UTR change.
+UTR5_VARIANT = "5_prime_UTR_variant"
+
+_STOPS = frozenset({"TAA", "TAG", "TGA"})
+
+
+class MrnaEdit:
+    """A variant spliced into a transcript's mRNA, with the index arithmetic it implies.
+
+    ``lo`` is the first changed mRNA index; ``ref_len`` bases there become ``alt``.
+    A pure insertion has ``ref_len == 0`` and inserts before ``lo``.
+    """
+
+    __slots__ = ("alt", "alt_mrna", "lo", "ref_len")
+
+    def __init__(self, mrna: str, lo: int, ref_len: int, alt: str) -> None:
+        """Splice *alt* over ``mrna[lo : lo + ref_len]``."""
+        self.lo = lo
+        self.ref_len = ref_len
+        self.alt = alt
+        self.alt_mrna = mrna[:lo] + alt + mrna[lo + ref_len :]
+
+    @property
+    def hi(self) -> int:
+        """One past the last changed reference index."""
+        return self.lo + self.ref_len
+
+    def shift(self, idx: int) -> int | None:
+        """Where reference index *idx* lands in the alt mRNA; None if it was deleted."""
+        if idx < self.lo:
+            return idx
+        if idx >= self.hi:
+            return idx + len(self.alt) - self.ref_len
+        return None
+
+    def touches(self, lo: int, hi: int) -> bool:
+        """Whether the edit changes any reference base in ``[lo, hi)``."""
+        if self.ref_len == 0:  # an insertion lands between lo - 1 and lo
+            return lo < self.lo < hi
+        return self.lo < hi and lo < self.hi
+
+
+def apply_to_mrna(
+    *, pos_map: dict[int, int], mrna: str, strand: str, genomic_pos: int, ref: str, alt: str
+) -> MrnaEdit | str | None:
+    """Splice a VCF allele into a transcript's mRNA.
+
+    Args:
+        pos_map: 1-based genomic position → 0-based mRNA index over the transcript's
+            exons (:func:`position_map` on the full exon structure).
+        mrna: The transcript's spliced sequence in mRNA order.
+        strand: ``"+"`` or ``"-"``.
+        genomic_pos: 1-based VCF ``POS``.
+        ref: Reference allele, plus-strand.
+        alt: Alternate allele, plus-strand.
+
+    Returns:
+        The edit; ``None`` when any changed base is off the transcript's exons (intronic
+        or outside it); ``"reference_mismatch"`` when REF disagrees with the mRNA.
+    """
+    if not pos_map or not mrna:
+        return None
+    span_start, ref_changed, alt_changed = coords.changed_bases(genomic_pos, ref, alt)
+    alt_bases = _revcomp(alt_changed) if strand == "-" else alt_changed
+    if ref_changed:
+        idx = [pos_map.get(p) for p in range(span_start, span_start + len(ref_changed))]
+        if any(i is None for i in idx):
+            return None
+        lo = min(idx)  # type: ignore[type-var]
+        if max(idx) - lo + 1 != len(idx):  # the span crosses a splice junction
+            return None
+        ref_bases = _revcomp(ref_changed) if strand == "-" else ref_changed
+        if mrna[lo : lo + len(ref_bases)] != ref_bases:
+            return "reference_mismatch"
+        return MrnaEdit(mrna, lo, len(ref_bases), alt_bases)
+    # A pure insertion: both genomic neighbours must be exonic and adjacent in mRNA.
+    left, right = pos_map.get(span_start - 1), pos_map.get(span_start)
+    if left is None or right is None or abs(left - right) != 1:
+        return None
+    return MrnaEdit(mrna, max(left, right), 0, alt_bases)
+
+
+def _first_stop(seq: str, start: int) -> int | None:
+    """Index of the first in-frame stop codon reading from *start*; None if none."""
+    for i in range(start, len(seq) - 2, 3):
+        if seq[i : i + 3] in _STOPS:
+            return i
+    return None
+
+
+def orf_outcome(seq: str, start: int, main_start: int) -> str:
+    """Where an ORF opened at *start* ends relative to a downstream *main_start*.
+
+    ``ends_before_main`` when its stop completes before the main start;
+    ``in_frame_with_main`` when it reads into the main start in frame (an
+    N-terminal extension); ``overlaps_main`` when it runs past it in another frame.
+    """
+    stop = _first_stop(seq, start)
+    if stop is not None and stop + 3 <= main_start:
+        return "ends_before_main"
+    return "in_frame_with_main" if (main_start - start) % 3 == 0 else "overlaps_main"
+
+
+#: A new upstream ATG's outcome, named for what it makes of the ORF it precedes.
+_GAIN_OUTCOME = {
+    "ends_before_main": "uorf",
+    "in_frame_with_main": "extension",
+    "overlaps_main": "overlapping_uorf",
+}
+
+
+def _atgs(seq: str, lo: int, hi: int) -> set[int]:
+    return {i for i in range(max(lo, 0), min(hi, len(seq) - 2)) if seq[i : i + 3] == "ATG"}
+
+
+def start_gains(mrna: str, edit: MrnaEdit, orf_start: int) -> list[dict[str, Any]]:
+    """New ATGs the edit creates upstream of the start at mRNA index *orf_start*.
+
+    Each is ``{frame, outcome, distance}``: ``frame`` is ``(start - atg) % 3`` (0 is
+    in frame), ``outcome`` is ``extension`` / ``uorf`` / ``overlapping_uorf`` (see
+    :func:`orf_outcome`) and ``distance`` the nucleotides from the new ATG to the start.
+    Empty when the edit reaches the start codon or creates no ATG upstream of it.
+    """
+    main = edit.shift(orf_start)
+    if main is None or edit.touches(orf_start, orf_start + 3):
+        return []
+    # Only an ATG overlapping the edit can be new; the ones around it shift as a block.
+    before = {edit.shift(i) for i in _atgs(mrna, edit.lo - 2, edit.hi)}
+    after = _atgs(edit.alt_mrna, edit.lo - 2, edit.lo + len(edit.alt))
+    gains = []
+    for i in sorted(after - before):
+        if i + 3 > main:
+            continue
+        gains.append(
+            {
+                "frame": (main - i) % 3,
+                "outcome": _GAIN_OUTCOME[orf_outcome(edit.alt_mrna, i, main)],
+                "distance": main - i,
+            }
+        )
+    return gains
+
+
+def kozak_change(mrna: str, edit: MrnaEdit, start: int) -> dict[str, Any] | None:
+    """The edit's effect on the −3 and +4 bases of the start at mRNA index *start*.
+
+    −3 is ``start - 3`` and +4 is ``start + 3`` (the A of ATG is +1). Strength counts
+    a purine at −3 and a G at +4, Kozak's two dominant positions; ``effect`` is
+    ``strengthened`` / ``weakened`` / ``neutral`` by that count. ``ref_window`` /
+    ``alt_window`` are the 13-nt windows (−9..+4) when the transcript has them.
+    None when neither base changes, or when the edit reaches the start codon itself
+    (a start-codon change is the classifier's ``start_lost``).
+    """
+    if edit.touches(start, start + 3):
+        return None
+    new = edit.shift(start)
+    if new is None:
+        return None
+    alt = edit.alt_mrna
+
+    def base(seq: str, i: int) -> str | None:
+        return seq[i] if 0 <= i < len(seq) else None
+
+    ref_m3, ref_p4 = base(mrna, start - 3), base(mrna, start + 3)
+    alt_m3, alt_p4 = base(alt, new - 3), base(alt, new + 3)
+    if ref_m3 == alt_m3 and ref_p4 == alt_p4:
+        return None
+
+    def strength(m3: str | None, p4: str | None) -> int:
+        return int(m3 in ("A", "G")) + int(p4 == "G")
+
+    s_ref, s_alt = strength(ref_m3, ref_p4), strength(alt_m3, alt_p4)
+    effect = "strengthened" if s_alt > s_ref else "weakened" if s_alt < s_ref else "neutral"
+
+    def window(seq: str, i: int) -> str | None:
+        return seq[i - 9 : i + 4] if i >= 9 and i + 4 <= len(seq) else None
+
+    return {
+        "minus3": [ref_m3, alt_m3],
+        "plus4": [ref_p4, alt_p4],
+        "effect": effect,
+        "ref_window": window(mrna, start),
+        "alt_window": window(alt, new),
+    }
+
+
+def uorf_stop_change(
+    mrna: str, edit: MrnaEdit, uorf_start: int, main_start: int
+) -> dict[str, str] | None:
+    """How the edit moves a uORF's end relative to the main start.
+
+    ``{ref, alt}`` outcomes from :func:`orf_outcome`, returned only when they differ:
+    a stop gain that now ends an overlapping uORF before the main start, or a stop
+    loss or frameshift that carries it past (or in frame into) the main start. None
+    when the edit reaches either start codon, or leaves the outcome as it was.
+    """
+    if main_start <= uorf_start:
+        return None
+    if edit.touches(uorf_start, uorf_start + 3) or edit.touches(main_start, main_start + 3):
+        return None
+    u, m = edit.shift(uorf_start), edit.shift(main_start)
+    if u is None or m is None:
+        return None
+    ref = orf_outcome(mrna, uorf_start, main_start)
+    alt = orf_outcome(edit.alt_mrna, u, m)
+    return None if ref == alt else {"ref": ref, "alt": alt}

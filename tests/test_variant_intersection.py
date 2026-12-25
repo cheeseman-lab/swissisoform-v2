@@ -335,3 +335,129 @@ def test_a_separate_orf_without_a_canonical_skeleton_is_still_all_unique():
 
     assert _genomic_unique_shared(site) == region_split(site) == ([(1010, 1020)], [])
     assert VariantIntersectionModule().annotate_site(site)["unique_region_nt"] == 10
+
+
+class TestUpstreamOfTheStart:
+    """Issue #34: 5'UTR variants are kept and classified, not dropped.
+
+    One plus-strand transcript, exons [100,140) + [200,260) (mRNA 0-39, 40-99). An
+    extension starts at mRNA 15 (genomic 115), the canonical at mRNA 45 (genomic
+    205), so the extension's unique region is [115,140) + [200,205).
+    """
+
+    EXONS = [(100, 140), (200, 260)]
+
+    def _mrna(self) -> str:
+        seq = ["C"] * 100
+        for i, b in ((3, "ACG"), (15, "ATG"), (42, "A"), (45, "ATG")):
+            seq[i : i + len(b)] = b
+        return "".join(seq)
+
+    def _validator(self):
+        from swissisoform.variantclass import position_map
+
+        plus = ["N"] * 300
+        mrna = iter(self._mrna())
+        for s, e in self.EXONS:
+            for g in range(s, e):
+                plus[g] = next(mrna)
+        genome = "".join(plus)
+
+        class _Validator:
+            def validate_variants_against_orf(self, hits, **kw):
+                return hits
+
+            def build_position_map_from_orf(self, exons, strand, orf_key=None):
+                return position_map(exons, strand)
+
+            def build_coding_sequence_from_orf(self, exons, strand, chrom, orf_key=None):
+                return "".join(genome[s:e] for s, e in exons)
+
+        return _Validator()
+
+    def _site(self, hits):
+        from swissisoform.models import TranscriptCoordinates
+
+        site = _site(
+            orf_exons=[(115, 140), (200, 259)],
+            canonical_orf_exons=[(205, 259)],
+            hits=hits,
+        )
+        site.position = 115
+        skeletons = {
+            "ENST_TEST": TranscriptCoordinates(
+                transcript_id="ENST_TEST", chrom="chr1", strand="+", exons=self.EXONS
+            )
+        }
+        return site, skeletons
+
+    @staticmethod
+    def _var(pos: int, ref: str, alt: str) -> dict:
+        return dict(
+            _hit(pos),
+            ref=ref,
+            alt=alt,
+            consequence="intronic",
+            isoform_consequence="intronic",
+            protein_pos=None,
+        )
+
+    def test_utr_variants_kept_and_classified(self):
+        from swissisoform.variantclass import UTR5_START_GAIN, UTR5_VARIANT
+
+        hits = [
+            self._var(105, "C", "T"),  # mRNA 4: ACG -> ATG at 3, in frame with 15
+            self._var(111, "C", "G"),  # mRNA 10: an ordinary 5'UTR change
+            self._var(150, "C", "G"),  # intronic
+            self._var(203, "A", "C"),  # mRNA 42: the canonical's -3, in the extension
+            self._var(50, "C", "G"),  # beyond the transcript
+        ]
+        site, skeletons = self._site(hits)
+        out = VariantIntersectionModule(self._validator(), skeletons).annotate_site(site)
+
+        assert out["n_dropped_outside_coding"] == 2
+        assert out["n_total"] == 3
+        assert out["n_in_5utr"] == 2
+        assert out["n_start_gain_extension"] == 1
+        assert out["n_start_gain_uorf"] == 0
+        assert out["n_canonical_kozak_change"] == 1
+        assert out["n_kozak_change"] == 0
+        assert out["n_uorf_reaches_main"] is None  # not a uORF
+
+        by_pos = {h["genomic_pos"]: h for h in out["hits"]}
+        gain = by_pos[105]
+        assert gain["in_5utr"] is True and gain["consequence"] == UTR5_START_GAIN
+        assert gain["start_gains"] == [
+            {"frame": 0, "outcome": "extension", "distance": 12, "relative_to": "orf"}
+        ]
+        assert gain["isoform_consequence"] == UTR5_START_GAIN
+        assert by_pos[111]["consequence"] == UTR5_VARIANT and by_pos[111]["start_gains"] == []
+        assert by_pos[111]["isoform_consequence"] == UTR5_VARIANT
+        kozak = by_pos[203]
+        assert kozak["in_5utr"] is False and kozak["in_isoform_unique"] is True
+        assert kozak["canonical_kozak_effect"]["effect"] == "weakened"
+        assert kozak["canonical_kozak_effect"]["minus3"] == ["A", "C"]
+
+    def test_utr_hit_keeps_an_orf_frame_call(self):
+        from swissisoform.variantclass import UTR5_VARIANT
+
+        hit = self._var(111, "C", "G")
+        hit["isoform_consequence"] = "start_lost"  # e.g. a deletion running into the start
+        site, skeletons = self._site([hit])
+        out = VariantIntersectionModule(self._validator(), skeletons).annotate_site(site)
+        (h,) = out["hits"]
+        assert h["in_5utr"] is True
+        assert h["isoform_consequence"] == "start_lost" and h["consequence"] == UTR5_VARIANT
+
+    def test_utr_variants_do_not_reach_the_region_counts(self):
+        hits = [self._var(105, "C", "T"), self._var(111, "C", "G")]
+        site, skeletons = self._site(hits)
+        out = VariantIntersectionModule(self._validator(), skeletons).annotate_site(site)
+        assert out["n_in_unique_region"] == 0 and out["n_in_shared_region"] == 0
+
+    def test_without_a_skeleton_utr_variants_are_dropped_and_counts_none(self):
+        hits = [self._var(105, "C", "T")]
+        site, _ = self._site(hits)
+        out = VariantIntersectionModule(self._validator()).annotate_site(site)
+        assert out["n_dropped_outside_coding"] == 1
+        assert out["n_in_5utr"] is None and out["n_start_gain_extension"] is None

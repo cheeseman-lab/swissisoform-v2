@@ -1697,7 +1697,39 @@ CRITERIA_METRIC_LABELS: dict[str, dict[str, str]] = {
         "format": "int",
     },
     "isoform_variant_intersection_n_dropped_outside_coding": {
-        "label": "Variants dropped outside coding",
+        "label": "Variants dropped (intronic or off the transcript)",
+        "format": "int",
+    },
+    "isoform_variant_intersection_n_in_5utr": {
+        "label": "Variants in the transcript's 5'UTR",
+        "format": "int",
+    },
+    "isoform_variant_intersection_n_start_gain_extension": {
+        "label": "5'UTR ATG gains in frame (would extend the ORF)",
+        "format": "int",
+    },
+    "isoform_variant_intersection_n_start_gain_uorf": {
+        "label": "5'UTR ATG gains opening a uORF",
+        "format": "int",
+    },
+    "isoform_variant_intersection_n_start_gain_overlapping_uorf": {
+        "label": "5'UTR ATG gains overlapping the start",
+        "format": "int",
+    },
+    "isoform_variant_intersection_n_kozak_change": {
+        "label": "Kozak -3/+4 changes at this start",
+        "format": "int",
+    },
+    "isoform_variant_intersection_n_canonical_kozak_change": {
+        "label": "Kozak -3/+4 changes at the canonical start",
+        "format": "int",
+    },
+    "isoform_variant_intersection_n_uorf_reaches_main": {
+        "label": "uORF stop changes reaching the main start",
+        "format": "int",
+    },
+    "isoform_variant_intersection_n_uorf_releases_main": {
+        "label": "uORF stop changes ending before the main start",
         "format": "int",
     },
     "isoform_varianteffect_n_scorable_in_unique_gnomad": {

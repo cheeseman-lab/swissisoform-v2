@@ -179,9 +179,10 @@ class VariantFetcher:
             gene_name: Gene symbol (e.g. ``"TP53"``).
             sources: List of sources to query. Default: ``["gnomad", "clinvar"]``.
             locus: Optional ``(chrom, start, end)`` genomic window. When given,
-                gnomAD is fetched by ``gene_symbol`` **union** position-in-window,
-                recovering variants that VEP assigned to an overlapping gene (the
-                extension-region dropout in flag B). ``None`` keeps symbol-only.
+                each local source is fetched by gene symbol **union**
+                position-in-window, recovering variants a database assigned to an
+                overlapping gene (the extension-region dropout in flag B, and 5'UTR
+                variants the window reaches). ``None`` keeps symbol-only.
 
         Returns:
             List of variant dicts in the clinical module's standard hit format.
@@ -193,9 +194,9 @@ class VariantFetcher:
             if source == "gnomad":
                 all_variants.extend(self._fetch_gnomad(gene_name, locus=locus))
             elif source == "clinvar":
-                all_variants.extend(self._fetch_clinvar(gene_name))
+                all_variants.extend(self._fetch_clinvar(gene_name, locus=locus))
             elif source == "cosmic":
-                all_variants.extend(self._fetch_cosmic(gene_name))
+                all_variants.extend(self._fetch_cosmic(gene_name, locus=locus))
         return all_variants
 
     # ------------------------------------------------------------------
@@ -341,18 +342,22 @@ class VariantFetcher:
     # ClinVar
     # ------------------------------------------------------------------
 
-    def _fetch_clinvar(self, gene_name: str) -> list[dict[str, Any]]:
+    def _fetch_clinvar(
+        self, gene_name: str, locus: tuple[str, int, int] | None = None
+    ) -> list[dict[str, Any]]:
         """Fetch ClinVar variants for *gene_name*.
 
         Prefers the local bulk parquet (``self.clinvar_db``) when configured;
-        falls back to the live NCBI E-utilities otherwise.
+        falls back to the live NCBI E-utilities otherwise (symbol only).
         """
         if self.clinvar_db:
-            return self._fetch_clinvar_local(gene_name)
+            return self._fetch_clinvar_local(gene_name, locus=locus)
         return self._fetch_clinvar_api(gene_name)
 
-    def _fetch_clinvar_local(self, gene_name: str) -> list[dict[str, Any]]:
-        """Read ClinVar variants for *gene_name* from the bulk parquet."""
+    def _fetch_clinvar_local(
+        self, gene_name: str, locus: tuple[str, int, int] | None = None
+    ) -> list[dict[str, Any]]:
+        """Read ClinVar variants for *gene_name* (or in *locus*) from the bulk parquet."""
         if not os.path.exists(self.clinvar_db):
             logger.warning("ClinVar parquet not found at %s — returning empty", self.clinvar_db)
             return []
@@ -360,9 +365,10 @@ class VariantFetcher:
             import pyarrow.dataset as ds
 
             dataset = ds.dataset(self.clinvar_db, format="parquet")
-            table = dataset.to_table(
-                filter=(ds.field("GeneSymbol") == gene_name) & (ds.field("Assembly") == "GRCh38")
-            )
+            wanted = ds.field("GeneSymbol") == gene_name
+            if locus is not None:
+                wanted = wanted | _window(locus, "Chromosome", "Start")
+            table = dataset.to_table(filter=wanted & (ds.field("Assembly") == "GRCh38"))
             df = table.to_pandas()
         except Exception as exc:
             logger.error("ClinVar parquet query for %s failed: %s", gene_name, exc)
@@ -531,11 +537,14 @@ class VariantFetcher:
     # COSMIC
     # ------------------------------------------------------------------
 
-    def _fetch_cosmic(self, gene_name: str) -> list[dict[str, Any]]:
+    def _fetch_cosmic(
+        self, gene_name: str, locus: tuple[str, int, int] | None = None
+    ) -> list[dict[str, Any]]:
         """Fetch variants from a local COSMIC parquet database.
 
         Uses PyArrow filter pushdown for efficient per-gene queries without
-        loading the entire file into memory.
+        loading the entire file into memory. With *locus*, also every record in
+        that window, whatever gene it is filed under.
         """
         if not self.cosmic_db:
             logger.info("No COSMIC database path configured — skipping COSMIC")
@@ -551,10 +560,12 @@ class VariantFetcher:
             import pyarrow.dataset as ds
 
             dataset = ds.dataset(self.cosmic_db, format="parquet")
-            table = dataset.to_table(
-                filter=(ds.field("GENE_SYMBOL") == gene_name)
-                | (ds.field("GENE_SYMBOL") == gene_name.upper())
+            wanted = (ds.field("GENE_SYMBOL") == gene_name) | (
+                ds.field("GENE_SYMBOL") == gene_name.upper()
             )
+            if locus is not None:
+                wanted = wanted | _window(locus, "CHROMOSOME", "GENOME_START")
+            table = dataset.to_table(filter=wanted)
             cosmic_df = table.to_pandas()
         except Exception as exc:
             logger.error("Failed to query COSMIC for %s: %s", gene_name, exc)
@@ -670,6 +681,19 @@ class VariantFetcher:
                         exc,
                     )
         return None
+
+
+def _window(locus: tuple[str, int, int], chrom_col: str, pos_col: str) -> Any:
+    """A pyarrow filter for *locus* on a table that names chromosomes without ``chr``.
+
+    ClinVar and COSMIC write ``1`` / ``X`` / ``MT`` where GENCODE writes ``chr1``.
+    """
+    import pyarrow.dataset as ds
+
+    chrom, start, end = locus
+    bare = chrom[3:] if chrom.startswith("chr") else chrom
+    bare = "MT" if bare == "M" else bare
+    return (ds.field(chrom_col) == bare) & (ds.field(pos_col) >= start) & (ds.field(pos_col) <= end)
 
 
 def _extract_protein_from_title(title: str) -> str | None:

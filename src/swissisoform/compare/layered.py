@@ -139,7 +139,7 @@ def compare_conservation_frame(store: LayerStore, cfg: PipelineConfig, ctx: dict
 
 def compare_variant_intersection(store: LayerStore, cfg: PipelineConfig, ctx: dict) -> Any:
     """``variant_intersection``: each variant in the isoform's frame, tagged unique/shared."""
-    return VariantIntersectionModule(validator=ctx["validator"])
+    return VariantIntersectionModule(validator=ctx["validator"], skeletons=ctx.get("skeletons"))
 
 
 def compare_varianteffect(store: LayerStore, cfg: PipelineConfig, ctx: dict) -> Any:
