@@ -124,19 +124,19 @@ GENE_COLUMNS = (
     "gene_name",
     "gene_id",
     "canonical_transcript_id",
-    "locus_chrom",  # the span of the gene's canonical and isoform ORFs (None without exons)
+    "locus_chrom",  # the span of the gene's ORFs and their 5'UTRs (None without exons)
     "locus_start",
     "locus_end",
 )
 
 
-def gene_frame(genes: list) -> pd.DataFrame:
+def gene_frame(genes: list, skeletons: dict | None = None) -> pd.DataFrame:
     """``genes.parquet``: one row per gene, in assembly order."""
     from swissisoform.runner import _gene_locus
 
     rows = []
     for gene in genes:
-        chrom, start, end = _gene_locus(gene) or (None, None, None)
+        chrom, start, end = _gene_locus(gene, skeletons) or (None, None, None)
         rows.append(
             {
                 "gene_name": gene.gene_name,
@@ -305,7 +305,7 @@ def write_catalog(
     for name, frame in (
         ("orfs.parquet", orf_frame(genes)),
         ("proteins.parquet", protein_frame(genes)),
-        (GENES_PARQUET, gene_frame(genes)),
+        (GENES_PARQUET, gene_frame(genes, getattr(prepared.ref, "exon_skeletons", None))),
     ):
         write_table_atomic(pa.Table.from_pandas(frame, preserve_index=False), out / name)
 

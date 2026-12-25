@@ -72,6 +72,69 @@ class TestGnomadLocusUnionFetch:
         # Recovers the METTL23-attributed in-locus variant; excludes out-of-locus.
         assert ids == {"17-100-C-T", "17-150-G-A"}
 
+
+class TestClinvarCosmicLocusUnionFetch:
+    """ClinVar and COSMIC take the same symbol-or-window fetch, on ``chr``-less contigs."""
+
+    def _clinvar(self, tmp_path):
+        import pandas as pd
+
+        base = dict(Assembly="GRCh38", Type="single nucleotide variant", Name="", ReviewStatus="")
+        rows = [
+            # Filed under SRSF2.
+            dict(base, GeneSymbol="SRSF2", Chromosome="17", Start=100, VariationID=1,
+                 PositionVCF=100, ReferenceAlleleVCF="C", AlternateAlleleVCF="T"),
+            # In the window (the 5'UTR) but filed under a neighbour.
+            dict(base, GeneSymbol="METTL23", Chromosome="17", Start=150, VariationID=2,
+                 PositionVCF=150, ReferenceAlleleVCF="G", AlternateAlleleVCF="A"),
+            # Same window on another assembly: never.
+            dict(base, GeneSymbol="METTL23", Chromosome="17", Start=150, VariationID=3,
+                 PositionVCF=150, ReferenceAlleleVCF="G", AlternateAlleleVCF="A",
+                 Assembly="GRCh37"),
+            # Same coordinates, another chromosome: never.
+            dict(base, GeneSymbol="OTHER", Chromosome="1", Start=150, VariationID=4,
+                 PositionVCF=150, ReferenceAlleleVCF="G", AlternateAlleleVCF="A"),
+        ]  # fmt: skip
+        p = tmp_path / "clinvar.parquet"
+        pd.DataFrame(rows).to_parquet(p)
+        return p
+
+    def _cosmic(self, tmp_path):
+        import pandas as pd
+
+        rows = [
+            dict(GENE_SYMBOL="SRSF2", CHROMOSOME="17", GENOME_START=100, GENOMIC_MUTATION_ID="A"),
+            dict(GENE_SYMBOL="METTL23", CHROMOSOME="17", GENOME_START=150, GENOMIC_MUTATION_ID="B"),
+            dict(GENE_SYMBOL="OTHER", CHROMOSOME="17", GENOME_START=9999, GENOMIC_MUTATION_ID="C"),
+            dict(GENE_SYMBOL="OTHER", CHROMOSOME="1", GENOME_START=150, GENOMIC_MUTATION_ID="D"),
+        ]
+        for r in rows:
+            r.update(GENOMIC_WT_ALLELE="G", GENOMIC_MUT_ALLELE="A")
+        p = tmp_path / "cosmic.parquet"
+        pd.DataFrame(rows).to_parquet(p)
+        return p
+
+    def test_clinvar_symbol_only(self, tmp_path):
+        fetcher = VariantFetcher(clinvar_db=str(self._clinvar(tmp_path)))
+        ids = {h["variant_id"] for h in fetcher.fetch_gene("SRSF2", sources=["clinvar"])}
+        assert ids == {"ClinVar:1"}
+
+    def test_clinvar_locus_union(self, tmp_path):
+        fetcher = VariantFetcher(clinvar_db=str(self._clinvar(tmp_path)))
+        hits = fetcher.fetch_gene("SRSF2", sources=["clinvar"], locus=("chr17", 50, 200))
+        assert {h["variant_id"] for h in hits} == {"ClinVar:1", "ClinVar:2"}
+        assert {h["chrom"] for h in hits} == {"chr17"}
+
+    def test_cosmic_symbol_only(self, tmp_path):
+        fetcher = VariantFetcher(cosmic_db=str(self._cosmic(tmp_path)))
+        ids = {h["variant_id"] for h in fetcher.fetch_gene("SRSF2", sources=["cosmic"])}
+        assert ids == {"A"}
+
+    def test_cosmic_locus_union(self, tmp_path):
+        fetcher = VariantFetcher(cosmic_db=str(self._cosmic(tmp_path)))
+        hits = fetcher.fetch_gene("SRSF2", sources=["cosmic"], locus=("chr17", 50, 200))
+        assert {h["variant_id"] for h in hits} == {"A", "B"}
+
 # ---------------------------------------------------------------------------
 # Mock response data
 # ---------------------------------------------------------------------------

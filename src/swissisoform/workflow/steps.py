@@ -260,6 +260,7 @@ def compare_shard(
     ctx = {}
     if not {"clinical", "variant_intersection"} <= skip:
         ctx["validator"] = variant_validator(ref)
+        ctx["skeletons"] = ref.exon_skeletons
     table = None
     if prot_annot:
         from swissisoform.layers.prot_annot import ProtAnnot

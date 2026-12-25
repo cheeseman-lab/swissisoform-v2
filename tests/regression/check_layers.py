@@ -250,9 +250,9 @@ def check_variants(catalog: Path, out: Path) -> bool:
         layered = cat.assemble_shard(k, ref)
         store = LayerStore(out / "variants_store", **gpu_sources())
         fetched = ClinicalModule(cfg, validator=variant_validator(ref))
-        fetch_clinical(fetched, layered)
+        fetch_clinical(fetched, layered, ref.exon_skeletons)
         write_variants(fetched._variant_cache, store, f"shard_{k}")
-        ctx = {"validator": variant_validator(ref)}
+        ctx = {"validator": variant_validator(ref), "skeletons": ref.exon_skeletons}
         AnnotationPipeline(
             protein_modules=[clinical_from_layers(store, cfg, layered, ctx["validator"])],
             site_modules=[
@@ -413,7 +413,7 @@ def check_alphamissense(catalog: Path, out: Path) -> bool:
         genes = cat.assemble_shard(k, ref)
         n_rows += write_alphamissense(orf_frame(genes), am, store, f"shard_{k}")
         clin = ClinicalModule(cfg, validator=variant_validator(ref))
-        fetch_clinical(clin, genes)
+        fetch_clinical(clin, genes, ref.exon_skeletons)
         for gene in genes:
             for site in gene.tis_sites:
                 exons = (site.orf_exons or []) + (site.canonical_orf_exons or [])
@@ -550,7 +550,7 @@ def check_catalog_tables(catalog: Path) -> bool:
             ok &= region_split(a) == region_split(b) and is_separate_orf(a) == is_separate_orf(b)
             bad += not ok
         bad += catalog_regions(cat.shard_orfs(k)) != catalog_regions(orf_frame(genes))
-        table = gene_frame(genes)
+        table = gene_frame(genes, ref.exon_skeletons)
         if (cat.root / GENES_PARQUET).exists():
             bad_genes += not same(
                 cat.shard_genes_table(k).to_dict("records"), table.to_dict("records")
