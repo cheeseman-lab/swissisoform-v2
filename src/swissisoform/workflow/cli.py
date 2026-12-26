@@ -50,6 +50,7 @@ def _parser() -> argparse.ArgumentParser:
     search.add_argument("--peptides", type=Path, required=True)
     search.add_argument("--dataset", required=True)
     search.add_argument("--cpu", type=int, default=None)
+    search.add_argument("--memory-gb", type=int, default=None, help="Java heap")
     search.add_argument("--out", type=Path, required=True)
     coll = pq_sub.add_parser("collect")
     coll.add_argument("--searches", type=Path, nargs="*", default=[],
@@ -177,7 +178,8 @@ def main(argv: list[str] | None = None) -> int:
         from swissisoform.workflow import massspec
 
         if args.massspec_cmd == "search":
-            massspec.search(args.peptides, args.dataset, args.out, cpu=args.cpu)
+            massspec.search(args.peptides, args.dataset, args.out, cpu=args.cpu,
+                            memory_gb=args.memory_gb)
         else:
             massspec.collect(args.searches, args.out, catalog=args.catalog)
         return 0

@@ -1,7 +1,8 @@
 """Mass spec as layers: PepQuery's confident PSMs per peptide, and each protein's digest.
 
 ``MASSSPEC_COLLECT`` aggregates every search's ``psm_rank.txt`` across datasets
-(``parse_psm_rank_files``) into hyperscore, p-value and PSM count per peptide
+(``parse_psm_rank_files``) into hyperscore, p-value, PSM count and whether the
+match is reproduced across runs (``is_reproduced``), per peptide
 (``psms``, ``psms_by_dataset``), and writes each catalog protein's tryptic digest
 with that evidence (``peptides``). Compare (``compare.massspec``) reads the digest
 and the PSMs and keeps the ORF logic: which peptides are diagnostic of which ORF,
@@ -20,11 +21,11 @@ from swissisoform.layers.store import LayerStore
 
 MODULE = "massspec"
 LAYER = "psms"
-METRICS = ("hyperscore", "n_psms", "pvalue")  # validated.json's (sorted) key order
+METRICS = ("hyperscore", "n_psms", "pvalue", "reproduced")
 
 
 def write_psms(validated: dict[str, dict[str, Any]], store: LayerStore, part: str) -> None:
-    """``{peptide: {hyperscore, n_psms, pvalue}}`` as rows keyed by peptide."""
+    """``{peptide: {hyperscore, n_psms, pvalue, reproduced}}`` as rows keyed by peptide."""
     extra = {k for m in validated.values() for k in m} - set(METRICS)
     if extra:
         raise ValueError(f"unexpected PSM metrics {sorted(extra)}")
@@ -73,22 +74,19 @@ def write_peptides(
 
     Feature rows per ``protein_hash``: ``start``/``end`` the peptide's residues,
     ``name`` the peptide, ``score`` its best hyperscore over datasets (None when
-    no confident PSM), ``attrs`` the PSM count, best p-value, the datasets, and
-    whether the peptide was searched at all (*searched*; None when unknown), so
-    0 PSMs reads as "searched, no match" only where it was.
+    no confident PSM), ``attrs`` the PSM count, best p-value, the datasets, whether
+    the match is *reproduced*, and whether the peptide was searched at all
+    (*searched*; None when unknown), so 0 PSMs reads as "searched, no match" only where it was.
     """
-    from swissisoform.evidence.d3_mass_spec.massspec import tryptic_digest
+    from swissisoform.evidence.d3_mass_spec.massspec import merge_datasets, tryptic_digest
 
-    per_pep: dict[str, dict[str, Any]] = {}
+    grouped: dict[str, dict[str, dict[str, Any]]] = {}
     for (pep, ds), m in by_dataset.items():
-        agg = per_pep.setdefault(
-            pep, {"hyperscore": None, "pvalue": None, "n_psms": 0, "datasets": []}
-        )
-        agg["n_psms"] += m["n_psms"]
-        for k, best in (("hyperscore", max), ("pvalue", min)):
-            if m[k] is not None:
-                agg[k] = m[k] if agg[k] is None else best(agg[k], m[k])
-        agg["datasets"].append(ds)
+        grouped.setdefault(pep, {})[ds] = m
+    per_pep = {
+        pep: {**merge_datasets(list(ms.values())), "datasets": list(ms)}
+        for pep, ms in grouped.items()
+    }
     rows, status = [], []
     for h, seq in sorted(proteins.items()):
         for d in tryptic_digest(seq):
@@ -105,6 +103,7 @@ def write_peptides(
                         "n_psms": ev["n_psms"] if ev else 0,
                         "pvalue": ev["pvalue"] if ev else None,
                         "datasets": sorted(ev["datasets"]) if ev else [],
+                        "reproduced": ev["reproduced"] if ev else False,
                         "searched": None if searched is None else d["peptide"] in searched,
                     },
                 }

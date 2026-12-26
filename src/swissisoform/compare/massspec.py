@@ -11,7 +11,11 @@ from collections.abc import Callable
 from typing import Any
 
 from swissisoform.contract import ORFType
-from swissisoform.evidence.d3_mass_spec.massspec import diagnostic_peptides, tryptic_digest
+from swissisoform.evidence.d3_mass_spec.massspec import (
+    diagnostic_peptides,
+    is_searchable,
+    tryptic_digest,
+)
 from swissisoform.models import DifferentialRegion
 
 logger = logging.getLogger(__name__)
@@ -23,9 +27,10 @@ class MassSpecCompare:
     The ``massspec`` layers hold each protein's tryptic digest and PepQuery's
     confident PSMs; this keeps the ORF logic. For an isoform: its digest scoped to
     the diagnostic region (``diagnostic_peptides``), each peptide marked unique
-    when absent from its canonical's digest and validated when PepQuery matched it
-    for the gene. A canonical (no ``canonical_protein``) gets its whole digest with
-    ``unique_to_isoform`` None. Called by the pipeline like a protein module.
+    when absent from its canonical's digest and validated when PepQuery's matches
+    for the gene are reproduced (``is_reproduced``); a match short of that keeps its
+    PSM metrics as a possible match. A canonical (no ``canonical_protein``) gets its
+    whole digest with ``unique_to_isoform`` None. Called by the pipeline like a protein module.
     """
 
     MODULE_NAME: str = "massspec"
@@ -43,7 +48,7 @@ class MassSpecCompare:
 
         Args:
             validated_peptides: ``gene_name -> {peptide: {hyperscore, pvalue,
-                n_psms}}`` for every gene whose peptides were searched (the shape
+                n_psms, reproduced}}`` for every gene whose peptides were searched (the shape
                 :func:`precompute_pepquery` and the ``psms`` layer give). A legacy
                 ``gene_name -> set[peptide]`` mapping is also accepted for
                 membership-only validation (per-PSM metrics then report as None).
@@ -113,6 +118,7 @@ class MassSpecCompare:
                     "total_peptides": 0,
                     "unique_peptides": 0 if canonical_known else None,
                     "validated_peptides": 0 if pepquery_run else None,
+                    "possible_peptides": 0 if pepquery_run else None,
                     "min_peptide_length": None,
                     "max_peptide_length": None,
                     "pepquery_run": pepquery_run,
@@ -128,9 +134,9 @@ class MassSpecCompare:
             canonical_digested = self._digest(canonical_protein)
             canonical_pep_seqs = {p["peptide"] for p in canonical_digested}
 
-        # Get validated peptides for this gene.  Only non-empty when PepQuery2
+        # Get matched peptides for this gene.  Only non-empty when PepQuery2
         # has actually been precomputed for this gene.  New callers pass a
-        # ``{peptide: {hyperscore, pvalue, n_psms}}`` map; legacy callers (older
+        # ``{peptide: {hyperscore, pvalue, n_psms, reproduced}}`` map; legacy callers (older
         # tests) may pass a bare ``set`` — both support ``in`` membership, and
         # the per-PSM metrics are read only when a dict is present.
         gene_validated: Any = self.validated_peptides.get(gene_name, {}) if gene_known else {}
@@ -139,6 +145,7 @@ class MassSpecCompare:
         hits: list[dict[str, Any]] = []
         unique_count = 0
         validated_count = 0
+        possible_count = 0
 
         for pep in isoform_peptides:
             # unique is None (unknown) when canonical is missing — NOT False
@@ -150,8 +157,11 @@ class MassSpecCompare:
             # validated is None (unknown) when PepQuery2 was never
             # precomputed for this gene — NOT False.  False would wrongly
             # claim evidence absence when we simply haven't searched.
-            if pepquery_run:
-                validated = pep["peptide"] in gene_validated
+            matched = pep["peptide"] in gene_validated
+            has_metrics = matched and isinstance(gene_validated, dict)
+            psm = gene_validated[pep["peptide"]] if has_metrics else None
+            if pepquery_run and is_searchable(pep["peptide"]):
+                validated = matched if psm is None else psm["reproduced"]
             else:
                 validated = None
 
@@ -164,16 +174,11 @@ class MassSpecCompare:
             # the unique total and the score it claims to summarise.
             if unique is True and validated is True:
                 validated_count += 1
+            elif unique is True and matched:
+                possible_count += 1
 
-            # Per-PSM confidence for a validated peptide (graded MS evidence,
-            # not just a boolean): best hyperscore, most-significant p-value,
-            # and the number of independent spectra that matched it.
-            psm = (
-                gene_validated.get(pep["peptide"])
-                if (validated and isinstance(gene_validated, dict))
-                else None
-            )
-
+            # The metrics are kept for a possible match too: best hyperscore,
+            # most-significant p-value, and the number of spectra that matched it.
             hits.append(
                 {
                     "peptide": pep["peptide"],
@@ -190,7 +195,7 @@ class MassSpecCompare:
             )
 
         lengths = [h["length"] for h in hits]
-        # Whole-protein confidence roll-up over the validated peptides.
+        # Whole-protein confidence roll-up over the matched peptides.
         psm_scores = [
             h["pepquery_hyperscore"] for h in hits if h["pepquery_hyperscore"] is not None
         ]
@@ -202,6 +207,7 @@ class MassSpecCompare:
             # Unique-scoped, so None (unknown) — never 0 — when the canonical is
             # missing and uniqueness itself is unknown, mirroring unique_peptides.
             "validated_peptides": (validated_count if (pepquery_run and canonical_known) else None),
+            "possible_peptides": (possible_count if (pepquery_run and canonical_known) else None),
             "min_peptide_length": min(lengths),
             "max_peptide_length": max(lengths),
             "pepquery_run": pepquery_run,

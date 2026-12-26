@@ -335,10 +335,13 @@ def test_d3_counts_only_validated_is_true() -> None:
     hits = [
         {"peptide": "AAK", "unique_to_isoform": True, "validated": "false"},  # truthy, not True
         {"peptide": "CCK", "unique_to_isoform": True, "validated": True},
+        {"peptide": "DDK", "unique_to_isoform": True, "validated": True},
+        {"peptide": "EEK", "unique_to_isoform": True, "validated": False, "pepquery_n_psms": 1},
     ]
     rows = _rows_for({"isoform_massspec_hits": hits}, "D3_mass_spec")
-    assert rows["Validated isoform-unique peptides"]["cols"][1] == "1"
-    assert rows["Validated isoform-unique peptides"]["hot"] is True
+    assert rows["Reproduced isoform-unique peptides"]["cols"][1] == "2"
+    assert rows["Reproduced isoform-unique peptides"]["hot"] is True
+    assert rows["Possible isoform-unique matches"]["cols"][1] == "1"
 
 
 def test_l1_nan_change_flag_is_not_a_change() -> None:

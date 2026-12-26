@@ -828,8 +828,8 @@ CRITERIA: dict[str, dict[str, Any]] = {
         "evidence_hits_col": "cmp_massspec_hits_in_diff_region",
         "headline_col": _MASSPEC_VALIDATED,
         "interpretation_hint": (
-            "Did PepQuery2 match public MS spectra to a peptide that only the isoform "
-            "can produce? 'Unique to isoform' is a SET DIFFERENCE over tryptic "
+            "Did PepQuery2 reproducibly match public MS spectra to peptides that only the "
+            "isoform can produce? 'Unique to isoform' is a SET DIFFERENCE over tryptic "
             "peptides — in the isoform's digest, absent from the canonical's — not a "
             "coordinate test against the differential region, so do not claim such a "
             "peptide sits inside that region. On a TRUNCATION the two come apart by "
@@ -837,9 +837,11 @@ CRITERIA: dict[str, dict[str, Any]] = {
             "which the isoform cannot produce a peptide from at all, so the "
             "diff-region hit list is empty while the diagnostic peptide — the novel "
             "junction created by the new start — sits in SHARED-region coordinates. "
-            "A validated peptide is positive evidence the isoform exists; its absence "
-            "is weak evidence against, since detection depends on the spectra "
-            "searched."
+            "'Validated' means matched in at least two separate runs with good scores "
+            "and the same mass error; the criterion needs two different such peptides. "
+            "A 'possible' peptide has a match that is not reproduced: shuffled peptides "
+            "get those about as often, so never cite one as evidence. Absence is weak "
+            "evidence against, since detection depends on the spectra searched."
         ),
     },
     "P1_structured_extension": {
@@ -2066,8 +2068,8 @@ def slice_criterion(isoform_record: dict[str, Any], criterion_id: str) -> dict[s
         ]
         headline_fmt = "str"
     elif headline_col == _MASSPEC_VALIDATED:
-        # "{v}/{u} isoform-unique peptides validated": v = isoform-unique tryptic
-        # peptides matched to public MS spectra by PepQuery2 (the D3 score
+        # "{v}/{u} isoform-unique peptides reproduced": v = isoform-unique tryptic
+        # peptides reproducibly matched to public MS spectra by PepQuery2 (the D3 score
         # numerator), u = total isoform-unique peptides searched.
         # ``validated_peptides`` is counted unique-scoped at the source, so v is the
         # same quantity D3 scores rather than a broader count that happens to agree.
@@ -2081,10 +2083,10 @@ def slice_criterion(isoform_record: dict[str, Any], criterion_id: str) -> dict[s
             u = _count(summary.get("unique_peptides"))
             if u is None:
                 u = _count(summary.get("total_peptides")) or 0
-            headline = f"{v}/{u} isoform-unique peptides validated"
+            headline = f"{v}/{u} isoform-unique peptides reproduced"
             headline_segments = [
                 {"t": f"{v}/{u}", "strong": True},
-                {"t": " isoform-unique peptides validated", "strong": False},
+                {"t": " isoform-unique peptides reproduced", "strong": False},
             ]
         else:
             headline = None

@@ -6,10 +6,23 @@ cover the pure helpers: peptide collection, output parsing and regrouping.
 
 from __future__ import annotations
 
+import gzip
+import importlib.util
+import io
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+from swissisoform.evidence.d3_mass_spec import massspec
+from swissisoform.evidence.d3_mass_spec.libraries import LIBRARIES, search_settings
 from swissisoform.evidence.d3_mass_spec.massspec import (
     _parse_pepquery_output,
     _regroup_by_gene,
     collect_unique_peptides,
+    is_reproduced,
+    is_searchable,
 )
 from swissisoform.models import (
     DifferentialRegion,
@@ -66,6 +79,11 @@ class TestCollectUniquePeptides:
     def test_gene_skipped_when_no_isoform(self):
         gene = _gene_with_isoform("TESTGENE", canonical="MAAAKVVVR", isoform="")
         assert collect_unique_peptides([gene]) == {}
+
+    def test_peptides_without_a_shuffle_are_not_searched(self):
+        # PepQuery exits on them, losing the rest of the batch.
+        assert not is_searchable("GGGGGGGGR")
+        assert is_searchable("GGGAGGGGGR")
 
     def test_extension_scoped_to_diff_region(self):
         # Extension = isoform[0:8] ("MNNNNNNK"). Only peptides overlapping the
@@ -202,3 +220,107 @@ class TestRegroupByGene:
         # "never queried" (D3=None). See _regroup_by_gene's docstring.
         peptide_to_genes = {"UNVALIDATED": {"GENE_A"}}
         assert _regroup_by_gene({}, peptide_to_genes) == {"GENE_A": {}}
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DEEP = "Deep_29_healthy_human_tissues_PXD010154"
+GTEX = "GTEx_32_Tissues_Proteome_PXD016999"
+
+
+def _command(dataset: str, out: Path) -> list[str]:
+    return massspec.pepquery_command(
+        Path("peptides.txt"), dataset, out, reference_db="db.fa", fix_mods="1", var_mods="2,5",
+        max_var=3, cpu=8, memory_gb=12,
+    )
+
+
+class TestSearchSettings:
+    def test_label_free_library_adds_no_modification(self):
+        assert search_settings(DEEP, "1", "2,5", 3) == ("MS1_H_MS2_H_LF", "1", "2,5", 3)
+
+    def test_labelled_library_adds_the_label(self):
+        # TMT is fixed on lysine and competes with acetylation at the N-terminus.
+        assert search_settings(GTEX, "1", "2,5", 3) == ("TMT10_11_MS2_L", "1,11", "2,5,12", 4)
+
+    def test_unknown_library_is_refused(self):
+        with pytest.raises(ValueError, match="no search settings"):
+            search_settings("CPTAC", "1", "2,5", 3)
+
+    def test_workflow_searches_every_library(self):
+        nf = (ROOT / "workflow" / "main.nf").read_text()
+        datasets = re.search(r"params.datasets\s*=\s*'([^']*)'", nf).group(1).split(",")
+        assert datasets == list(LIBRARIES)
+
+    def test_staged_library_is_read_from_disk(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(massspec, "PEPQUERY_SPECTRA_DIR", tmp_path)
+        cmd = _command(GTEX, tmp_path / "out")
+        assert cmd[cmd.index("-b") + 1] == GTEX
+        (tmp_path / GTEX).mkdir()
+        (tmp_path / GTEX / "10000.mgf.gz").touch()
+        cmd = _command(GTEX, tmp_path / "out")
+        assert cmd[cmd.index("-ms") + 1] == str(tmp_path / GTEX)
+        assert cmd[cmd.index("-o") + 1] == str(tmp_path / "out" / GTEX)
+        assert cmd[cmd.index("-p") + 1] == "TMT10_11_MS2_L"
+        assert {"-Xmx12g", "-XX:+ExitOnOutOfMemoryError"} <= set(cmd[: cmd.index("-jar")])
+
+
+def _index_spectra():
+    spec = importlib.util.spec_from_file_location(
+        "index_spectra", ROOT / "scripts" / "setup" / "index_spectra.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_index_spectra_bins_runs_by_precursor_mass(tmp_path, monkeypatch):
+    ix = _index_spectra()
+
+    def mgf(scan: int, charge: str) -> str:
+        return (
+            f"BEGIN IONS\nTITLE=x\nSCANS={scan}\nRTINSECONDS=1.5\nPEPMASS=501.007276466 9.0\n"
+            f"{charge}100.123456 7.001\n200.5 3\nEND IONS\n"
+        )
+
+    (tmp_path / "runs").mkdir()
+    for run, text in (("a", mgf(1, "CHARGE=2+\n") + mgf(2, "")), ("b", mgf(1, "CHARGE=2+\n"))):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(text))
+        ix.convert(run, tmp_path / "runs")
+    with pytest.raises(SystemExit, match="expected 3"):
+        ix.merge(tmp_path / "runs", tmp_path / "lib", expected=3)
+    ix.merge(tmp_path / "runs", tmp_path / "lib", expected=2)
+    # 2+ at m/z 501.007 is 1000.0 Da; a spectrum without a charge is filed as 2+ and 3+.
+    assert {p.name for p in (tmp_path / "lib").glob("*.gz")} == {"10000.mgf.gz", "15000.mgf.gz"}
+    text = gzip.open(tmp_path / "lib" / "10000.mgf.gz", "rt").read()
+    assert re.findall(r"TITLE=(.*)", text) == ["a:1:2", "a:2:2", "b:1:2"]
+    assert "100.1235 7.00\n200.5000 3.00\nEND IONS" in text
+
+
+class TestIsReproduced:
+    """A match is evidence only when separate runs see the same molecule."""
+
+    @staticmethod
+    def _psm(run, score=40.0, ppm=0.0):
+        return {"peptide": "P", "score": score, "pvalue": 1e-4, "run": run, "ppm": ppm}
+
+    def test_two_runs_with_one_mass_error(self):
+        assert is_reproduced([self._psm("a", ppm=-1.0), self._psm("b", ppm=2.0)])
+
+    def test_two_spectra_of_one_run_are_not_two_runs(self):
+        assert not is_reproduced([self._psm("a"), self._psm("a")])
+
+    def test_scattered_mass_errors_and_low_scores_do_not_count(self):
+        assert not is_reproduced([self._psm("a", ppm=-6.0), self._psm("b", ppm=5.0)])
+        assert not is_reproduced([self._psm("a"), self._psm("b", score=29.0)])
+
+    def test_runs_of_different_datasets_do_not_add_up(self, tmp_path):
+        head = "peptide\tspectrum_title\ttol_ppm\tscore\tpvalue\tconfident\n"
+        for ds, titles in {"d1": ["a:1:2"], "d2": ["b:7:2"], "d3": ["c:1:2", "d:9:3"]}.items():
+            (tmp_path / ds).mkdir()
+            pep = "SPLITK" if ds != "d3" else "SAMEK"
+            (tmp_path / ds / "psm_rank.txt").write_text(
+                head + "".join(f"{pep}\t{t}\t0.5\t45\t0.0001\tYes\n" for t in titles)
+            )
+        got = _parse_pepquery_output(tmp_path)
+        assert got["SPLITK"]["n_psms"] == 2 and got["SPLITK"]["reproduced"] is False
+        assert got["SAMEK"]["reproduced"] is True

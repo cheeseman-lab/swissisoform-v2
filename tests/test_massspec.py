@@ -199,7 +199,8 @@ class TestMassSpecCompare:
         """New dict schema: per-PSM confidence reaches hits + summary roll-up."""
         protein = "MAAAAAALLLLLLLRKKKKKKKR*"
         first_pep = tryptic_digest(protein)[0]["peptide"]
-        validated = {"TESTGENE": {first_pep: {"hyperscore": 55.0, "pvalue": 1e-4, "n_psms": 3}}}
+        metrics = {"hyperscore": 55.0, "pvalue": 1e-4, "n_psms": 3, "reproduced": True}
+        validated = {"TESTGENE": {first_pep: metrics}}
         module = MassSpecCompare(validated_peptides=validated)
         result = module.annotate(protein, gene_name="TESTGENE")
         hit = next(h for h in result["hits"] if h["peptide"] == first_pep)
@@ -209,6 +210,18 @@ class TestMassSpecCompare:
         assert result["summary"]["best_hyperscore"] == 55.0
         assert result["summary"]["min_pvalue"] == 1e-4
         assert result["summary"]["total_psms"] == 3
+
+    def test_unreproduced_match_is_possible_not_validated(self, config):
+        """A match short of the rule keeps its metrics but never counts as validated."""
+        protein = "MAAAAAALLLLLLLRKKKKKKKR*"
+        first_pep = tryptic_digest(protein)[0]["peptide"]
+        metrics = {"hyperscore": 55.0, "pvalue": 1e-4, "n_psms": 1, "reproduced": False}
+        module = MassSpecCompare(validated_peptides={"TESTGENE": {first_pep: metrics}})
+        result = module.annotate(protein, canonical_protein="MCCCCCCCR", gene_name="TESTGENE")
+        hit = next(h for h in result["hits"] if h["peptide"] == first_pep)
+        assert hit["validated"] is False and hit["pepquery_n_psms"] == 1
+        assert result["summary"]["validated_peptides"] == 0
+        assert result["summary"]["possible_peptides"] == 1
 
     def test_legacy_set_schema_still_validates(self, config):
         """A legacy set-based cache still marks validation; PSM metrics are None."""
@@ -391,7 +404,7 @@ def test_layer_digest_round_trips_with_evidence(tmp_path):
     prot = "MAAAAAALLLLLLLRKKKKKKKRGGGGGGGGK"
     digest = tryptic_digest(prot)
     found, missed = digest[0]["peptide"], digest[1]["peptide"]
-    metrics = {"hyperscore": 30.0, "n_psms": 2, "pvalue": 1e-4}
+    metrics = {"hyperscore": 30.0, "n_psms": 2, "pvalue": 1e-4, "reproduced": True}
     store = LayerStore(tmp_path)
     write_psms({found: metrics}, store, "collect")
     write_peptides(

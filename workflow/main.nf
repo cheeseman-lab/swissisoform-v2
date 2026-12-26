@@ -55,7 +55,7 @@ params.protein_chunk = 1500
 params.peptide_chunk = 25                          // best of 25/50/100/250 (benchmark 2026-12-03): fastest, same PSMs and CPU
 params.module_chunk  = ''                          // per module, e.g. 'motifs:15000,biophysics:15000': a multiple of protein_chunk / shard_size
 params.gpu           = true                        // false: read the shared GPU cache only
-params.datasets      = 'Deep_29_healthy_human_tissues_PXD010154,GTEx_32_Tissues_Proteome_PXD016999'  // false: no searches, digests only
+params.datasets      = 'Deep_29_healthy_human_tissues_PXD010154,GTEx_32_Tissues_Proteome_PXD016999,CCLE_proteome_MSV000085836,Deep_6_human_cell_lines_MSV000086944'  // as LIBRARIES (d3_mass_spec/libraries.py); false: no searches, digests only
 params.rerun         = ''                          // comma-separated step names to redo
 params.rerun_nonce   = new Date().format("yyyyMMdd'T'HHmmss")
 
@@ -366,7 +366,8 @@ process MASSSPEC_SEARCH {
     script:
     """
     swissiso massspec search --peptides ${catalog}/peptide_chunks/chunk_${chunk}.txt \\
-        --dataset ${dataset} --cpu ${task.cpus} --out search_${chunk}_${dataset}
+        --dataset ${dataset} --cpu ${task.cpus} --memory-gb ${task.memory.toGiga() * 3 / 4 as int} \\
+        --out search_${chunk}_${dataset}
     """
 
     stub:

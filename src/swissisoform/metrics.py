@@ -120,7 +120,7 @@ def _summary_field(df: pd.DataFrame, summary: str, field: str) -> pd.Series | No
 
 
 def n_validated_unique_peptides(df: pd.DataFrame) -> pd.Series:
-    """Count isoform-unique PepQuery-validated peptides (D3).
+    """Count isoform-unique peptides with reproduced PepQuery matches (D3).
 
     Mirrors ``evidence/d3_mass_spec``: strict ``is True`` on both flags, so an
     unknown (None) never counts. NaN when PepQuery did not run for the gene —
