@@ -41,6 +41,7 @@ from swissisoform.evidence.d3_mass_spec import (
     collect_unique_peptides,
     precompute_pepquery,
 )
+from swissisoform.evidence.d3_mass_spec.libraries import LIBRARIES
 from swissisoform.evidence.l1_localization import LocalizationModule, precompute_deeploc
 from swissisoform.evidence.l2_targeting import (
     SignalPModule,
@@ -262,13 +263,6 @@ def precompute_protein_tool(name: str, proteins: dict[str, str] | list[str]) -> 
     raise ValueError(f"{name!r} has no protein-level precompute")
 
 
-#: Mass-spec datasets searched, from the local PepQueryDB mirror when staged.
-PEPQUERY_DATASETS = (
-    "Deep_29_healthy_human_tissues_PXD010154",
-    "GTEx_32_Tissues_Proteome_PXD016999",
-)
-
-
 def run_precompute(
     genes,
     all_proteins: list[str],
@@ -297,7 +291,7 @@ def run_precompute(
         unique_peps = collect_unique_peptides(genes)
         preds["pepquery"] = precompute_pepquery(
             unique_peps,
-            dataset=",".join(PEPQUERY_DATASETS),
+            datasets=tuple(LIBRARIES),
             reference_db=_pepquery_reference_db(),
             fix_mods=scoring.pepquery_fix_mods,
             var_mods=scoring.pepquery_var_mods,

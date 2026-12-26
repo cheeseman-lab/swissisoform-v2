@@ -138,7 +138,8 @@ class ScoringConfig:
         initiation_efficiency_min: D2 threshold — minimum ribosome
             initiation efficiency across any cell line.
         massspec_unique_peptides_min: D3 threshold — minimum number of
-            peptides uniquely assigned to the isoform.
+            different isoform-unique peptides with reproduced spectra matches.
+            Two: over a whole catalog some shuffled peptides pass on their own.
         pepquery_fix_mods: PepQuery2 ``-fixMod`` UNIMOD ids (default
             Carbamidomethyl C).
         pepquery_var_mods: PepQuery2 ``-varMod`` UNIMOD ids (default
@@ -182,7 +183,7 @@ class ScoringConfig:
     c3_phylop_min: float = 2.0
     phylop_coding_min: float = 1.0
     initiation_efficiency_min: float = 0.01
-    massspec_unique_peptides_min: int = 1
+    massspec_unique_peptides_min: int = 2
     # PepQuery2 modification ids (`-printPTM`): keep Carbamidomethyl(C)=1 fixed
     # and Oxidation(M)=2 variable (PepQuery's own defaults), and add id 5 =
     # "Acetylation of peptide N-term" (+42.0106) so the initiator / NME-acetyl

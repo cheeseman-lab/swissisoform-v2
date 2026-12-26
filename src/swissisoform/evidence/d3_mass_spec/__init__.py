@@ -18,7 +18,12 @@ __all__ = [
 
 
 def score(site: TranslationInitiationSite, cfg: ScoringConfig) -> CriterionResult:
-    """D3: PepQuery2-validated unique peptide(s) match public MS spectra.
+    """D3: different isoform-unique peptides are reproducibly matched in public MS spectra.
+
+    A peptide counts when its matches are reproduced across runs
+    (:func:`~.massspec.is_reproduced`); fewer than the threshold is a possible match
+    only. An isoform with fewer unique peptides than the threshold cannot be
+    evaluated (``None``).
 
     Requires the massspec module to have been initialised with a
     precomputed ``validated_peptides`` cache covering the gene.  When
@@ -36,10 +41,12 @@ def score(site: TranslationInitiationSite, cfg: ScoringConfig) -> CriterionResul
     hits = ann.get("hits")
     if not isinstance(hits, list):
         return CriterionResult("D3_mass_spec", None, "no hits field")
-    n_validated_unique = sum(
-        1 for h in hits
-        if h.get("unique_to_isoform") is True and h.get("validated") is True
-    )
+    unique = [h for h in hits if h.get("unique_to_isoform") is True]
+    if len(unique) < cfg.massspec_unique_peptides_min:
+        return CriterionResult(
+            "D3_mass_spec", None, f"only {len(unique)} isoform-unique peptide(s) to look for"
+        )
+    n_validated_unique = sum(1 for h in unique if h.get("validated") is True)
     passed = n_validated_unique >= cfg.massspec_unique_peptides_min
     return CriterionResult(
         "D3_mass_spec",

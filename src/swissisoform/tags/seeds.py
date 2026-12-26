@@ -86,7 +86,7 @@ CRITERION_SEEDS: tuple[CriterionSeed, ...] = (
     ),
     CriterionSeed(
         "D3_mass_spec", "tx:n_validated_unique_peptides", ">=",
-        "massspec_unique_peptides_min", "Mass-spec validated",
+        "massspec_unique_peptides_min", "Reproducible peptide evidence",
     ),
     CriterionSeed(
         "L1_localization_change", None, ">=", None, "Predicted localization changes",
@@ -170,7 +170,7 @@ CRITERION_LABELS: dict[str, str] = {
     "C3_phylop_coding_selection": "Unique region under selection",
     "D1_multi_cell_line": "Seen in multiple cell lines",
     "D2_initiation_efficiency": "Efficient start site",
-    "D3_mass_spec": "Mass-spec validated",
+    "D3_mass_spec": "Reproducible peptide evidence",
     "L1_localization_change": "Predicted localization changes",
     "L2_targeting_change": "N-terminal targeting changes",
     "M1_pathogenic_variant_enrichment": "Germline variation constrained",
@@ -387,7 +387,7 @@ TAG_LABELS: dict[tuple[str, str], str] = {
     # ── D, detection ───────────────────────────────────────────────────
     ("tx:n_cell_lines", ">="): "Seen in multiple cell lines",
     ("tx:max_initiation_efficiency", ">="): "Efficient start site",
-    ("tx:n_validated_unique_peptides", ">="): "Mass-spec validated",
+    ("tx:n_validated_unique_peptides", ">="): "Reproducible peptide evidence",
     ("isoform_massspec_hits__len", "<"): "No mass-spec peptides",
     ("cmp_massspec_hits_in_diff_region__len", ">="): "Peptides in unique region",
     ("tis_pvalue", ">="): "Weak detection p-value",

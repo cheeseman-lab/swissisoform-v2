@@ -1353,8 +1353,9 @@ CRITERION_ABOUT = {
     ),
     "D3_mass_spec": (
         "Were tryptic peptides unique to the differential region detected by "
-        "mass spec? Direct peptide evidence is the strongest proof the isoform "
-        "protein exists."
+        "mass spec, reproducibly? Counts when at least two different peptides "
+        "are each matched in separate runs with the same mass error; anything "
+        "less is only a possible match."
     ),
     "P1_structured_extension": (
         "Does the gained/lost region fold into ordered structure (pLDDT) and "
@@ -1492,9 +1493,10 @@ METRIC_GLOSSARY: dict[str, tuple[str, str]] = {
     "Motifs in diff region": ("m-domains", "Short linear motifs in the unique region."),
     "Domains changed in region": ("m-domains", "Real (InterPro) domains gained, lost or cut by the unique region — the S1 basis."),
     "Tryptic peptides (in-silico)": ("m-massspec", "Predicted tryptic peptides from each protein (in-silico digest, not MS-detected)."),
-    "Validated by mass-spec": ("m-massspec", "Peptides confirmed against real spectra by PepQuery."),
-    "Isoform-unique peptides": ("m-massspec", "Peptides that map only to the isoform — direct existence evidence."),
-    "Validated isoform-unique peptides": ("m-massspec", "Isoform-unique peptides PepQuery confirmed against real spectra — the D3 basis."),
+    "Reproduced in mass spec": ("m-massspec", "Peptides PepQuery matched in at least two separate runs, with good scores and the same mass error."),
+    "Isoform-unique peptides": ("m-massspec", "Peptides that map only to the isoform — what D3 looks for."),
+    "Reproduced isoform-unique peptides": ("m-massspec", "Isoform-unique peptides matched in at least two separate runs, with good scores and the same mass error — the D3 basis."),
+    "Possible isoform-unique matches": ("m-massspec", "Isoform-unique peptides with a PepQuery match that is not reproduced. Shuffled peptides get these about as often, so they are not evidence."),
     "Mass-spec peptides in diff region": ("m-massspec", "Detected tryptic peptides unique to the unique region."),
     # Constraint / variant effect
     "ESM-C mean LLR": ("m-esm2", "Mean ESM-C masked-marginal log-likelihood ratio; lower = more constrained."),
@@ -2188,6 +2190,9 @@ def criterion_evidence_for(iso) -> dict:
             hits=hits,
         )
 
+    def _possible_match(p: dict) -> bool:
+        return p.get("validated") is not True and (p.get("pepquery_n_psms") or 0) > 0
+
     def sec_massspec():
         can = _to_record_list(g("canonical_massspec_hits"))
         iso_hits = _to_record_list(g("isoform_massspec_hits"))
@@ -2198,32 +2203,38 @@ def criterion_evidence_for(iso) -> dict:
         iso_val = sum(1 for p in iso_hits if p.get("validated") is True)
         iso_unique = [p for p in iso_hits if p.get("unique_to_isoform") is True]
         unique_val = sum(1 for p in iso_unique if p.get("validated") is True)
+        unique_possible = sum(1 for p in iso_unique if _possible_match(p))
         rows = [
             row("Tryptic peptides (in-silico)", len(can), len(iso_hits)),
-            row("Validated by mass-spec", can_val, iso_val),
+            row("Reproduced in mass spec", can_val, iso_val),
             row("Isoform-unique peptides", None, len(iso_unique), None),
-            # The D3 basis: isoform-unique AND spectrum-validated.
+            # The D3 basis: isoform-unique AND reproduced across runs.
             row(
-                "Validated isoform-unique peptides",
+                "Reproduced isoform-unique peptides",
                 None,
                 unique_val,
                 None,
                 drives=True,
                 passes=unique_val >= cfg.massspec_unique_peptides_min,
             ),
+            row("Possible isoform-unique matches", None, unique_possible, None),
         ]
         hits = []
         for p in iso_unique[:20]:
             pos, end = p.get("pos"), p.get("end")
             span = f"{pos}–{end}" if pos is not None and end is not None else ""
-            kind = "validated" if p.get("validated") is True else "peptide"
+            kind = (
+                "reproduced"
+                if p.get("validated") is True
+                else "possible" if _possible_match(p) else "peptide"
+            )
             hits.append({"kind": kind, "name": str(p.get("peptide") or "?")[:40], "span": span})
         return section(
             "Peptide evidence · canonical vs isoform",
             "Feature",
             _PROTEIN_SIDES,
             rows,
-            subtitle="isoform-unique peptides are direct evidence the alternative protein exists",
+            subtitle="reproduced isoform-unique peptides are evidence the protein exists",
             hits=hits,
         )
 

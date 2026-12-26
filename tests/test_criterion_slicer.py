@@ -106,7 +106,7 @@ def test_d3_headline_counts_are_integers() -> None:
     sl = ber.slice_criterion(
         {"tis_id": "x", "_raw": {"isoform_massspec_summary": summary}}, "D3_mass_spec"
     )
-    assert sl["headline"] == "2/6 isoform-unique peptides validated"
+    assert sl["headline"] == "2/6 isoform-unique peptides reproduced"
 
 
 def test_slice_extracts_all_evidence_cols() -> None:

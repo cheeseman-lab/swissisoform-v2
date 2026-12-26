@@ -39,7 +39,7 @@ Conservation (C):
 Detection (D):
     D1 Multi-cell-line support (``site.expression``)
     D2 Ribosome initiation efficiency threshold (``site.expression``)
-    D3 Mass-spec validation — PepQuery2-validated unique peptide hits
+    D3 Mass spec — unique peptides with reproduced PepQuery2 matches
        in public MS spectra (``massspec``).
 
 Localization (L):

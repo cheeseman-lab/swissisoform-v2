@@ -95,6 +95,7 @@ def _massspec(store: LayerStore, h: str, df: pd.DataFrame | None) -> dict[str, A
                 "n_psms": int(attrs.get("n_psms") or 0),
                 "pvalue": attrs.get("pvalue"),
                 "datasets": list(attrs.get("datasets") or []),
+                "reproduced": bool(attrs.get("reproduced")),
             }
         )
     hits = [p for p in peps if p["n_psms"]]
@@ -103,7 +104,8 @@ def _massspec(store: LayerStore, h: str, df: pd.DataFrame | None) -> dict[str, A
         "massspec_peptides": _dumps(peps),
         "massspec_n_peptides": len(peps),
         "massspec_n_searched": sum(bool(p["searched"]) for p in peps),
-        "massspec_n_validated": len(hits),
+        "massspec_n_validated": sum(p["reproduced"] for p in hits),
+        "massspec_n_possible": sum(not p["reproduced"] for p in hits),
         "massspec_best_hyperscore": max((p["hyperscore"] for p in hits), default=None),
         "massspec_total_psms": sum(p["n_psms"] for p in hits),
     }

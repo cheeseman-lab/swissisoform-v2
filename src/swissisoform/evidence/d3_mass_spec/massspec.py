@@ -4,8 +4,7 @@ Performs in-silico tryptic digestion of isoform proteins to identify unique pept
 optionally cross-referencing with pre-computed PepQuery2 validation results.
 
 ``precompute_pepquery`` runs the PepQuery2 standalone jar (staged by
-``scripts/setup/setup_databases.py pepquery`` into
-``data/reference/pepquery/pepquery-2.0.2/pepquery-2.0.2.jar``) over a
+``scripts/setup/setup_databases.py pepquery``, see :mod:`.libraries`) over a
 batch of candidate peptides via ``java -jar``.  MS/MS spectra are searched
 against a local mirror of the PepQueryDB indexed libraries via ``-ms`` when it
 has been staged (``setup_databases.py pepquery-spectra``), else fetched from
@@ -23,8 +22,13 @@ from pathlib import Path
 from typing import Any
 
 from swissisoform.contract import ORFType, diff_region_rule
+from swissisoform.evidence.d3_mass_spec.libraries import (
+    PEPQUERY_JAR,
+    PEPQUERY_SPECTRA_DIR,
+    search_settings,
+)
 from swissisoform.models import DifferentialRegion
-from swissisoform.paths import REFERENCE, SCRATCH
+from swissisoform.paths import SCRATCH
 
 logger = logging.getLogger(__name__)
 
@@ -35,48 +39,16 @@ logger = logging.getLogger(__name__)
 NME_SUBSTRATES: frozenset[str] = frozenset("ACGPSTV")
 
 
-DEFAULT_PEPQUERY_JAR = (
-    REFERENCE / "pepquery" / "pepquery-2.0.2" / "pepquery-2.0.2.jar"
-)
-
-# Local mirror of the PepQueryDB indexed MS/MS libraries (one folder of mass-binned
-# *.mgf.gz per dataset), staged by ``setup_databases.py pepquery-spectra``. When a
-# dataset's folder is present, precompute_pepquery searches it via ``-ms`` (local,
-# zero S3) instead of downloading on demand via ``-b``.
-_PEPQUERY_SPECTRA_DIR = (
-    REFERENCE / "pepquery" / "spectra"
-)
-
 # All transient pipeline scratch lives under one cache root (never the repo root
 # or system /tmp — shared HPC). With ``-b`` PepQuery downloads spectra here; with a
 # local ``-ms`` mirror it only writes small result tables.
 _SCRATCH_ROOT = SCRATCH
 
 
-def _pepquery_local_library_dirs(dataset: str) -> list[Path] | None:
-    """Local spectra-library dirs if EVERY comma-token in ``dataset`` is mirrored.
-
-    Returns one :class:`Path` per comma-separated dataset name in ``dataset`` when
-    each has a local folder holding at least one ``*.mgf.gz`` mass-bin (staged by
-    ``setup_databases.py pepquery-spectra``); otherwise ``None`` (→ caller falls
-    back to the on-demand ``-b`` download).
-
-    ``-ms`` cannot take comma-separated folders and the two datasets share bin
-    filenames (both have ``10000.mgf.gz``), so they must be searched one folder at
-    a time. Tag inputs (``"w"``, ``"all"``, …) name dataset *groups*, not a single
-    mirrored folder, so this returns ``None`` for them and the ``-b`` path handles
-    them unchanged.
-    """
-    tokens = [t.strip() for t in dataset.split(",") if t.strip()]
-    if not tokens:
-        return None
-    dirs: list[Path] = []
-    for tok in tokens:
-        d = _PEPQUERY_SPECTRA_DIR / tok
-        if not (d.is_dir() and next(d.glob("*.mgf.gz"), None)):
-            return None
-        dirs.append(d)
-    return dirs
+def _local_library(dataset: str) -> Path | None:
+    """The dataset's local spectra library, or None when it has not been staged."""
+    d = PEPQUERY_SPECTRA_DIR / dataset
+    return d if d.is_dir() and next(d.glob("*.mgf.gz"), None) else None
 
 
 def tryptic_digest(
@@ -218,6 +190,15 @@ def diagnostic_peptides(
 # ---------------------------------------------------------------------------
 
 
+def is_searchable(peptide: str) -> bool:
+    """Whether PepQuery can score *peptide*: its null is shuffles of the peptide itself.
+
+    A run of one residue before the C-terminus (``GGGGGGGGR``) has no shuffle, and
+    PepQuery exits on it, losing every other peptide in the batch.
+    """
+    return len(set(peptide[:-1])) > 1
+
+
 def collect_unique_peptides(
     genes: list[Any],
     *,
@@ -229,7 +210,8 @@ def collect_unique_peptides(
 
     For each TIS in each gene, take the isoform's diagnostic peptides (scoped to
     the differential region + NME variants via :func:`diagnostic_peptides`), then
-    set-difference against the TIS's own ``canonical_protein`` full digest.
+    set-difference against the TIS's own ``canonical_protein`` full digest,
+    leaving out those PepQuery cannot score (:func:`is_searchable`).
     The result feeds :func:`precompute_pepquery`.
     """
     out: dict[str, set[str]] = {}
@@ -259,7 +241,7 @@ def collect_unique_peptides(
                     max_length=max_length,
                 )
             }
-            unique = iso - can
+            unique = {p for p in iso - can if is_searchable(p)}
             if unique:
                 out.setdefault(gene.gene_name, set()).update(unique)
     return out
@@ -277,27 +259,34 @@ def _to_float(value: Any) -> float | None:
         return None
 
 
+# When a dataset's matches of one peptide count as evidence (:func:`is_reproduced`). Chosen
+# 2026-12-25 on known, isoform-unique and shuffled peptides; with these, per library, 18-28%
+# of known peptides pass and 0-0.4% of shuffled ones (PepQuery's own label: 28-50%, 5-13%).
+REPRODUCED_MIN_RUNS = 2
+REPRODUCED_MIN_SCORE = 30.0
+REPRODUCED_PPM_SPAN = 3.0
+
+
 def _parse_pepquery_output(outdir: Path) -> dict[str, dict[str, Any]]:
-    """Return per-validated-peptide PSM confidence from PepQuery2 output.
+    """Return each matched peptide's PSM metrics from PepQuery2 output.
 
     PepQuery2 writes one ``psm_rank.txt`` **per searched dataset** under
     ``<outdir>/<dataset_name>/psm_rank.txt`` (alongside ``psm.txt``,
     ``psm_rank.mgf``, ``detail.txt``, ``ptm.txt``, etc.).  There is also
     a sibling ``<outdir>/database/`` directory holding the built FMIndex,
-    which we skip.  A peptide is considered validated when at least one
-    of its PSMs has ``confident == "Yes"``.
+    which we skip.  A peptide is matched when at least one of its PSMs has
+    ``confident == "Yes"``, and counts as evidence only when ``reproduced``.
 
     Globs every matching file so comma-separated ``-b`` runs (which
     produce one subdir per dataset) aggregate cleanly.
 
     Returns:
         ``{peptide: {"hyperscore": float|None, "pvalue": float|None,
-        "n_psms": int}}`` for every validated peptide. Aggregated across that
+        "n_psms": int, "reproduced": bool}}`` for every matched peptide. Aggregated across that
         peptide's confident PSMs: ``hyperscore`` = best (max) match score,
         ``pvalue`` = smallest (most significant) p-value, ``n_psms`` = number of
-        confident spectrum matches (independent spectra supporting the peptide).
-        The keys ARE the validated-peptide set — a strong match by many spectra
-        at low p-value is far stronger evidence than a single borderline PSM.
+        confident spectrum matches, ``reproduced`` = :func:`is_reproduced` in any
+        one dataset.
     """
     rank_files = [
         p for p in outdir.glob("*/psm_rank.txt") if p.parent.name != "database"
@@ -311,7 +300,7 @@ def _parse_pepquery_output(outdir: Path) -> dict[str, dict[str, Any]]:
 
 
 def _confident_psms(rank_file: Path):
-    """Yield ``(peptide, score, pvalue)`` for each confident PSM in one ``psm_rank.txt``."""
+    """Yield one dict (peptide, score, pvalue, run, ppm) per confident PSM in ``psm_rank.txt``."""
     import pandas as pd
 
     try:
@@ -329,30 +318,60 @@ def _confident_psms(rank_file: Path):
     else:
         hit = df
     for _, row in hit.iterrows():
-        yield str(row["peptide"]), _to_float(row.get("score")), _to_float(row.get("pvalue"))
+        title = row.get("spectrum_title")
+        yield {
+            "peptide": str(row["peptide"]),
+            "score": _to_float(row.get("score")),
+            "pvalue": _to_float(row.get("pvalue")),
+            # Spectrum titles are <run>:<scan>:<charge>.
+            "run": title.rsplit(":", 2)[0] if isinstance(title, str) else None,
+            "ppm": _to_float(row.get("tol_ppm")),
+        }
 
 
-def _add_psm(agg: dict[str, Any], score: float | None, pval: float | None) -> None:
-    agg["n_psms"] += 1
-    if score is not None:
-        agg["hyperscore"] = score if agg["hyperscore"] is None else max(agg["hyperscore"], score)
-    if pval is not None:
-        agg["pvalue"] = pval if agg["pvalue"] is None else min(agg["pvalue"], pval)
+def is_reproduced(psms: list[dict[str, Any]]) -> bool:
+    """Whether one dataset's PSMs of a peptide are the same molecule seen in separate runs.
+
+    PepQuery's own ``confident`` is per spectrum and uncorrected for the hundreds of
+    spectra each peptide is tried against, so a shuffled peptide gets one about as
+    often as an isoform-unique peptide does. A real peptide comes back run after run
+    with the same mass error; chance matches scatter over the search tolerance.
+    """
+    good = [
+        p for p in psms
+        if p["run"] and p["ppm"] is not None and (p["score"] or 0) >= REPRODUCED_MIN_SCORE
+    ]
+    return any(
+        len({q["run"] for q in good if 0 <= q["ppm"] - p["ppm"] <= REPRODUCED_PPM_SPAN})
+        >= REPRODUCED_MIN_RUNS
+        for p in good
+    )
+
+
+def _best(values, pick) -> float | None:
+    return pick((v for v in values if v is not None), default=None)
+
+
+def merge_datasets(per_dataset: list[dict[str, Any]]) -> dict[str, Any]:
+    """One peptide's metrics over datasets: best score and p-value, all PSMs, any reproduced."""
+    return {
+        "hyperscore": _best((m["hyperscore"] for m in per_dataset), max),
+        "pvalue": _best((m["pvalue"] for m in per_dataset), min),
+        "n_psms": sum(m["n_psms"] for m in per_dataset),
+        "reproduced": any(m["reproduced"] for m in per_dataset),
+    }
 
 
 def parse_psm_rank_files(rank_files: list[Path]) -> dict[str, dict[str, Any]]:
     """Aggregate confident PSMs over ``psm_rank.txt`` files, as :func:`_parse_pepquery_output`.
 
-    The aggregation (count, max score, min p-value) does not depend on file
-    order or grouping, so searches split by peptide chunk and dataset give the
-    same result as one search over everything.
+    The aggregation does not depend on file order or grouping, so searches split by
+    peptide chunk and dataset give the same result as one search over everything.
     """
-    validated: dict[str, dict[str, Any]] = {}
-    for rank_file in rank_files:
-        for pep, score, pval in _confident_psms(rank_file):
-            agg = validated.setdefault(pep, {"hyperscore": None, "pvalue": None, "n_psms": 0})
-            _add_psm(agg, score, pval)
-    return validated
+    per_peptide: dict[str, list[dict[str, Any]]] = {}
+    for (pep, _), m in parse_psm_rank_by_dataset(rank_files).items():
+        per_peptide.setdefault(pep, []).append(m)
+    return {pep: merge_datasets(ms) for pep, ms in per_peptide.items()}
 
 
 def parse_psm_rank_by_dataset(rank_files: list[Path]) -> dict[tuple[str, str], dict[str, Any]]:
@@ -361,103 +380,88 @@ def parse_psm_rank_by_dataset(rank_files: list[Path]) -> dict[tuple[str, str], d
     PepQuery writes ``<out>/<dataset>/psm_rank.txt``, so the dataset is the file's
     directory name.
     """
-    by_ds: dict[tuple[str, str], dict[str, Any]] = {}
+    psms: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for rank_file in rank_files:
-        dataset = Path(rank_file).parent.name
-        for pep, score, pval in _confident_psms(rank_file):
-            empty = {"hyperscore": None, "pvalue": None, "n_psms": 0}
-            agg = by_ds.setdefault((pep, dataset), empty)
-            _add_psm(agg, score, pval)
-    return by_ds
+        for psm in _confident_psms(rank_file):
+            psms.setdefault((psm["peptide"], Path(rank_file).parent.name), []).append(psm)
+    return {
+        key: {
+            "hyperscore": _best((p["score"] for p in ps), max),
+            "pvalue": _best((p["pvalue"] for p in ps), min),
+            "n_psms": len(ps),
+            "reproduced": is_reproduced(ps),
+        }
+        for key, ps in psms.items()
+    }
 
 
-def pepquery_search_flags(
+def pepquery_command(
     peptides_file: Path,
-    reference_db: str,
+    dataset: str,
+    out: Path,
     *,
-    fix_mods: str | None = None,
-    var_mods: str | None = None,
-    max_var: int | None = None,
-    extra_args: list[str] | None = None,
+    reference_db: str,
+    fix_mods: str,
+    var_mods: str,
+    max_var: int,
     cpu: int | None = None,
+    memory_gb: int | None = None,
+    jar: Path = PEPQUERY_JAR,
+    java_bin: str = "java",
 ) -> list[str]:
-    """PepQuery2 flags after the spectra source and ``-o``: the one search definition.
+    """The PepQuery search of one peptide file against one dataset: its one definition.
 
-    Reference db, high-confidence filter (``-hc``), the peptide file, the
-    modification flags, and ``-cpu`` when given (PepQuery's default is every
-    CPU on the node, which oversubscribes a shared node).
+    Results land in ``<out>/<dataset>/``. The dataset is read from its local library
+    (``-ms``) when staged, else downloaded by PepQuery (``-b``); both use the settings
+    in :data:`~swissisoform.evidence.d3_mass_spec.libraries.LIBRARIES`, with the
+    high-confidence filter (``-hc``) on. ``-cpu`` and the heap are set when given:
+    Java and PepQuery otherwise size themselves to the whole node, not the job.
+    A search that runs out of memory must fail: PepQuery's worker threads would
+    otherwise die one by one and leave a result file with peptides missing.
     """
-    flags = ["-db", reference_db, "-hc", "-i", str(peptides_file)]
-    if fix_mods:
-        flags += ["-fixMod", fix_mods]
-    if var_mods:
-        flags += ["-varMod", var_mods]
-    if max_var is not None:
-        flags += ["-maxVar", str(max_var)]
-    if extra_args:
-        flags += list(extra_args)
+    parameter_set, fix, var, n_var = search_settings(dataset, fix_mods, var_mods, max_var)
+    library = _local_library(dataset)
+    source = ["-ms", str(library), "-o", str(out / dataset)] if library else [
+        "-b", dataset, "-o", str(out)
+    ]
+    heap = [f"-Xmx{memory_gb}g"] if memory_gb else []
+    cmd = [java_bin, *heap, "-XX:+ExitOnOutOfMemoryError", "-jar", str(jar), *source]
+    cmd += ["-db", reference_db, "-hc", "-i", str(peptides_file), "-p", parameter_set]
+    cmd += ["-fixMod", fix, "-varMod", var, "-maxVar", str(n_var)]
     if cpu is not None:
-        flags += ["-cpu", str(cpu)]
-    return flags
+        cmd += ["-cpu", str(cpu)]
+    return cmd
 
 
 def precompute_pepquery(
     peptides_by_gene: dict[str, set[str]],
     *,
-    dataset: str = "w",
-    reference_db: str = "gencode:human",
-    jar_path: Path | None = None,
+    datasets: tuple[str, ...],
+    reference_db: str,
+    fix_mods: str,
+    var_mods: str,
+    max_var: int,
+    jar_path: Path = PEPQUERY_JAR,
     java_bin: str = "java",
-    fix_mods: str | None = None,
-    var_mods: str | None = None,
-    max_var: int | None = None,
-    extra_args: list[str] | None = None,
 ) -> dict[str, dict[str, dict[str, Any]]]:
-    """Run PepQuery2 over all unique peptides in one batched search.
+    """Run PepQuery2 over all unique peptides, one batched search per dataset.
 
-    Pools every peptide across genes into a single flat input file and searches
-    the PepQueryDB spectra. If the datasets in ``dataset`` are mirrored locally
-    (``setup_databases.py pepquery-spectra``), each is searched from disk via one
-    ``-ms <folder>`` invocation (no S3 download); otherwise a single
-    ``-b <dataset>`` invocation streams them from PepQueryDB on demand. Either
-    way the per-dataset outputs are parsed and the validated set is re-keyed back
-    to gene names.
-
-    PepQueryDB ``-b`` tags (from PepQuery2 docs):
-
-        ``all``  all MS/MS datasets in PepQueryDB (slow, broadest)
-        ``w``    global proteome datasets (recommended default)
-        ``p``    phosphoproteome datasets
-        ``g``    glycosylation datasets
-        ``a``    acetylation datasets
-        ``u``    ubiquitination datasets
-        ``CPTAC`` all CPTAC datasets
-        ``CPTAC_TCGA_Colon_Cancer_Proteome_PDC000111``  a specific dataset
+    Pools every peptide across genes into a single flat input file, searches each
+    dataset (:func:`pepquery_command`), and re-keys the validated set back to genes.
 
     Args:
         peptides_by_gene: ``{gene: {peptide, ...}}`` — build with
             :func:`collect_unique_peptides`.
-        dataset: PepQueryDB ``-b`` tag.  ``"w"`` is the default because
-            it covers global tumor + tissue proteomes without the
-            modification-focused datasets that slow ``all`` down.
-        reference_db: ``-db`` reference — ``gencode:human`` matches our
-            isoform sequences.  Use ``swissprot:human`` for canonical
-            peptides only.
-        jar_path: Path to ``pepquery-2.0.2.jar``.  Defaults to the
-            location staged by ``scripts/setup/setup_databases.py pepquery``
-            (``data/reference/pepquery/pepquery-2.0.2/``).
+        datasets: Spectra libraries to search (names in ``LIBRARIES``).
+        reference_db: ``-db`` reference proteome: a FASTA path or a PepQuery alias.
+        fix_mods: PepQuery2 ``-fixMod`` ids (comma-separated), e.g. ``"1"``
+            (Carbamidomethyl C). A dataset's label is added to these.
+        var_mods: PepQuery2 ``-varMod`` ids (comma-separated), e.g. ``"2,5"``
+            (Oxidation M + Acetyl peptide N-term).
+        max_var: PepQuery2 ``-maxVar`` — max variable modifications per peptide.
+        jar_path: The PepQuery jar. Defaults to the one staged by
+            ``scripts/setup/setup_databases.py pepquery``.
         java_bin: ``java`` binary (>= 11).  Defaults to system PATH.
-        fix_mods: PepQuery2 ``-fixMod`` UNIMOD ids (comma-separated), e.g.
-            ``"1"`` (Carbamidomethyl C). ``None`` omits the flag (PepQuery
-            default).
-        var_mods: PepQuery2 ``-varMod`` UNIMOD ids (comma-separated), e.g.
-            ``"2,5"`` (Oxidation M + Acetyl peptide N-term). ``None`` omits
-            the flag.
-        max_var: PepQuery2 ``-maxVar`` — max variable modifications per
-            peptide. ``None`` omits the flag.
-        extra_args: Extra CLI flags forwarded to pepquery2 (e.g.
-            ``["-tol", "10"]``).  Defaults keep PepQuery's high-confidence
-            filter (``-hc``) on.
 
     Returns:
         ``{gene: {validated_peptide: {hyperscore, pvalue, n_psms}}}``.  Empty
@@ -478,14 +482,14 @@ def precompute_pepquery(
     peptides_sorted = sorted(peptide_to_genes)
     logger.info(
         "precompute_pepquery: %d unique peptides across %d genes "
-        "(dataset=%s, db=%s)",
+        "(datasets=%s, db=%s)",
         len(peptides_sorted),
         len(peptides_by_gene),
-        dataset,
+        ",".join(datasets),
         reference_db,
     )
 
-    jar = Path(jar_path) if jar_path else DEFAULT_PEPQUERY_JAR
+    jar = Path(jar_path)
     if not jar.exists():
         logger.warning(
             "precompute_pepquery: jar not found at %s — run "
@@ -510,34 +514,13 @@ def precompute_pepquery(
         with open(peptides_file, "w") as fh:
             fh.write("\n".join(peptides_sorted) + "\n")
 
-        common_tail = pepquery_search_flags(
-            peptides_file, reference_db, fix_mods=fix_mods, var_mods=var_mods,
-            max_var=max_var, extra_args=extra_args,
-        )
-
-        # Prefer the local mirror: one `-ms <folder>` search per dataset (PepQuery
-        # rejects comma-separated folders, and the datasets share bin filenames).
-        # Each writes to its own `<outdir>/<dataset>/`, so `_parse_pepquery_output`
-        # aggregates them via the same `*/psm_rank.txt` glob as the `-b` layout.
-        # No mirror → fall back to the on-demand `-b` download (unchanged).
-        local_dirs = _pepquery_local_library_dirs(dataset)
-        if local_dirs:
-            logger.info(
-                "precompute_pepquery: local spectra mirror hit — searching %d "
-                "dataset folder(s) via -ms (no S3 download)",
-                len(local_dirs),
+        cmds = [
+            pepquery_command(
+                peptides_file, dataset, outdir, reference_db=reference_db, fix_mods=fix_mods,
+                var_mods=var_mods, max_var=max_var, jar=jar, java_bin=java_bin,
             )
-            cmds = [
-                [java_bin, "-jar", str(jar), "-ms", str(d),
-                 "-o", str(outdir / d.name), *common_tail]
-                for d in local_dirs
-            ]
-        else:
-            cmds = [
-                [java_bin, "-jar", str(jar), "-b", dataset, "-o", str(outdir),
-                 *common_tail]
-            ]
-
+            for dataset in datasets
+        ]
         for cmd in cmds:
             logger.info("precompute_pepquery: %s", " ".join(cmd))
             try:

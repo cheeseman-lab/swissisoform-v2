@@ -209,6 +209,15 @@ class TestE6MassSpec:
         )
         assert res.value is False
 
+    def test_one_unique_peptide_is_not_evaluable(self):
+        """The default needs two different peptides, so one candidate cannot fail it."""
+        site = _site()
+        site.isoform_annotations["massspec"] = {
+            "hits": [{"unique_to_isoform": True, "validated": True}],
+            "summary": {"pepquery_run": True},
+        }
+        assert _d3_mass_spec(site, ScoringConfig()).value is None
+
     def test_none_when_pepquery_not_run(self):
         site = _site()
         site.isoform_annotations["massspec"] = {

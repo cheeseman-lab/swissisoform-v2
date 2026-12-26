@@ -61,7 +61,7 @@ def test_collect_over_split_searches_equals_one_pooled_search(tmp_path: Path) ->
     massspec.collect([tmp_path / "c0_deep", tmp_path / "c0_gtex"], out)
     got = read_validated(LayerStore(out))
     assert got == _parse_pepquery_output(tmp_path / "pooled")
-    assert got["PEPA"] == {"hyperscore": 41.5, "pvalue": 0.002, "n_psms": 2}
+    assert got["PEPA"] == {"hyperscore": 41.5, "pvalue": 0.002, "n_psms": 2, "reproduced": False}
 
 
 def test_no_search_reads_as_not_evaluated(tmp_path: Path, monkeypatch) -> None:

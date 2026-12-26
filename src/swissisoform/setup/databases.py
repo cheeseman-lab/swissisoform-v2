@@ -43,6 +43,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from swissisoform.evidence.d3_mass_spec.libraries import (
+    PEPQUERY_DIR,
+    PEPQUERY_JAR,
+    PEPQUERY_SPECTRA_DIR,
+    PEPQUERY_VERSION,
+)
 from swissisoform.paths import REFERENCE
 from swissisoform.setup._common import ROOT, SIDECAR_FILE, rel_to_root, sha256_file
 
@@ -863,11 +869,14 @@ def setup_deeploc(refresh: bool = False) -> None:
 # PepQuery2 (mass-spec peptide validation)
 # ---------------------------------------------------------------------------
 
-PEPQUERY_DIR = REF / "pepquery"
-PEPQUERY_VERSION = "2.0.2"
-PEPQUERY_TARBALL_URL = f"http://pepquery.org/data/pepquery-{PEPQUERY_VERSION}.tar.gz"
+# The lab's build of PepQuery 2.0.5: same results, 24-70x faster than 2.0.2 on our
+# searches. Its repository is private for now, so it is fetched with `gh`.
+PEPQUERY_REPO = "cheeseman-lab/pepquery-fast"
 PEPQUERY_TARBALL = PEPQUERY_DIR / f"pepquery-{PEPQUERY_VERSION}.tar.gz"
-PEPQUERY_JAR = PEPQUERY_DIR / f"pepquery-{PEPQUERY_VERSION}" / f"pepquery-{PEPQUERY_VERSION}.jar"
+PEPQUERY_TARBALL_URL = (
+    f"https://github.com/{PEPQUERY_REPO}/releases/download/v{PEPQUERY_VERSION}/{PEPQUERY_TARBALL.name}"
+)
+PEPQUERY_TARBALL_SHA256 = "c5dcce236914bb1347737d0ea3cce8331a27f4735af79b9c2f7ed99f40028af5"
 
 # PepQuery resolves `-db swissprot:human` by downloading this exact file over
 # FTP (hardcoded in its Database.java:33). UniProt has since retired its FTP
@@ -897,7 +906,7 @@ PEPQUERY_DB_FASTA = PEPQUERY_DB_DIR / "UP000005640_9606.fasta"
 
 
 def setup_pepquery(refresh: bool = False) -> None:
-    """Download the PepQuery2 standalone jar from pepquery.org.
+    """Download the PepQuery2 standalone jar (the lab's faster build).
 
     PepQuery2 is a plain Java 11+ CLI.  System Java is already on PATH
     on this cluster, so we skip the conda-env indirection used for
@@ -905,8 +914,7 @@ def setup_pepquery(refresh: bool = False) -> None:
     :func:`swissisoform.evidence.d3_mass_spec.precompute_pepquery`
     invokes it via ``java -jar <PEPQUERY_JAR>``.
 
-    ``-b <dataset>`` at query time pulls MS/MS spectra from PepQueryDB
-    on demand — no local spectral index required at this step.
+    Needs a GitHub login with access to ``PEPQUERY_REPO`` (``gh auth login``).
     """
     PEPQUERY_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -915,11 +923,14 @@ def setup_pepquery(refresh: bool = False) -> None:
     else:
         if not PEPQUERY_TARBALL.exists() or refresh:
             logger.info("pepquery: downloading %s", PEPQUERY_TARBALL_URL)
-            subprocess.run(
-                ["curl", "--fail", "--location", "--retry", "3",
-                 "--output", str(PEPQUERY_TARBALL), PEPQUERY_TARBALL_URL],
-                check=True,
-            )
+            if shutil.which("gh") is None:
+                raise FileNotFoundError(f"pepquery: 'gh' not on PATH — needed for {PEPQUERY_REPO}")
+            PEPQUERY_TARBALL.unlink(missing_ok=True)
+            run(["gh", "release", "download", f"v{PEPQUERY_VERSION}", "-R", PEPQUERY_REPO,
+                 "-p", PEPQUERY_TARBALL.name, "-D", str(PEPQUERY_DIR)])
+        if (got := sha256_file(PEPQUERY_TARBALL)) != PEPQUERY_TARBALL_SHA256:
+            raise RuntimeError(f"pepquery: {PEPQUERY_TARBALL} has sha256 {got}, "
+                               f"expected {PEPQUERY_TARBALL_SHA256}")
         logger.info("pepquery: extracting to %s", PEPQUERY_DIR)
         subprocess.run(
             ["tar", "-xzf", str(PEPQUERY_TARBALL), "-C", str(PEPQUERY_DIR)],
@@ -1012,14 +1023,14 @@ def setup_pepquery_db(refresh: bool = False) -> None:
     logger.info("pepquery-db: staged + sidecar written (%s)", PEPQUERY_DB_FASTA)
 
 
-# Local PepQuery MS/MS spectra library — provisioned reference data per the
+# Local PepQuery MS/MS spectra libraries — provisioned reference data per the
 # CLAUDE.md Execution Contract: mirror the PepQueryDB datasets from the public
 # S3 bucket so runs search the local copy via `-ms` instead of re-pulling (and
 # deleting) the spectra from S3 on every search. ~196 GiB for the two datasets
 # below; opt-in (not part of `all`).
-PEPQUERY_SPECTRA_DIR = PEPQUERY_DIR / "spectra"
-# Must match the datasets precompute_pepquery searches (the runner's -b list).
-PEPQUERY_DATASETS = (
+# The two libraries PepQueryDB serves. The others in LIBRARIES are indexed from the
+# deposited raw files by scripts/setup/build_spectra_library.sh.
+PEPQUERY_DB_DATASETS = (
     "Deep_29_healthy_human_tissues_PXD010154",
     "GTEx_32_Tissues_Proteome_PXD016999",
 )
@@ -1070,7 +1081,7 @@ def setup_pepquery_spectra(refresh: bool = False) -> None:
         )
 
     PEPQUERY_SPECTRA_DIR.mkdir(parents=True, exist_ok=True)
-    for dataset in PEPQUERY_DATASETS:
+    for dataset in PEPQUERY_DB_DATASETS:
         prefix = _pepquery_msms_s3_prefix(dataset)
         dest = PEPQUERY_SPECTRA_DIR / dataset
         dest.mkdir(parents=True, exist_ok=True)

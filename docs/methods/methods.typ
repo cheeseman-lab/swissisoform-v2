@@ -652,10 +652,23 @@ occurs anywhere in the canonical protein's tryptic digest. The
 uniqueness flag is the primary handle for downstream experimental
 validation: unique peptides are the candidates that could, in principle,
 distinguish the alternative isoform from the canonical in a
-proteomics experiment. When pre-computed PepQuery2 @pepquery validation
-results were provided, peptides already observed in a reanalysis of
-public proteomics datasets were additionally flagged as experimentally
-validated. For the canonical protein annotation, uniqueness is
+proteomics experiment. Isoform-unique peptides were searched with
+PepQuery2 @pepquery against four broad public datasets: 29
+healthy human tissues (PXD010154), 32 GTEx tissues (PXD016999), 375 cancer
+cell lines of the CCLE (MSV000085836), and the tryptic runs of a deep
+proteome of six human cell lines (MSV000086944). Each was searched with the
+mass tolerances PepQuery2 defines for its instrument type, with
+carbamidomethylation fixed and methionine oxidation and N-terminal
+acetylation variable. In the two TMT-labelled datasets (GTEx, CCLE) the
+label was fixed on lysine and variable at the peptide N-terminus, where it
+is mutually exclusive with acetylation. PepQuery2's per-spectrum
+confidence call is not corrected for the number of spectra tested per
+peptide, and shuffled peptides received it about as often as
+isoform-unique ones (5--13% of peptides per dataset). A peptide was
+therefore flagged as observed only when, within one dataset, it was matched
+in at least two separate runs, each with a score of at least 30, and with
+precursor mass errors within 3 ppm of each other; 0--0.4% of shuffled and
+18--28% of known tryptic peptides met this per dataset. For the canonical protein annotation, uniqueness is
 undefined (there is no alternative sequence to compare against) and the
 flag is recorded as `None` rather than `False`, to distinguish the
 semantically-undefined case from an empirically-negative one.
@@ -808,10 +821,12 @@ criteria are:
 - *E5 — initiation efficiency*: the maximum per-cell-line initiation
   efficiency (the ratio of a TIS's read count to its gene's RNA-seq
   count) exceeds a threshold.
-- *E6 — mass-spectrometric validation*: at least one isoform-unique
-  tryptic peptide is matched in public MS spectra by a pre-computed
-  PepQuery2 @pepquery search. In-silico detectability alone is _not_
-  treated as evidence; E6 is `None` until the PepQuery2 precompute exists.
+- *E6 — mass-spectrometric validation*: at least two different
+  isoform-unique tryptic peptides are reproducibly matched in public MS
+  spectra by a pre-computed PepQuery2 @pepquery search. In-silico
+  detectability alone is _not_ treated as evidence; E6 is `None` until the
+  PepQuery2 precompute exists, or when the isoform has fewer than two
+  unique peptides.
 
 The six functional criteria are:
 

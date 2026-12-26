@@ -298,6 +298,8 @@ python scripts/setup/setup_databases.py gnomad       # ~4-6 h  (heavy — ~90 M 
 
 # Large provisioning — submit to Slurm rather than running on the head node:
 sbatch scripts/setup/setup_interproscan.sbatch       # InterPro member DBs (~50 GB)
+bash scripts/setup/build_spectra_library.sh CCLE_proteome_MSV000085836   # and Deep_6_human_cell_lines_MSV000086944:
+                                                     #   libraries indexed from MassIVE raw files
 sbatch scripts/setup/setup_pepquery_spectra.sbatch   # PepQueryDB spectra mirror (~196 GiB);
                                                      #   lets massspec search via -ms instead of
                                                      #   re-downloading from S3 on every search
