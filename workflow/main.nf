@@ -18,11 +18,13 @@
  * chunk's PROT_ANNOT waits for that chunk's GPU tasks and no other's. COMPARE reads
  * proteins from every chunk, so it waits for all of them.
  *
- * The GPU results are process outputs: a root per chunk and step, laid out like the
- * shared cache and read through SWISSISO_GPU_CACHE (workflow/gpu.py). GPU_CACHED links
- * the entries the shared cache already holds; a GPU step runs only on a chunk the cache
- * lacks entries for, and puts what it computed into the cache. With --gpu false the
- * cache's entries are all there is.
+ * The GPU results are process outputs: a root of real files per chunk and step, laid out
+ * like the shared cache and read through SWISSISO_GPU_CACHE (workflow/gpu.py). The
+ * shared cache (--gpu_cache, default data/cache) is an optional input: GPU_CACHED places
+ * the entries it already holds, a GPU step runs only on a chunk it lacks entries for and
+ * puts what it computed into it. With --gpu_cache false a run reads and writes no cache
+ * and its results are its declared outputs alone. With --gpu false the cache's entries
+ * are all there is.
  *
  * LAYERS writes every step's layers as one store, <campaign>/layers/: the positional
  * data the website and the MCP read. The GPU layers are read from the GPU roots.
@@ -54,7 +56,8 @@ params.shard_size    = 100
 params.protein_chunk = 1500
 params.peptide_chunk = 25                          // best of 25/50/100/250 (benchmark 2026-12-03): fastest, same PSMs and CPU
 params.module_chunk  = ''                          // per module, e.g. 'motifs:15000,biophysics:15000': a multiple of protein_chunk / shard_size
-params.gpu           = true                        // false: read the shared GPU cache only
+params.gpu           = true                        // false: run no GPU step, read the shared cache only
+params.gpu_cache     = "${params.data}/cache"      // the shared GPU cache, an optional input; false: none
 params.datasets      = 'Deep_29_healthy_human_tissues_PXD010154,GTEx_32_Tissues_Proteome_PXD016999'  // false: no searches, digests only
 params.rerun         = ''                          // comma-separated step names to redo
 params.rerun_nonce   = new Date().format("yyyyMMdd'T'HHmmss")
@@ -117,14 +120,28 @@ set +u  # conda's activate scripts read unset variables
 // A chunk's FASTA inside the catalog.
 def chunkFasta(catalog, i) { catalog.resolve("protein_chunks/chunk_${i}.fa") }
 
-// Shell lines that start a GPU step's root: the chunk's entries from the shared cache
-// (with what an earlier attempt put there), the step's readers and writers pointed at
-// it, and what the step computed put into the shared cache however the task ends.
+// The shared GPU cache, or null when the run has none (--gpu_cache false).
+def gpuCache() {
+    def c = params.gpu_cache
+    c && c.toString() != 'false' ? c : null
+}
+
+// Shell lines that start a GPU step's root, the step's readers and writers pointed at it.
+// With the shared cache: the chunk's entries from it first (with what an earlier attempt
+// put there), and what the step computed put into it however the task ends, so a killed
+// task's retry resumes. Without: the root holds only what the step computes.
 def gpuRoot(kind, i, chunk) {
+    def root = "${kind}_${i}"
+    def cache = gpuCache()
+    if (!cache) {
+        return """\
+mkdir -p ${root}
+    export SWISSISO_GPU_CACHE=\$PWD/${root}"""
+    }
     """\
-python -m swissisoform.workflow.cli gpu link --proteins ${chunk} --kinds ${kind} --out ${kind}_${i}
-    trap 'python -m swissisoform.workflow.cli gpu persist --root ${kind}_${i} --kinds ${kind} || true' EXIT
-    export SWISSISO_GPU_CACHE=\$PWD/${kind}_${i}"""
+python -m swissisoform.workflow.cli gpu link --proteins ${chunk} --kinds ${kind} --out ${root} --cache ${cache}
+    trap 'python -m swissisoform.workflow.cli gpu persist --root ${root} --kinds ${kind} --cache ${cache} || true' EXIT
+    export SWISSISO_GPU_CACHE=\$PWD/${root}"""
 }
 
 // (i, fasta, rerun token) for every chunk the cache lacks `step` entries for.
@@ -193,7 +210,7 @@ process GPU_CACHED {
     script:
     """
     swissiso gpu link --proteins ${chunk} --out cached_${i} --missing missing_${i}.json \\
-        --model-size 6b --backend ${params.fold_model}
+        --model-size 6b --backend ${params.fold_model} ${gpuCache() ? "--cache ${gpuCache()}" : '--no-cache'}
     """
 
     stub:
@@ -499,6 +516,9 @@ process COLLECT {
 
 
 workflow {
+    if (!params.gpu && !gpuCache()) {
+        log.warn "--gpu false with --gpu_cache false: no GPU results, every ESM-C, SAE and fold reader records no_cache"
+    }
     catalog = CATALOG(Channel.value(params.select))
 
     chunks = catalog.flatMap { c ->
