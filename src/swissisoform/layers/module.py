@@ -1,4 +1,4 @@
-"""The module contract of planned_refactor.md §3.3.
+"""The contract every layer module follows.
 
 A layer module declares what it writes (``LAYERS``) and writes it for one unit of
 the catalog (``write_layers``). Every module is run the same way

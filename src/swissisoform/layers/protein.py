@@ -1,4 +1,4 @@
-"""Protein modules whose data already exists, as layers (§3.4 "reader only").
+"""Protein modules whose data already exists, as layers (read only).
 
 ``motifs``, ``domains`` (InterProScan) and ``localization`` (DeepLoc) already
 compute everything positional; their output is rewritten as layers here, and

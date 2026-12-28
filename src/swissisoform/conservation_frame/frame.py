@@ -62,22 +62,6 @@ class SpeciesFrameResult:
     events: list[dict] = field(default_factory=list)
 
 
-def _gap_runs(seq: str) -> list[tuple[int, int]]:
-    """Return ``(start, length)`` for every maximal run of ``-`` in *seq*."""
-    runs: list[tuple[int, int]] = []
-    run_start: int | None = None
-    for i, ch in enumerate(seq):
-        if ch == "-":
-            if run_start is None:
-                run_start = i
-        elif run_start is not None:
-            runs.append((run_start, i - run_start))
-            run_start = None
-    if run_start is not None:
-        runs.append((run_start, len(seq) - run_start))
-    return runs
-
-
 def _indel_runs(ref_seq: str, target_seq: str) -> list[tuple[str, int, int]]:
     """``(kind, ref_offset, length)`` for each maximal insertion / deletion run.
 

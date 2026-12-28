@@ -1,4 +1,4 @@
-"""The GPU caches read as layers, in place (planned_refactor.md §3.2, "reader only").
+"""The GPU caches read as layers, in place (never copied into the store).
 
 The caches are already per ``protein_hash`` and versioned by model revision, so
 the store reads them through these sources rather than copying them:

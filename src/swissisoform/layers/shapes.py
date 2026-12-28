@@ -1,4 +1,4 @@
-"""The shapes every module's output is read as (planned_refactor.md §3.2).
+"""The shapes every module's output is read as.
 
 A layer is positional output keyed by a protein (``protein_hash``), a stretch of
 genome (chromosome, 0-based half-open, strand) or a site (``tis_id``). Modules

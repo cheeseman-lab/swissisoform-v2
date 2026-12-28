@@ -248,26 +248,6 @@ def preference(
     return verdict_probability(forced_logprobs)
 
 
-def average_orders(forward: float | None, reverse: float | None) -> float | None:
-    """One preference for a pair, from its two presentations.
-
-    *forward* is P(slot A) with arm X in slot A; *reverse* is P(slot A) with arm Y
-    there. So P(X preferred) = (forward + (1 - reverse)) / 2, which cancels a
-    slot-position offset to first order -- the reason this replaces "keep the pair
-    only if both orders agree".
-
-    Returns whichever side is available when only one presentation parsed, and
-    ``None`` when neither did.
-    """
-    if forward is None and reverse is None:
-        return None
-    if reverse is None:
-        return forward
-    if forward is None:
-        return 1.0 - reverse
-    return (forward + (1.0 - reverse)) / 2.0
-
-
 class ParseError(ValueError):
     """The judge's output carried no usable verdict."""
 

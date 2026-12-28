@@ -1,4 +1,4 @@
-"""Where layers live on disk, behind readers that return the §3.2 types.
+"""Where layers live on disk, behind readers that return the ``layers.shapes`` types.
 
 Layout under a store root (``<catalog>/layers/`` or a step's output dir)::
 
