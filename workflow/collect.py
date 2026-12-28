@@ -1,12 +1,12 @@
 #!/usr/bin/env python
-"""Collect one campaign into data/output/<campaign>/: prot_annot, all_paired and pairs.
+"""Collect one campaign into data/output/<campaign>/: prot_annot.parquet and pairs.parquet.
 
 ``prot_annot.parquet`` is the protein chunks' tables concatenated, checked to hold
-every catalog protein exactly once (``--prot-annot``). ``all_paired.parquet``
-merges the per-shard annotate outputs, as below; a campaign with no shards (a
-FASTA-only run) has none.
+every catalog protein exactly once (``--prot-annot``). ``pairs.parquet``
+(``io/pairs.py``) merges the per-shard compare outputs, as below; a campaign with
+no shards (a FASTA-only run) has none.
 
-Concatenates ``<campaign>_shard_<k>/all_paired.parquet`` for **exactly** the
+Concatenates ``<campaign>_shard_<k>/pairs.parquet`` for **exactly** the
 shards ``0..n_shards-1`` named by the campaign's ``split_manifest.txt`` — never a
 bare glob, which would sweep in leftovers from a previous split. Gene-sharding is
 safe for scoring (every criterion is per-TIS/per-gene; ``min_cell_lines`` reads
@@ -19,7 +19,7 @@ verdict is written to ``<campaign>/merge_report.tsv``:
     ok           merged, gene membership matches shard_meta.json
     unverified   merged, but the shard predates shard_meta.json
     stale        shard_meta.json disagrees with shards/shard_<k>.txt — NOT merged
-    missing      no all_paired.parquet (never ran, or still running)
+    missing      no pairs.parquet (never ran, or still running)
     unreadable   parquet present but failed to load (truncated mid-write)
 
 The report also carries each shard's GPU-precompute hole rate. Phase C depends on
@@ -29,12 +29,8 @@ Those fractions are the only way that failure is visible in the merged parquet �
 a dead chunk is protein-hash-ordered, so its holes land in a handful of
 gene shards and stand out against a campaign-wide baseline of zero.
 
-``pairs.parquet`` (``io/pairs.py``) is the merged frame without what
-``prot_annot`` and the layers hold, written beside ``all_paired`` under the same
-rules (a ``.partial`` merge writes ``pairs.partial.parquet``).
-
-A merge that is not complete does **not** overwrite ``all_paired.parquet``: it
-lands at ``all_paired.partial.parquet`` and the command exits nonzero, so no
+A merge that is not complete does **not** overwrite ``pairs.parquet``: it
+lands at ``pairs.partial.parquet`` and the command exits nonzero, so no
 downstream stage can mistake a partial catalog for the real one. Refill the
 missing shards and re-run, or pass ``--allow-partial`` to promote it deliberately.
 """
@@ -45,10 +41,11 @@ import argparse
 import hashlib
 import json
 import os
-import shutil
 from pathlib import Path
 
 import pandas as pd
+
+from swissisoform.io.pairs import PAIRS_FILE
 
 OUTPUT_ROOT = Path("data/output")
 
@@ -82,7 +79,7 @@ def read_manifest(path: Path) -> dict[str, str]:
 
 def shard_status(shard_dir: Path, shard_list: Path) -> tuple[str, pd.DataFrame | None]:
     """Classify one shard output and return its frame when it is usable."""
-    paired = shard_dir / "all_paired.parquet"
+    paired = shard_dir / PAIRS_FILE
     if not paired.exists():
         return "missing", None
     meta_path = shard_dir / "shard_meta.json"
@@ -102,16 +99,13 @@ def shard_status(shard_dir: Path, shard_list: Path) -> tuple[str, pd.DataFrame |
 
 
 def write_merged(df: pd.DataFrame, target: Path, *, pin_tags: bool = True) -> None:
-    """Write the merged frame to *target*, and its ``pairs`` beside it, pinned to the shards' types.
+    """Write the merged frame to *target* as ``pairs``, typed as the shards were written.
 
-    Not a bare ``df.to_parquet``: the shards pin the clinical summaries to map
-    types and the tag structs to the registry's fields (``paired_schema``), and
-    pandas reads a map back as ``(key, value)`` tuples that inference cannot type
-    ("Expected bytes, got a 'int' object" on ``canonical_clinical_summary`` killed
-    the first full_catalog_20261009 merge). ``paired_table`` converts the pinned
-    columns straight to their declared types and infers the rest from the
-    concatenated frame, which reconciles the shards' per-frame types (an int
-    column that is float in a shard with a NaN, an all-null column) — in one
+    Not a bare ``df.to_parquet``: the shards pin the tag structs to the registry's
+    fields (``paired_table``, inside ``write_pairs``), and per-frame inference
+    disagrees across shards (an int column that is float in a shard with a NaN, an
+    all-null column). ``paired_table`` converts the pinned columns straight to
+    their declared types and infers the rest from the concatenated frame, in one
     conversion, written atomically.
 
     The tag pins come from the registry build on disk, so the caller must first
@@ -122,13 +116,9 @@ def write_merged(df: pd.DataFrame, target: Path, *, pin_tags: bool = True) -> No
     which keeps exactly the fields they were tagged with.
     """
     from swissisoform.io.pairs import write_pairs
-    from swissisoform.io.parquet import paired_table, write_table_atomic
     from swissisoform.modules.tags import schema_overrides
 
-    overrides = schema_overrides(df) if pin_tags else None
-    # pairs first: all_paired.parquet stays the merge's last write, as in the shards.
-    write_pairs(df, target.with_name(target.name.replace("all_paired", "pairs")), overrides)
-    write_table_atomic(paired_table(df, overrides), target)
+    write_pairs(df, target, schema_overrides(df) if pin_tags else None)
 
 
 def registry_sha(version: str) -> str | None:
@@ -197,7 +187,6 @@ def merge_campaign(
 
     rows: list[dict[str, object]] = []
     frames: list[pd.DataFrame] = []
-    ok_dirs: list[Path] = []
     expected_genes: set[str] = set()
     merged_genes: set[str] = set()
     gene_origin: dict[str, int] = {}
@@ -222,7 +211,6 @@ def merge_campaign(
         }
         if df is not None:
             frames.append(df)
-            ok_dirs.append(shard_dir)
             present = set(df["gene_name"].dropna().unique()) if "gene_name" in df else set()
             merged_genes |= present
             for g in present:
@@ -284,7 +272,7 @@ def merge_campaign(
         if len(holed) > 10:
             print(f"    … and {len(holed) - 10} more (see {report_path})")
         print("    → re-run the GPU array for the affected chunks, delete those shards'")
-        print("      all_paired.parquet, resubmit the annotate array, then merge again.")
+        print("      pairs.parquet, resubmit the annotate array, then merge again.")
     print(
         f"  genes: {len(merged_genes)} merged / {len(expected_genes)} expected "
         f"({len(expected_genes - merged_genes)} dropped at collapse or lost with a failed shard)"
@@ -367,26 +355,18 @@ def merge_campaign(
 
     del frames  # concatenated into df; free the per-shard copies before writing
     if complete or allow_partial:
-        target = out / "all_paired.parquet"
+        target = out / PAIRS_FILE
         write_merged(df, target, pin_tags=pin_tags)
-        (out / "all_paired.partial.parquet").unlink(missing_ok=True)  # superseded
-        (out / "pairs.partial.parquet").unlink(missing_ok=True)
-        n_gene_files = 0
-        for d in ok_dirs:
-            for g in d.glob("*_paired.parquet"):
-                if g.name == "all_paired.parquet":
-                    continue
-                shutil.copyfile(g, out / g.name)
-                n_gene_files += 1
-        print(f"wrote {target} ({len(df)} rows), {n_gene_files} per-gene parquets copied")
+        (out / "pairs.partial.parquet").unlink(missing_ok=True)  # superseded
+        print(f"wrote {target} ({len(df)} rows)")
         if not complete:
             print("WARNING: published under --allow-partial — this catalog has known gaps")
         return 0, report
 
-    target = out / "all_paired.partial.parquet"
+    target = out / "pairs.partial.parquet"
     write_merged(df, target, pin_tags=pin_tags)
     print(
-        f"INCOMPLETE: wrote {target} ({len(df)} rows) and left all_paired.parquet untouched.\n"
+        f"INCOMPLETE: wrote {target} ({len(df)} rows) and left pairs.parquet untouched.\n"
         "Refill the shards above and re-run this merge, or pass --allow-partial to publish as-is."
     )
     return 1, report
@@ -430,7 +410,7 @@ def main() -> int:
     )
     ap.add_argument(
         "--allow-partial", action="store_true",
-        help="Publish all_paired.parquet even when shards are missing or stale.",
+        help="Publish pairs.parquet even when shards are missing or stale.",
     )
     ap.add_argument(
         "--dest", type=Path, default=None,
@@ -450,7 +430,7 @@ def main() -> int:
     if a.prot_annot is not None:
         code = collect_prot_annot(a.prot_annot, src, dest)
     if int(read_manifest(src / "split_manifest.txt")["n_shards"]) == 0:
-        return code  # FASTA-only: no start sites, no all_paired
+        return code  # FASTA-only: no start sites, no pairs
     merged, _ = merge_campaign(a.campaign, a.output_root, a.allow_partial, a.dest)
     return max(code, merged)
 

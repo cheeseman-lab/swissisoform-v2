@@ -25,7 +25,6 @@ from pathlib import Path
 
 import pandas as pd
 import pyarrow as pa
-import pyarrow.parquet as pq
 
 from swissisoform.assembly import assemble_genes
 from swissisoform.clinical.module import ClinicalModule
@@ -49,9 +48,11 @@ from swissisoform.evidence.l2_targeting import (
     precompute_targetp,
 )
 from swissisoform.evidence.s1_domains import InterProScanModule, precompute_interproscan
-from swissisoform.io.pairs import write_pairs
-from swissisoform.io.parquet import paired_table, paired_tis_dataframe, write_table_atomic
+from swissisoform.io.atomic import atomic_write
+from swissisoform.io.pairs import PAIRS_FILE, PROT_ANNOT_FILE, write_pairs
+from swissisoform.io.parquet import paired_tis_dataframe, write_table_atomic
 from swissisoform.io.starts import load_starts
+from swissisoform.layers.prot_annot import prot_annot_from_genes
 from swissisoform.modules.biophysics import BiophysicsModule
 from swissisoform.modules.conservation import ConservationModule
 from swissisoform.modules.core_identity import CoreIdentityModule
@@ -420,7 +421,7 @@ def build_pipeline(cfg, preds, ref, genes, skip: set[str]) -> AnnotationPipeline
         site_mods.append(PLMVEPModule(cfg))
     if "sae" not in skip:
         # Reads the per-protein 6B SAE caches (sae_esmc/<SIZE>); top_k bounds the
-        # list columns flattened into all_paired (full inventory lives in the
+        # list columns flattened into the paired table (full inventory lives in the
         # standalone export). Emits status=no_cache when a protein isn't encoded.
         # min_prevalence=2 drops single-residue (noise) features from the feature
         # universe BEFORE ranking + the top-30 slice, so the stored top-30 is a
@@ -761,40 +762,38 @@ def _write_scoring_sidecar(out_dir: Path, cfg: object, run_name: str) -> Path:
 
 
 def write_outputs(
-    paired: pd.DataFrame, genes: list, cfg, spec: RunSpec, population: dict, out_dir: Path
+    paired: pd.DataFrame,
+    genes: list,
+    cfg,
+    spec: RunSpec,
+    population: dict,
+    out_dir: Path,
+    *,
+    prot_annot: bool = False,
 ) -> Path:
-    """Write the per-gene parquets, the sidecars, ``pairs.parquet``, then ``all_paired.parquet``."""
+    """Write the sidecars, ``prot_annot.parquet`` when asked, then ``pairs.parquet``.
+
+    *prot_annot*: a single-process run writes its proteins' table beside ``pairs``
+    (built from the module dicts it annotated in memory); a workflow shard does not,
+    as PROT_ANNOT builds the campaign's.
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
-    all_path = out_dir / "all_paired.parquet"
-    # ONE schema for every file this run writes — the combined parquet and each
-    # per-gene slice. Per-frame inference breaks on a frame whose rows all hold
-    # an empty struct (no clinical hits => by_source == {}, which Parquet cannot
-    # represent), and that hazard is not specific to the small slices: a run with
-    # no clinical hits anywhere hits it on all_paired too. paired_table also
-    # pins the clinical summaries to map types, so the schema no longer depends
-    # on which variant sources and consequence terms this frame happened to see
-    # — without that, two shards of one campaign disagree on the same column.
-    # Built once (paired_table); every per-gene slice is written against its schema.
-    overrides = tag_schema_overrides(paired)
-    table = paired_table(paired, overrides)
-    schema = table.schema
-    for gene_name, sub in paired.groupby("gene_name"):
-        gpath = out_dir / f"{gene_name}_paired.parquet"
-        pq.write_table(pa.Table.from_pandas(sub, schema=schema, preserve_index=False), gpath)
-        if len(genes) <= 50:
-            print(f"  {gene_name}: {len(sub)} rows -> {gpath.name}")
-    if len(genes) > 50:
-        print(f"  (per-gene parquets written for {len(genes)} genes)")
+    pairs_path = out_dir / PAIRS_FILE
     _write_scoring_sidecar(out_dir, cfg, spec.run_name)
     _write_population_sidecar(out_dir, spec, population, cfg)
-    write_pairs(paired, out_dir / "pairs.parquet", overrides)
-    # all_paired.parquet lands last, and atomically. The sharded genome-wide run
-    # treats its existence as "this shard finished", so writing it first (or in
-    # place) let a job killed mid-run leave a done-marker over a partial
-    # directory or a truncated file — skipped forever on every later resume.
-    write_table_atomic(table, all_path)
-    print(f"\nwrote {all_path} ({len(paired)} rows, {len(paired.columns)} cols)")
-    return all_path
+    if prot_annot:
+        table = prot_annot_from_genes(genes)
+        atomic_write(out_dir / PROT_ANNOT_FILE, lambda tmp: table.to_parquet(tmp, index=False))
+        print(f"wrote {out_dir / PROT_ANNOT_FILE} ({len(table)} proteins)")
+    # pairs.parquet lands last, and atomically. The sharded run treats its
+    # existence as "this shard finished", so writing it first (or in place) let a
+    # job killed mid-run leave a done-marker over a partial directory or a
+    # truncated file — skipped forever on every later resume. paired_table (inside
+    # write_pairs) pins the tag structs, so two shards of one campaign agree on
+    # their schema whichever tags happen to be null in each.
+    table = write_pairs(paired, pairs_path, tag_schema_overrides(paired))
+    print(f"\nwrote {pairs_path} ({table.num_rows} rows, {table.num_columns} cols)")
+    return pairs_path
 
 
 def run(spec: RunSpec) -> int:
@@ -818,7 +817,9 @@ def run(spec: RunSpec) -> int:
     print_spot_check(prepared.genes, limit=spec.spot_check_limit)
 
     out_dir = spec.out_dir or (OUT / spec.run_name)
-    write_outputs(paired, prepared.genes, prepared.cfg, spec, prepared.population, out_dir)
+    write_outputs(
+        paired, prepared.genes, prepared.cfg, spec, prepared.population, out_dir, prot_annot=True
+    )
 
     elapsed = time.perf_counter() - t_start
     logger.info("Total wall time: %.1f min", elapsed / 60)

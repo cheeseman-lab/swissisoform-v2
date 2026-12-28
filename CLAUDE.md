@@ -12,7 +12,7 @@ The pipeline has three stages, always in this order. Do not move work between th
 1. MODULES     each measures one thing about a protein or a locus, alone   (the slow part)
 2. PROT_ANNOT  collects every protein module's result into one row per protein
 3. COMPARE     pairs each isoform with its canonical; compares, scores, tags, writes
-   └─ COLLECT  concatenates the chunks and shards into the two final tables
+   └─ COLLECT  concatenates the chunks and shards into the two final tables (prot_annot, pairs)
 ```
 
 - **A module is one approach in its own Nextflow step, writing only its own layer.** It reads no other module's output and knows nothing about canonical versus isoform. Swapping how a module works (the fold model, a predictor, a search) means rerunning that step and what follows it (`--rerun <step>`), nothing else.
@@ -91,13 +91,13 @@ CATALOG (start list → genes, ORFs, proteins, peptides, generef; protein chunks
   ├─ MASSSPEC_SEARCH (dataset × peptide chunk) → MASSSPEC_COLLECT (PSMs + every protein's digest)
   ├─ per protein chunk: PROT_ANNOT (one row per protein from its own layers)
   ├─ per gene shard: VARIANTS (+ AlphaMissense) INITIATION CONSERVATION CONSERVATIONFRAME
-  └─ COMPARE (per shard) → COLLECT (workflow/collect.py) → prot_annot.parquet + pairs.parquet (+ all_paired.parquet)
+  └─ COMPARE (per shard) → COLLECT (workflow/collect.py) → prot_annot.parquet + pairs.parquet
 ```
 
 Each module writes only its own **layer** (`src/swissisoform/layers/`): `FeatureData` / `TrackData` / `VariantData` / `ScalarData` / `PairData` rows keyed by `protein_hash`, genome position or site, through `LayerStore`, with a status per key (`ok` / `no_data` / `not_run`). No module reads another module's output.
 
 - **`prot_annot.parquet`** (`layers/prot_annot.py`): one row per protein with its identity (genes, TIS ids, roles), each protein module's dict (JSON, plus readable scalar columns and a status), its mass-spec digest with PSM evidence and `searched` flags, and its ESM-C / SAE / fold / SSE status. Genome-keyed layers stay out (they describe a locus, not a protein).
-- **`pairs.parquet`** (`io/pairs.py`): the comparison output, one row per pair: the paired frame without the protein-module side columns (read them from `prot_annot` on `protein_hash` / `canonical_hash`, the pair's own canonical), the comparator's copies of them, and the gene's clinical list (`variants/alleles`). Compare's per-pair hit lists stay. Sorted by gene and `tis_id` in 256-row groups with a page index, so one pair reads without the rest. `all_paired.parquet` is still written beside it until its readers move (#81); `tests/regression/rebuild_paired.py <campaign dir>` rebuilds every `all_paired` column from `pairs` + `prot_annot` + layers.
+- **`pairs.parquet`** (`io/pairs.py`): the comparison output, one row per pair: the paired frame without the protein-module side columns (read them from `prot_annot` on `protein_hash` / `canonical_hash`, the pair's own canonical), the comparator's copies of them, and the gene's clinical list (`variants/alleles`). Compare's per-pair hit lists stay. Sorted by gene and `tis_id` in 256-row groups with a page index, so one pair reads without the rest. Read it only through `io.pairs.load_paired` / `load_paired_table` / `paired_schema`: they serve `pairs` plus any protein column under its paired name (`canonical_biophysics_pI`, …) from `prot_annot`'s module dicts, and a pre-#81 campaign's `all_paired.parquet` as is. `scripts/run.py` writes its own `prot_annot.parquet` (`prot_annot_from_genes`) so its outputs read the same way.
 - **COMPARE** reads protein modules from `prot_annot` and site-level layers directly (`compare/layered.py`, `workflow/steps.py:compare_shard`), and holds every canonical-vs-isoform rule. Mass spec's ORF logic (diagnostic peptides, uniqueness, validation) is `compare/massspec.py:MassSpecCompare`.
 - **GPU results are process outputs** (`workflow/gpu.py`, `swissiso gpu link|merge|persist`): GPU_CACHED links each chunk's entries from the shared cache into a root and counts what is missing; ESMC / SAE / FOLD run only on chunks with missing entries, each writing a root of its own (and putting what it computed into the shared cache); GPU_CHUNK overlays them per chunk and GPU_ALL across chunks. Consumers read their root through `SWISSISO_GPU_CACHE`. `--gpu false` runs no GPU step: the roots hold what the cache has.
 - **FASTA-only:** `--select 'fasta /abs/path.fa'` builds a protein-only catalog (`write_fasta_catalog`): no shards or peptides, so COLLECT publishes `prot_annot.parquet` alone, with `input_labels` from the FASTA headers.
@@ -156,7 +156,7 @@ Rules the code alone won't teach. Build history lives in `git log`, not here.
 - The split is by gene and the manifest's `held_out` metrics are from genes never trained or tuned on. `cmp_stability_psi_delta` (isoform minus canonical) is the quantity the model was selected for. PSI describes the N-terminus as translated, initiator Met included; it is not a half-life and says nothing about processing after methionine excision.
 
 **Validation**
-- The canonical validation set is `cheeseman13` (`presets/cheeseman13.toml`; `python scripts/run.py --preset cheeseman13`). Integration is gated by the snapshot harness `tests/regression/snapshot_paired.py` (`capture` / `compare` on `all_paired.parquet`), not by pytest, which covers fast unit tests only.
+- The canonical validation set is `cheeseman13` (`presets/cheeseman13.toml`; `python scripts/run.py --preset cheeseman13`). Integration is gated by the snapshot harness `tests/regression/snapshot_paired.py` (`capture` / `compare` on `pairs.parquet` + `prot_annot.parquet`, read through `io.pairs.load_paired`), not by pytest, which covers fast unit tests only.
 
 ## Documentation
 

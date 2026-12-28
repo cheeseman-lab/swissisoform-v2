@@ -1,6 +1,6 @@
 """Build per-gene LLM evidence-record JSON from the paired parquet.
 
-Consumes a paired ``all_paired.parquet`` and emits one ``{gene}.json`` per gene
+Consumes a run's paired table (``io.pairs.load_paired``) and emits one ``{gene}.json`` per gene
 matching the "Per-gene evidence record" schema in
 ``docs/site_and_llm_plan.md``. Also exposes the V2 per-criterion config
 (``CRITERIA``, ``CRITERIA_METRIC_LABELS``) and the ``slice_criterion`` slicer

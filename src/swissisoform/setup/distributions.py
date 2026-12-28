@@ -1,8 +1,8 @@
 """Build the frozen metric distributions from a paired-TIS run (setup-time).
 
-Profiles **every** metric in ``all_paired.parquet`` — scored and unscored alike —
-stratified by ``orf_type``, and freezes the result as provisioned reference data
-under ``data/reference/distributions/<version>/``. The runtime read-side
+Profiles **every** metric of the paired table (``io.pairs.load_paired``) — scored
+and unscored alike — stratified by ``orf_type``, and freezes the result as
+provisioned reference data under ``data/reference/distributions/<version>/``. The runtime read-side
 (``percentile`` / ``value_at``) lives in :mod:`swissisoform.distributions`.
 
 Why: issue #30 replaces the interesting/neutral/not_interesting verdict axis with
@@ -390,7 +390,7 @@ def build(
     """Profile a run and write one frozen distributions version.
 
     Args:
-        parquet_files: One or more ``all_paired.parquet`` paths (merged file, or
+        parquet_files: One or more ``pairs.parquet`` paths (merged file, or
             the per-shard files of one campaign).
         catalog_csv: The feature catalog naming every metric.
         out_dir: Version directory to create (must not already hold tables unless
@@ -564,7 +564,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--run", help="Run name under data/output/")
-    g.add_argument("--parquet", type=Path, help="Explicit all_paired.parquet path")
+    g.add_argument("--parquet", type=Path, help="Explicit pairs.parquet path")
     p.add_argument("--catalog", type=Path, default=DEFAULT_CATALOG, help="Feature catalog CSV")
     p.add_argument(
         "--version",

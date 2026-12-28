@@ -59,9 +59,7 @@ def write_shard(
     d.mkdir(parents=True, exist_ok=True)
     frame = {"gene_name": genes, "v": range(len(genes))}
     frame.update(statuses or {})
-    pd.DataFrame(frame).to_parquet(d / "all_paired.parquet")
-    for g in genes:
-        pd.DataFrame({"gene_name": [g]}).to_parquet(d / f"{g}_paired.parquet")
+    pd.DataFrame(frame).to_parquet(d / "pairs.parquet")
     if fingerprint_of is not None:
         listing = root / CAMPAIGN / "shards" / f"shard_{fingerprint_of}.txt"
         d.joinpath("shard_meta.json").write_text(
@@ -90,12 +88,8 @@ def test_complete_campaign_publishes(campaign: Path) -> None:
     out = campaign / CAMPAIGN
     assert code == 0
     assert set(report["status"]) == {"ok"}
-    assert len(pd.read_parquet(out / "all_paired.parquet")) == 6
     assert list(pd.read_parquet(out / "pairs.parquet")["gene_name"]) == list("ABCDEF")
-    assert not (out / "all_paired.partial.parquet").exists()
-    assert sorted(p.name for p in out.glob("?_paired.parquet")) == [
-        f"{g}_paired.parquet" for g in "ABCDEF"
-    ]
+    assert not (out / "pairs.partial.parquet").exists()
 
 
 def test_missing_shard_withholds_the_catalog(campaign: Path) -> None:
@@ -106,8 +100,6 @@ def test_missing_shard_withholds_the_catalog(campaign: Path) -> None:
     assert code == 1
     assert report.loc[report["shard"] == 2, "status"].iloc[0] == "missing"
     # The half-catalog exists for inspection but never at the published path.
-    assert (out / "all_paired.partial.parquet").exists()
-    assert not (out / "all_paired.parquet").exists()
     assert (out / "pairs.partial.parquet").exists()
     assert not (out / "pairs.parquet").exists()
 
@@ -120,15 +112,15 @@ def test_refilling_the_missing_shard_publishes(campaign: Path) -> None:
     code, _ = run(campaign)
     out = campaign / CAMPAIGN
     assert code == 0
-    assert len(pd.read_parquet(out / "all_paired.parquet")) == 6
-    assert not (out / "all_paired.partial.parquet").exists()  # superseded
+    assert len(pd.read_parquet(out / "pairs.parquet")) == 6
+    assert not (out / "pairs.partial.parquet").exists()  # superseded
 
 
 def test_allow_partial_publishes_with_the_gap(campaign: Path) -> None:
     write_shard(campaign, 0, SHARDS[0], fingerprint_of=0)
     code, _ = run(campaign, allow_partial=True)
     assert code == 0
-    assert len(pd.read_parquet(campaign / CAMPAIGN / "all_paired.parquet")) == 2
+    assert len(pd.read_parquet(campaign / CAMPAIGN / "pairs.parquet")) == 2
 
 
 def test_legacy_shard_without_a_sidecar_is_unverified_not_fatal(campaign: Path) -> None:
@@ -148,7 +140,7 @@ def test_stale_membership_is_not_merged(campaign: Path) -> None:
     code, report = run(campaign)
     assert code == 1
     assert report.loc[report["shard"] == 1, "status"].iloc[0] == "stale"
-    merged = pd.read_parquet(campaign / CAMPAIGN / "all_paired.partial.parquet")
+    merged = pd.read_parquet(campaign / CAMPAIGN / "pairs.partial.parquet")
     assert set(merged["gene_name"]) == {"A", "B", "E", "F"}
 
 
@@ -157,7 +149,7 @@ def test_orphan_shard_dir_from_a_bigger_split_is_fatal(campaign: Path) -> None:
     write_shard(campaign, 3, ["Z"])  # beyond the manifest's 0..2
     code, _ = run(campaign)
     assert code == 1
-    assert not (campaign / CAMPAIGN / "all_paired.parquet").exists()
+    assert not (campaign / CAMPAIGN / "pairs.parquet").exists()
 
 
 def test_orphan_dir_contributes_no_rows(campaign: Path) -> None:
@@ -165,7 +157,7 @@ def test_orphan_dir_contributes_no_rows(campaign: Path) -> None:
     write_all(campaign)
     write_shard(campaign, 3, ["Z"])
     run(campaign)
-    merged = pd.read_parquet(campaign / CAMPAIGN / "all_paired.partial.parquet")
+    merged = pd.read_parquet(campaign / CAMPAIGN / "pairs.partial.parquet")
     assert "Z" not in set(merged["gene_name"])
 
 
@@ -197,7 +189,7 @@ def test_genes_dropped_at_collapse_are_counted_not_fatal(campaign: Path) -> None
 def test_unreadable_parquet_is_caught(campaign: Path) -> None:
     """A shard killed mid-write leaves a truncated file that must not pass."""
     write_all(campaign)
-    (campaign / f"{CAMPAIGN}_shard_1" / "all_paired.parquet").write_bytes(b"PAR1 truncated")
+    (campaign / f"{CAMPAIGN}_shard_1" / "pairs.parquet").write_bytes(b"PAR1 truncated")
     code, report = run(campaign)
     assert code == 1
     assert report.loc[report["shard"] == 1, "status"].iloc[0] == "unreadable"
@@ -263,7 +255,7 @@ def test_tag_registry_rebuilt_between_shards_is_fatal(campaign: Path) -> None:
         )
     code, _ = run(campaign)
     assert code == 1
-    assert not (campaign / CAMPAIGN / "all_paired.parquet").exists()
+    assert not (campaign / CAMPAIGN / "pairs.parquet").exists()
 
 
 def test_one_tag_registry_build_merges(campaign: Path, monkeypatch) -> None:
@@ -286,11 +278,11 @@ def test_manifest_from_another_campaign_is_refused(campaign: Path) -> None:
     assert code == 2
 
 
-def test_map_typed_clinical_summary_survives_the_merge(campaign: Path) -> None:
-    """Shards pin the clinical summaries to maps (``paired_schema``); a pandas
-    round-trip turns those into tuple lists that ``to_parquet`` cannot write, which
-    is how the first ``full_catalog_20261009`` merge died after 117 good shards. The
-    second died concatenating the shards' own tables, whose per-frame types differ.
+def test_shards_whose_types_drift_merge(campaign: Path) -> None:
+    """The second ``full_catalog_20261009`` merge died concatenating the shards' own
+    tables, whose per-frame types differ. A shard carrying the gene's clinical
+    summary (a map, which a pandas round-trip turns into tuple lists) still merges,
+    and ``pairs`` drops it: ``variants/alleles`` holds the gene's list.
     """
     import pyarrow as pa
     import pyarrow.parquet as pq
@@ -313,19 +305,16 @@ def test_map_typed_clinical_summary_survives_the_merge(campaign: Path) -> None:
         # in a shard holding a NaN, and a bool column that is all-null in another.
         df["n_species"] = [None] * len(genes) if k == 1 else list(range(len(genes)))
         df["gravy_enriched"] = [None] * len(genes) if k == 2 else [True, False]
-        path = campaign / f"{CAMPAIGN}_shard_{k}" / "all_paired.parquet"
+        path = campaign / f"{CAMPAIGN}_shard_{k}" / "pairs.parquet"
         table = pa.Table.from_pandas(df, schema=paired_schema(df), preserve_index=False)
         pq.write_table(table, path)
 
     code, _ = merge.merge_campaign(CAMPAIGN, campaign)
 
     assert code == 0
-    merged = pq.read_table(campaign / CAMPAIGN / "all_paired.parquet")
+    merged = pq.read_table(campaign / CAMPAIGN / "pairs.parquet")
     assert merged.num_rows == 6
-    field = merged.schema.field("canonical_clinical_summary").type
-    assert pa.types.is_map(field.field("by_source").type)
-    rows = merged.to_pylist()
-    assert dict(rows[0]["canonical_clinical_summary"]["by_source"]) == {"clinvar": 2, "gnomad": 1}
+    assert "canonical_clinical_summary" not in merged.schema.names
     assert merged.schema.field("gravy_enriched").type == pa.bool_()
     assert not list((campaign / CAMPAIGN).glob(".*.tmp"))
 
@@ -346,7 +335,7 @@ def test_registry_rebuilt_after_tagging_is_fatal(campaign: Path, monkeypatch) ->
     )
     code, _ = run(campaign)
     assert code == 1
-    assert not (campaign / CAMPAIGN / "all_paired.parquet").exists()
+    assert not (campaign / CAMPAIGN / "pairs.parquet").exists()
 
 
 def test_a_registry_absent_from_disk_is_not_drift(campaign: Path, monkeypatch) -> None:

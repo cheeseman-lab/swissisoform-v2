@@ -141,7 +141,7 @@ class SAEFeatureModule:
                 "present" in a protein (default 1 = fires anywhere).
             top_k: If set, truncate the three emitted feature lists to this many
                 entries (counts/summary still reflect the full sets). Used when
-                wiring into the pipeline so ``all_paired.parquet`` list columns
+                wiring into the pipeline so ``pairs.parquet`` list columns
                 stay bounded; the standalone export uses ``None`` (full lists).
             unique_top_n: Cap on the ``sae_unique_region_top_features`` list — the
                 features ranked by peak activation over only the isoform-unique

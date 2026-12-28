@@ -153,8 +153,8 @@ def test_run_emit_fasta_early_exit(tmp_path: Path) -> None:
     assert exit_code == 0, f"run() returned {exit_code}; expected 0 for emit_fasta early exit"
     assert fasta_out.exists(), f"FASTA file not written to {fasta_out}"
 
-    paired_parquet = out_dir / "all_paired.parquet"
+    paired_parquet = out_dir / "pairs.parquet"
     assert not paired_parquet.exists(), (
-        "all_paired.parquet was written despite emit_fasta=True "
+        "pairs.parquet was written despite emit_fasta=True "
         "(early-exit path should stop before annotation)"
     )

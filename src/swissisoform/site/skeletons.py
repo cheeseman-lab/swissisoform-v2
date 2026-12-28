@@ -5,7 +5,7 @@ ad-hoc DNA-window extraction) a clean columnar copy of the transcript structure
 without re-parsing the GTF.
 
 Coordinates are 0-based half-open plus-strand throughout, matching the
-``orf_exons`` convention already used by ``all_paired.parquet``.
+``orf_exons`` convention already used by ``pairs.parquet``.
 """
 from __future__ import annotations
 
