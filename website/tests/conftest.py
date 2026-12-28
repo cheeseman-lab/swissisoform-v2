@@ -16,6 +16,7 @@ exists only under ``website/src`` so it is unaffected by the ordering.
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -28,3 +29,8 @@ for path in (WEBSITE_ROOT / "src", REPO_ROOT / "src"):
     if entry in sys.path:
         sys.path.remove(entry)
     sys.path.insert(0, entry)
+
+# tmp_path lives in the checkout, not the shared /tmp.
+_TMP = REPO_ROOT / "tmp" / "pytest"
+_TMP.mkdir(parents=True, exist_ok=True)
+os.environ.setdefault("PYTEST_DEBUG_TEMPROOT", str(_TMP))

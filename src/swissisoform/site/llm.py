@@ -2081,9 +2081,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--pass",
         dest="pass_name",
-        default="default",
+        default="category",
         choices=sorted(PASS_REGISTRY),
-        help="Which LLM pass to run (default = V1 single-pass).",
+        help="Which LLM pass to run (default: %(default)s). 'default' is the V1 "
+        "single pass, whose prompt files are not in the repo.",
     )
     parser.add_argument(
         "--variants-long",

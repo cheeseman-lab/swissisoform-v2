@@ -7,6 +7,8 @@ AUG and non-AUG start codons, and two cell lines (HeLa, K562).
 from __future__ import annotations
 
 import copy
+import os
+from pathlib import Path
 
 import pytest
 
@@ -18,6 +20,11 @@ from swissisoform.models import (
     ORFType,
     TranslationInitiationSite,
 )
+
+# tmp_path lives in the checkout, not the shared /tmp.
+_TMP = Path(__file__).resolve().parents[1] / "tmp" / "pytest"
+_TMP.mkdir(parents=True, exist_ok=True)
+os.environ.setdefault("PYTEST_DEBUG_TEMPROOT", str(_TMP))
 
 # Canonical proteins
 CANONICAL_POS = "MEEPQSDPSVEPPLSQETFSDLWKLLPENNVLSPLPS*"

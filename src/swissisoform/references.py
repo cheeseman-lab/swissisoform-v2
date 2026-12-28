@@ -31,9 +31,8 @@ PROTEIN = DATA / "gencode.v50.pc_translations.fa"
 
 # The start list: ribotish's release (io/starts.py). Read in place, never copied, so
 # the release swissisoform reads is the one ribotish recorded in release.json.
-STARTS_DIR = Path(
-    os.environ.get("SWISSISO_STARTS_DIR") or "/lab/barcheese01/ating/ribotish/results/v50/release"
-)
+# Link the release here, or point SWISSISO_STARTS_DIR at it.
+STARTS_DIR = Path(os.environ.get("SWISSISO_STARTS_DIR") or DATA / "ribotish" / "release")
 
 # Reference DBs (optional — modules degrade gracefully when absent)
 GNOMAD_DB = DATA / "gnomad" / "gnomad_v4.1_exome.parquet"

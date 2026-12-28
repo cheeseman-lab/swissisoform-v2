@@ -1204,8 +1204,8 @@ def setup_hal(refresh: bool = False) -> None:
 
 
 def setup_gencode(refresh: bool = False) -> None:
-    """Invoke scripts/download_references.sh."""
-    script = ROOT / "scripts" / "download_references.sh"
+    """Invoke scripts/setup/download_references.sh."""
+    script = ROOT / "scripts" / "setup" / "download_references.sh"
     cmd = ["bash", str(script)]
     if refresh:
         cmd.append("--force")

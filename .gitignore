@@ -23,6 +23,7 @@ logs/*
 # Runtime caches (PepQuery2 validated-peptide JSON, etc.)
 data/cache/
 .cache/
+tmp/
 # Tempdirs from precompute_* when a run exits without cleanup (now under .cache/tmp)
 pepquery_*/
 deeploc_*/

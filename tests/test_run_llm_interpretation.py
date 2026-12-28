@@ -97,6 +97,8 @@ def test_dry_run_uses_synthetic_fallback_when_records_missing(
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     exit_code = mod.main(
         [
+            "--pass",
+            "default",
             "--records",
             str(tmp_path / "nonexistent"),
             "--out",
@@ -121,6 +123,8 @@ def test_dry_run_against_real_records(
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     exit_code = mod.main(
         [
+            "--pass",
+            "default",
             "--records",
             str(records_dir),
             "--out",
@@ -143,6 +147,8 @@ def test_missing_api_key_raises_when_not_dry_run(
     with pytest.raises(RuntimeError, match="ANTHROPIC_API_KEY"):
         mod.main(
             [
+                "--pass",
+                "default",
                 "--records",
                 str(records_dir),
                 "--out",
@@ -155,14 +161,14 @@ def test_missing_prompts_dir_raises_early(mod, tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "SYSTEM_PROMPT_PATH", tmp_path / "nope/system.txt")
     monkeypatch.setattr(mod, "OUTPUT_SCHEMA_PATH", tmp_path / "nope/output_schema.json")
     with pytest.raises(FileNotFoundError, match="System prompt not found"):
-        mod.main(["--dry-run", "--gene", "TRNT1"])
+        mod.main(["--pass", "default", "--dry-run", "--gene", "TRNT1"])
 
 
 def test_missing_output_schema_raises_early(mod, tmp_path, monkeypatch, prompts_dir):
     monkeypatch.setattr(mod, "SYSTEM_PROMPT_PATH", prompts_dir / "system.txt")
     monkeypatch.setattr(mod, "OUTPUT_SCHEMA_PATH", tmp_path / "missing_schema.json")
     with pytest.raises(FileNotFoundError, match="Output schema not found"):
-        mod.main(["--dry-run", "--gene", "TRNT1"])
+        mod.main(["--pass", "default", "--dry-run", "--gene", "TRNT1"])
 
 
 # ── Idempotency ───────────────────────────────────────────────────────────
@@ -185,6 +191,8 @@ def test_existing_output_not_overwritten_without_force(
 
     exit_code = mod.main(
         [
+            "--pass",
+            "default",
             "--records",
             str(records_dir),
             "--out",
@@ -209,6 +217,8 @@ def test_force_overwrites_existing_output(
 
     exit_code = mod.main(
         [
+            "--pass",
+            "default",
             "--records",
             str(records_dir),
             "--out",
@@ -234,6 +244,8 @@ def test_successful_run_writes_output(
     out_dir = tmp_path / "out"
     exit_code = mod.main(
         [
+            "--pass",
+            "default",
             "--records",
             str(records_dir),
             "--out",
@@ -257,6 +269,8 @@ def test_json_parse_failure_logs_to_failures_dir_and_returns_nonzero(
     out_dir = tmp_path / "out"
     exit_code = mod.main(
         [
+            "--pass",
+            "default",
             "--records",
             str(records_dir),
             "--out",

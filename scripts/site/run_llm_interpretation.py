@@ -1,10 +1,10 @@
 r"""Thin CLI for the per-gene LLM interpretation runner.
 
 Logic lives in ``swissisoform.site.llm``. Reads
-`data/output/cheeseman_13gene/llm_evidence/{gene}.json` (produced by
-`build_evidence_records.py`), composes a prompt from `prompts/system.txt` +
-the evidence JSON + `prompts/output_schema.json`, calls the Anthropic API,
-validates + writes the structured output to `llm/{gene}.json`.
+`data/output/{run}/llm_evidence/{gene}.json` (produced by
+`build_evidence_records.py`), composes a prompt from the pass's files in
+`prompts/` + the evidence JSON, calls the Anthropic API, validates + writes the
+structured output to `llm/{tis_slug}/`.
 
 Single-threaded; idempotent (skips genes whose output already exists unless
 ``--force``). ``--dry-run`` prints prompt-size diagnostics and exits without any
@@ -12,9 +12,13 @@ network calls; ``--save-prompts`` writes every assembled prompt in full to
 ``data/llm_inputs/{run}/`` as one ``.txt`` per call, and composes with ``--dry-run``.
 
 Usage:
-    python scripts/site/run_llm_interpretation.py \
-      --records data/output/cheeseman_13gene/llm_evidence/ \
-      --out data/output/cheeseman_13gene/llm/
+    # Two passes, in order: per-category reads (the default), then synthesis.
+    python scripts/site/run_llm_interpretation.py --pass category \
+      --records data/output/cheeseman_test/llm_evidence/ \
+      --out data/output/cheeseman_test/llm/
+    python scripts/site/run_llm_interpretation.py --pass synthesis \
+      --records data/output/cheeseman_test/llm_evidence/ \
+      --out data/output/cheeseman_test/llm/
 
     python scripts/site/run_llm_interpretation.py --dry-run --gene TRNT1
 

@@ -187,7 +187,10 @@ def load_starts(
 def _read_release(starts_dir: Path) -> dict[str, Any]:
     path = starts_dir / RELEASE_JSON
     if not path.is_file():
-        raise ValueError(f"{starts_dir} has no {RELEASE_JSON}: not a ribotish release directory")
+        raise ValueError(
+            f"{starts_dir} has no {RELEASE_JSON}: not a ribotish release directory. Link the "
+            "release there, or set SWISSISO_STARTS_DIR to it"
+        )
     release = json.loads(path.read_text())
     if release.get("gencode") != GENCODE_RELEASE:
         raise ValueError(
