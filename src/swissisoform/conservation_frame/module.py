@@ -230,8 +230,9 @@ class ConservationFrameModule:
         self.species_log: dict[tuple[str, str], tuple[list, list]] = {}
         self._newick: str | None = None
         self._depth_map: dict[str, int] = self._load_depth_map()
-        # hal2maf text per interval, for this instance (one step) only.
-        self._maf_text: dict[tuple[str, int, int], str | None] = {}
+        # hal2maf text per interval, for this instance (one step) only. Only
+        # successful calls are kept: a failed one is retried when next needed.
+        self._maf_text: dict[tuple[str, int, int], str] = {}
 
         if not self._available:
             logger.info(
@@ -330,7 +331,8 @@ class ConservationFrameModule:
         """Run the hal2maf calls the sites will need, *workers* at a time.
 
         Fills the per-interval text memo, so a later :meth:`annotate_site` pass
-        reads it instead of waiting on a subprocess; results are unchanged.
+        reads it instead of waiting on a subprocess; results are unchanged. An
+        interval whose call failed stays out of the memo, so scoring retries it.
         """
         if not self._available or workers < 2:
             return
@@ -368,7 +370,8 @@ class ConservationFrameModule:
         with ThreadPoolExecutor(max_workers=len(chunks)) as pool:
             for chunk, texts in zip(chunks, pool.map(fetch, chunks)):
                 for key, text in zip(chunk, texts):
-                    self._maf_text[key] = text
+                    if text is not None:
+                        self._maf_text[key] = text
 
     @property
     def hal_path(self) -> str | None:
@@ -440,8 +443,9 @@ class ConservationFrameModule:
         ordered = sorted(intervals)
         for start, end in ordered:
             key = (chrom, start, end)
-            if key not in self._maf_text:
-                self._maf_text[key] = extract_maf(
+            maf_text = self._maf_text.get(key)
+            if maf_text is None:
+                maf_text = extract_maf(
                     self._hal_path,
                     chrom,
                     start,
@@ -451,7 +455,8 @@ class ConservationFrameModule:
                     timeout=self._hal_timeout,
                     target_genomes=self._target_genomes,
                 )
-            maf_text = self._maf_text[key]
+                if maf_text is not None:
+                    self._maf_text[key] = maf_text
             if not maf_text:
                 continue
             blocks = parse_maf(maf_text)

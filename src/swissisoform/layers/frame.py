@@ -163,6 +163,8 @@ class FrameLayer:
         )
 
 
+# More workers than the step's 2 CPUs on purpose: hal2maf calls wait, not compute.
+# At 2 CPUs, 1/2/4/8 workers took 81/38/24/20 s on the PR #101 benchmark.
 PREFETCH_WORKERS = 8
 
 
