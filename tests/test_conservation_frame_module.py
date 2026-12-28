@@ -5,6 +5,7 @@ from __future__ import annotations
 from swissisoform.config import ConservationConfig, PipelineConfig
 from swissisoform.conservation_frame.module import (
     ConservationFrameModule,
+    _Hal2mafFailed,
     _revcomp_maf,
 )
 from swissisoform.models import ORFType, TranslationInitiationSite
@@ -262,7 +263,10 @@ def test_frame_from_layers_matches_the_module(monkeypatch, tmp_path):
     }
 
     def fake_fetch(chrom, intervals, strand):
-        # The shared region of site 2 and the unique region of site 5 have no alignment.
+        # The shared region of site 2 and the unique region of site 5 have no alignment;
+        # hal2maf fails over the shared region of site 6 and the unique region of site 7.
+        if intervals in ([(7030, 7060)], [(8000, 8030)]):
+            raise _Hal2mafFailed("chr1")
         missing = ([(5030, 5060)], [(6000, 6030)])
         return (None, {}) if intervals in missing else (ref, aligned)
 
@@ -276,6 +280,8 @@ def test_frame_from_layers_matches_the_module(monkeypatch, tmp_path):
             ([], [(3050, 3080)]),  # no_skeleton
             ([(4000, 4030)], [(4000, 4030)]),  # no_unique_region
             ([(6000, 6030)], [(6050, 6080)]),  # no_alignment
+            ([(7000, 7060)], [(7030, 7060)]),  # ok, shared hal2maf_failed
+            ([(8000, 8030)], [(8050, 8080)]),  # hal2maf_failed
         ]
     ):
         s = _tis()
@@ -291,7 +297,13 @@ def test_frame_from_layers_matches_the_module(monkeypatch, tmp_path):
         "no_skeleton",
         "no_unique_region",
         "no_alignment",
+        "hal2maf_failed",
     }
+    assert want["tis6"]["summary"]["shared_status"] == "hal2maf_failed"
+    assert want["tis6"]["primate_shared_frac_intact"] is None
+    assert want["tis2"]["summary"]["shared_status"] == "no_alignment"
+    assert layer.region_status("tis6", "shared") == "hal2maf_failed"
+    assert layer.region_status("tis2", "shared") == "no_alignment"
 
 
 def test_frame_layers_keep_the_species_tree(tmp_path):

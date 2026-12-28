@@ -98,6 +98,7 @@ UNMEASURED_MARKERS: frozenset[str] = frozenset(
         "no_skeleton",
         "no_hits",
         "no_alignment",
+        "hal2maf_failed",
         "no_support",
         "unknown",
         "unavailable",

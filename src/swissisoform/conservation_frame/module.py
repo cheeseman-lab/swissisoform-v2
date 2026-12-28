@@ -23,6 +23,7 @@ When the HAL or the binary isn't available the module emits
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,7 @@ from swissisoform.conservation_frame import (
 )
 from swissisoform.conservation_frame.hal import (
     extract_maf,
+    extract_maf_batch,
     extract_tree,
     hal2maf_available,
 )
@@ -64,6 +66,13 @@ _METRIC_FIELDS: tuple[str, ...] = (
     "mammalian_deepest_species",
     "mammalian_max_depth",
 )
+
+
+HAL2MAF_FAILED = "hal2maf_failed"
+
+
+class _Hal2mafFailed(Exception):
+    """A hal2maf call over one of a region's intervals failed: the region is not evaluable."""
 
 
 def _shared_key(field: str) -> str:
@@ -130,8 +139,13 @@ def ok_result(
     shared_metrics: dict[str, Any] | None,
     hal_path: str,
     tree_loaded: bool,
+    shared_failed: bool = False,
 ) -> dict[str, Any]:
-    """The module's dict for a site whose unique region aligned."""
+    """The module's dict for a site whose unique region aligned.
+
+    *shared_failed* says a hal2maf call over the shared region failed, so its
+    metrics are None because they could not be computed, not for want of alignment.
+    """
     from swissisoform.models import ORFType, is_separate_orf, region_split
 
     unique, shared = region_split(site)
@@ -140,6 +154,8 @@ def ok_result(
         result[_shared_key(field)] = shared_metrics.get(field) if shared_metrics else None
     if shared_metrics:
         shared_status = "ok"
+    elif shared_failed:
+        shared_status = HAL2MAF_FAILED
     elif shared:
         shared_status = "no_alignment"
     elif not site.canonical_orf_exons and not is_separate_orf(site):
@@ -228,6 +244,11 @@ class ConservationFrameModule:
         self.species_log: dict[tuple[str, str], tuple[list, list]] = {}
         self._newick: str | None = None
         self._depth_map: dict[str, int] = self._load_depth_map()
+        # hal2maf text per interval, for this instance (one step) only. Only
+        # successful calls are kept: a failed one is retried when next needed.
+        self._maf_text: dict[tuple[str, int, int], str] = {}
+        # Sites whose shared region could not be fetched (their unique region was).
+        self.failed_shared: set[str] = set()
 
         if not self._available:
             logger.info(
@@ -284,6 +305,10 @@ class ConservationFrameModule:
         - ``"no_unique_region"`` — isoform and canonical ORF exons coincide.
         - ``"no_alignment"`` — HAL queried successfully but no block covered
           the reference region.
+        - ``"hal2maf_failed"`` — a hal2maf call over one of the unique region's
+          intervals failed or timed out, so the region could not be scored.
+          A failure over the shared region leaves the site ``ok`` with
+          ``summary.shared_status = "hal2maf_failed"``.
         """
         if not self._available:
             return self._empty_result(status="not_run")
@@ -306,21 +331,82 @@ class ConservationFrameModule:
         # first codon of each scored region. For the unique region the
         # interpretation differs by ORF type (alt-start gain vs lost-canonical-
         # start defence); the data extraction is symmetric.
-        unique_metrics = self._score_region(
-            site.chrom, unique, site.strand, log_key=(site.tis_id, "unique")
-        )
+        try:
+            unique_metrics = self._score_region(
+                site.chrom, unique, site.strand, log_key=(site.tis_id, "unique")
+            )
+        except _Hal2mafFailed:
+            return self._empty_result(status=HAL2MAF_FAILED)
         if unique_metrics is None:
             return self._empty_result(status="no_alignment")
 
         # Shared-region baseline: the coding sequence both forms keep, scored the
         # same way, so the unique region reads against real coding sequence here.
         shared_metrics: dict[str, Any] | None = None
+        shared_failed = False
         if shared:
-            shared_metrics = self._score_region(
-                site.chrom, shared, site.strand, log_key=(site.tis_id, "shared")
+            try:
+                shared_metrics = self._score_region(
+                    site.chrom, shared, site.strand, log_key=(site.tis_id, "shared")
+                )
+            except _Hal2mafFailed:
+                shared_failed = True
+                self.failed_shared.add(site.tis_id)
+
+        return ok_result(
+            site,
+            unique_metrics,
+            shared_metrics,
+            self.hal_path,
+            bool(self._depth_map),
+            shared_failed=shared_failed,
+        )
+
+    def prefetch(self, sites: list[TranslationInitiationSite], workers: int) -> None:
+        """Run the hal2maf calls the sites will need, *workers* at a time.
+
+        Fills the per-interval text memo, so a later :meth:`annotate_site` pass
+        reads it instead of waiting on a subprocess; results are unchanged. An
+        interval whose call failed stays out of the memo, so scoring retries it.
+        """
+        if not self._available or workers < 2:
+            return
+        from swissisoform.models import region_split
+
+        keys: dict[tuple[str, int, int], None] = {}
+        for site in sites:
+            if not site.orf_exons:
+                continue
+            unique, shared = region_split(site)
+            if not unique:
+                continue
+            for start, end in [*unique, *shared]:
+                key = (site.chrom, start, end)
+                if key not in self._maf_text:
+                    keys[key] = None
+        if len(keys) < 2:
+            return
+
+        key_list = list(keys)
+        # One batch per worker: each runs its intervals inside a single container.
+        n_chunks = min(workers, len(key_list))
+        chunks = [key_list[i::n_chunks] for i in range(n_chunks)]
+
+        def fetch(chunk: list[tuple[str, int, int]]) -> list[str | None]:
+            return extract_maf_batch(
+                self._hal_path,
+                [(chrom, start, end - start) for chrom, start, end in chunk],
+                ref_genome=self._ref_genome,
+                hal2maf_binary=self._binary,
+                timeout=self._hal_timeout,
+                target_genomes=self._target_genomes,
             )
 
-        return ok_result(site, unique_metrics, shared_metrics, self.hal_path, bool(self._depth_map))
+        with ThreadPoolExecutor(max_workers=len(chunks)) as pool:
+            for chunk, texts in zip(chunks, pool.map(fetch, chunks)):
+                for key, text in zip(chunk, texts):
+                    if text is not None:
+                        self._maf_text[key] = text
 
     @property
     def hal_path(self) -> str | None:
@@ -385,22 +471,35 @@ class ConservationFrameModule:
 
         Returns ``(ref_seq, {species: seq})``. ``ref_seq`` is ``None`` when
         no MAF blocks contained the reference genome.
+
+        Raises:
+            _Hal2mafFailed: an interval's hal2maf call failed even on a retry. A
+                region missing an interval would score a shorter sequence as if
+                it were the whole region, so it is not scored at all.
         """
         all_species: set[str] = set()
         per_interval_rows: list[tuple[str, dict[str, str]]] = []
 
         ordered = sorted(intervals)
         for start, end in ordered:
-            maf_text = extract_maf(
-                self._hal_path,
-                chrom,
-                start,
-                end - start,
-                ref_genome=self._ref_genome,
-                hal2maf_binary=self._binary,
-                timeout=self._hal_timeout,
-                target_genomes=self._target_genomes,
-            )
+            if end <= start:
+                continue
+            key = (chrom, start, end)
+            maf_text = self._maf_text.get(key)
+            if maf_text is None:
+                maf_text = extract_maf(
+                    self._hal_path,
+                    chrom,
+                    start,
+                    end - start,
+                    ref_genome=self._ref_genome,
+                    hal2maf_binary=self._binary,
+                    timeout=self._hal_timeout,
+                    target_genomes=self._target_genomes,
+                )
+                if maf_text is None:
+                    raise _Hal2mafFailed(f"{chrom}:{start}-{end}")
+                self._maf_text[key] = maf_text
             if not maf_text:
                 continue
             blocks = parse_maf(maf_text)
