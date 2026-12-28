@@ -91,12 +91,13 @@ CATALOG (start list → genes, ORFs, proteins, peptides, generef; protein chunks
   ├─ MASSSPEC_SEARCH (dataset × peptide chunk) → MASSSPEC_COLLECT (PSMs + every protein's digest)
   ├─ per protein chunk: PROT_ANNOT (one row per protein from its own layers)
   ├─ per gene shard: VARIANTS (+ AlphaMissense) INITIATION CONSERVATION CONSERVATIONFRAME
-  └─ COMPARE (per shard) → COLLECT (workflow/collect.py) → prot_annot.parquet + all_paired.parquet
+  └─ COMPARE (per shard) → COLLECT (workflow/collect.py) → prot_annot.parquet + pairs.parquet (+ all_paired.parquet)
 ```
 
 Each module writes only its own **layer** (`src/swissisoform/layers/`): `FeatureData` / `TrackData` / `VariantData` / `ScalarData` / `PairData` rows keyed by `protein_hash`, genome position or site, through `LayerStore`, with a status per key (`ok` / `no_data` / `not_run`). No module reads another module's output.
 
 - **`prot_annot.parquet`** (`layers/prot_annot.py`): one row per protein with its identity (genes, TIS ids, roles), each protein module's dict (JSON, plus readable scalar columns and a status), its mass-spec digest with PSM evidence and `searched` flags, and its ESM-C / SAE / fold / SSE status. Genome-keyed layers stay out (they describe a locus, not a protein).
+- **`pairs.parquet`** (`io/pairs.py`): the comparison output, one row per pair: the paired frame without the protein-module side columns (read them from `prot_annot` on `protein_hash` / `canonical_hash`, the pair's own canonical), the comparator's copies of them, and the gene's clinical list (`variants/alleles`). Compare's per-pair hit lists stay. Sorted by gene and `tis_id` in 256-row groups with a page index, so one pair reads without the rest. `all_paired.parquet` is still written beside it until its readers move (#81); `tests/regression/rebuild_paired.py <campaign dir>` rebuilds every `all_paired` column from `pairs` + `prot_annot` + layers.
 - **COMPARE** reads protein modules from `prot_annot` and site-level layers directly (`compare/layered.py`, `workflow/steps.py:compare_shard`), and holds every canonical-vs-isoform rule. Mass spec's ORF logic (diagnostic peptides, uniqueness, validation) is `compare/massspec.py:MassSpecCompare`.
 - **GPU results are process outputs** (`workflow/gpu.py`, `swissiso gpu link|merge|persist`): GPU_CACHED links each chunk's entries from the shared cache into a root and counts what is missing; ESMC / SAE / FOLD run only on chunks with missing entries, each writing a root of its own (and putting what it computed into the shared cache); GPU_CHUNK overlays them per chunk and GPU_ALL across chunks. Consumers read their root through `SWISSISO_GPU_CACHE`. `--gpu false` runs no GPU step: the roots hold what the cache has.
 - **FASTA-only:** `--select 'fasta /abs/path.fa'` builds a protein-only catalog (`write_fasta_catalog`): no shards or peptides, so COLLECT publishes `prot_annot.parquet` alone, with `input_labels` from the FASTA headers.

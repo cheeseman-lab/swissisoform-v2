@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Collect one campaign into data/output/<campaign>/: prot_annot.parquet and all_paired.parquet.
+"""Collect one campaign into data/output/<campaign>/: prot_annot, all_paired and pairs.
 
 ``prot_annot.parquet`` is the protein chunks' tables concatenated, checked to hold
 every catalog protein exactly once (``--prot-annot``). ``all_paired.parquet``
@@ -28,6 +28,10 @@ structure/PLM/SAE modules read the cache miss and emit ``status="no_cache"``.
 Those fractions are the only way that failure is visible in the merged parquet —
 a dead chunk is protein-hash-ordered, so its holes land in a handful of
 gene shards and stand out against a campaign-wide baseline of zero.
+
+``pairs.parquet`` (``io/pairs.py``) is the merged frame without what
+``prot_annot`` and the layers hold, written beside ``all_paired`` under the same
+rules (a ``.partial`` merge writes ``pairs.partial.parquet``).
 
 A merge that is not complete does **not** overwrite ``all_paired.parquet``: it
 lands at ``all_paired.partial.parquet`` and the command exits nonzero, so no
@@ -98,7 +102,7 @@ def shard_status(shard_dir: Path, shard_list: Path) -> tuple[str, pd.DataFrame |
 
 
 def write_merged(df: pd.DataFrame, target: Path, *, pin_tags: bool = True) -> None:
-    """Write the merged frame to *target*, pinned to the types the shards were written with.
+    """Write the merged frame to *target*, and its ``pairs`` beside it, pinned to the shards' types.
 
     Not a bare ``df.to_parquet``: the shards pin the clinical summaries to map
     types and the tag structs to the registry's fields (``paired_schema``), and
@@ -117,10 +121,14 @@ def write_merged(df: pd.DataFrame, target: Path, *, pin_tags: bool = True) -> No
     check cannot run — the tag structs are inferred from the shards themselves,
     which keeps exactly the fields they were tagged with.
     """
+    from swissisoform.io.pairs import write_pairs
     from swissisoform.io.parquet import paired_table, write_table_atomic
     from swissisoform.modules.tags import schema_overrides
 
-    write_table_atomic(paired_table(df, schema_overrides(df) if pin_tags else None), target)
+    overrides = schema_overrides(df) if pin_tags else None
+    # pairs first: all_paired.parquet stays the merge's last write, as in the shards.
+    write_pairs(df, target.with_name(target.name.replace("all_paired", "pairs")), overrides)
+    write_table_atomic(paired_table(df, overrides), target)
 
 
 def registry_sha(version: str) -> str | None:
@@ -362,6 +370,7 @@ def merge_campaign(
         target = out / "all_paired.parquet"
         write_merged(df, target, pin_tags=pin_tags)
         (out / "all_paired.partial.parquet").unlink(missing_ok=True)  # superseded
+        (out / "pairs.partial.parquet").unlink(missing_ok=True)
         n_gene_files = 0
         for d in ok_dirs:
             for g in d.glob("*_paired.parquet"):

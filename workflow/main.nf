@@ -471,7 +471,7 @@ process LAYERS {
 }
 
 
-// prot_annot.parquet from the chunks, and all_paired.parquet from the shards.
+// prot_annot.parquet from the chunks; all_paired.parquet and pairs.parquet from the shards.
 process COLLECT {
     label 'merge'
     publishDir "${params.outdir}/${params.campaign}", mode: 'copy',
@@ -493,7 +493,7 @@ process COLLECT {
 
     stub:
     """
-    mkdir merged && touch merged/all_paired.parquet merged/prot_annot.parquet
+    mkdir merged && touch merged/all_paired.parquet merged/pairs.parquet merged/prot_annot.parquet
     """
 }
 

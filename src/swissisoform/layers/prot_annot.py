@@ -8,8 +8,9 @@ Per module two views of the same result:
 
 * ``{module}`` -- the module's dict as JSON, exactly what compare used to read
   from the layers (``ADAPTERS[*].from_layers``); compare reads this one.
-* ``{module}_{key}`` for each scalar field and ``{module}_n_hits`` -- readable
-  columns, plus ``{module}_status``.
+* ``{module}_{key}`` for each scalar field, ``{module}_summary_{key}`` for each
+  scalar of a ``summary`` dict (motifs, domains) and ``{module}_n_hits`` -- readable
+  columns, plus ``{module}_status``. ``pairs.parquet`` reads protein results here.
 
 Genome-keyed layers (variants, AlphaMissense, conservation, Kozak, frame) are
 not here: they describe a locus, not a protein.
@@ -168,6 +169,12 @@ def build_prot_annot(
             for k, v in (result or {}).items():
                 if k == "hits":
                     row[f"{m}_n_hits"] = len(v)
+                elif k == "summary" and isinstance(v, dict):
+                    for sk, sv in v.items():
+                        if isinstance(sv, np.generic):
+                            sv = _plain(sv)
+                        if not isinstance(sv, (dict, list)):
+                            row[f"{m}_summary_{sk}"] = sv
                 elif not isinstance(v, (dict, list)):
                     row[f"{m}_{k}"] = _plain(v) if isinstance(v, np.generic) else v
         row |= _massspec(store, h, by_protein.get(h, peptides.iloc[:0]))

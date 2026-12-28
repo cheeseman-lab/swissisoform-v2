@@ -91,6 +91,7 @@ def test_complete_campaign_publishes(campaign: Path) -> None:
     assert code == 0
     assert set(report["status"]) == {"ok"}
     assert len(pd.read_parquet(out / "all_paired.parquet")) == 6
+    assert list(pd.read_parquet(out / "pairs.parquet")["gene_name"]) == list("ABCDEF")
     assert not (out / "all_paired.partial.parquet").exists()
     assert sorted(p.name for p in out.glob("?_paired.parquet")) == [
         f"{g}_paired.parquet" for g in "ABCDEF"
@@ -107,6 +108,8 @@ def test_missing_shard_withholds_the_catalog(campaign: Path) -> None:
     # The half-catalog exists for inspection but never at the published path.
     assert (out / "all_paired.partial.parquet").exists()
     assert not (out / "all_paired.parquet").exists()
+    assert (out / "pairs.partial.parquet").exists()
+    assert not (out / "pairs.parquet").exists()
 
 
 def test_refilling_the_missing_shard_publishes(campaign: Path) -> None:

@@ -49,6 +49,7 @@ from swissisoform.evidence.l2_targeting import (
     precompute_targetp,
 )
 from swissisoform.evidence.s1_domains import InterProScanModule, precompute_interproscan
+from swissisoform.io.pairs import write_pairs
 from swissisoform.io.parquet import paired_table, paired_tis_dataframe, write_table_atomic
 from swissisoform.io.starts import load_starts
 from swissisoform.modules.biophysics import BiophysicsModule
@@ -762,7 +763,7 @@ def _write_scoring_sidecar(out_dir: Path, cfg: object, run_name: str) -> Path:
 def write_outputs(
     paired: pd.DataFrame, genes: list, cfg, spec: RunSpec, population: dict, out_dir: Path
 ) -> Path:
-    """Write the per-gene parquets, the sidecars, then ``all_paired.parquet``."""
+    """Write the per-gene parquets, the sidecars, ``pairs.parquet``, then ``all_paired.parquet``."""
     out_dir.mkdir(parents=True, exist_ok=True)
     all_path = out_dir / "all_paired.parquet"
     # ONE schema for every file this run writes — the combined parquet and each
@@ -774,7 +775,8 @@ def write_outputs(
     # on which variant sources and consequence terms this frame happened to see
     # — without that, two shards of one campaign disagree on the same column.
     # Built once (paired_table); every per-gene slice is written against its schema.
-    table = paired_table(paired, tag_schema_overrides(paired))
+    overrides = tag_schema_overrides(paired)
+    table = paired_table(paired, overrides)
     schema = table.schema
     for gene_name, sub in paired.groupby("gene_name"):
         gpath = out_dir / f"{gene_name}_paired.parquet"
@@ -785,6 +787,7 @@ def write_outputs(
         print(f"  (per-gene parquets written for {len(genes)} genes)")
     _write_scoring_sidecar(out_dir, cfg, spec.run_name)
     _write_population_sidecar(out_dir, spec, population, cfg)
+    write_pairs(paired, out_dir / "pairs.parquet", overrides)
     # all_paired.parquet lands last, and atomically. The sharded genome-wide run
     # treats its existence as "this shard finished", so writing it first (or in
     # place) let a job killed mid-run leave a done-marker over a partial

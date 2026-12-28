@@ -70,6 +70,11 @@ def test_every_module_round_trips_as_its_layers_give_it(tmp_path: Path) -> None:
     iso = table.set_index("protein_hash").loc["h_iso"]
     assert iso["massspec_n_searched"] == 1 and iso["massspec_n_validated"] == 0
     assert iso["localization_deeploc_prediction"] == "Nucleus"
+    # Each scalar of the motif summary is a readable column too (pairs reads these).
+    for h, seq in SEQS.items():
+        summary = ADAPTERS["motifs"].from_layers(store, h, seq)["summary"]
+        row = table.set_index("protein_hash").loc[h]
+        assert {k: row[f"motifs_summary_{k}"] for k in summary} == summary
 
 
 def test_a_protein_with_no_ORF_is_an_input(tmp_path: Path) -> None:

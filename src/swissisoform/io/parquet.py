@@ -16,6 +16,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from swissisoform.hashing import protein_hash
 from swissisoform.io.atomic import atomic_write
 from swissisoform.models import (
     CellLineExpression,
@@ -505,6 +506,10 @@ def paired_tis_dataframe(genes: list[Gene]) -> pd.DataFrame:
                 "gene_id": gene.gene_id,
                 "canonical_transcript_id": gene.canonical_transcript_id,
                 "tis_id": site.tis_id,
+                # The two proteins' keys in prot_annot.parquet: the isoform, and this
+                # TIS's own canonical (not the gene-level one).
+                "protein_hash": protein_hash(site.isoform_protein),
+                "canonical_hash": protein_hash(site.canonical_protein),
                 "transcript_id": site.transcript_id,
                 "chrom": site.chrom,
                 "position": site.position,
