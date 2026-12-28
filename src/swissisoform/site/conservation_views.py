@@ -159,10 +159,8 @@ def species_tree_view(frame: FrameLayer, tis_id: str, region: str = "unique") ->
         for this ORF; ``leaves`` maps each scored
         species to its ``outcome``, ``clades`` and the stored per-species fields.
     """
-    status = frame.site_status(tis_id)
+    status = frame.region_status(tis_id, region)
     got = frame.species(tis_id, region) if status == OK else None
-    if status == OK and got is None:
-        status = "no_alignment"  # as FrameLayer.annotate_site reads a scored ORF with no rows
     leaves: dict[str, dict[str, Any]] = {}
     for clade, rows in zip(("primate", "mammalian"), got or ([], [])):
         for r in rows:

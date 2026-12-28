@@ -9,7 +9,9 @@ layers keep what it computed per species, keyed ``<tis_id>|<region>``:
 * ``events``: one feature per frameshift or premature stop, ``start``/``end`` in
   nucleotides into the region's reference sequence (5'->3', mRNA orientation);
 * ``site`` (status only): each ORF's outcome, ``ok`` or why it has no metrics
-  (``not_run``, ``no_skeleton``, ``no_unique_region``, ``no_alignment``);
+  (``not_run``, ``no_skeleton``, ``no_unique_region``, ``no_alignment``,
+  ``hal2maf_failed``); a scored ORF whose shared region could not be fetched has
+  ``hal2maf_failed`` as the ``species`` status of ``<tis_id>|shared``;
 * ``meta``: one ``run`` row: the HAL (resolved), the species tree (Newick) and its
   depths.
 
@@ -23,6 +25,7 @@ alignment's block coordinates (not kept today).
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from typing import Any
 
 import pandas as pd
@@ -52,15 +55,20 @@ def write_frame_layers(
     hal_path: str | None = None,
     depth_map: dict[str, int] | None = None,
     newick: str | None = None,
+    failed_shared: Iterable[str] = (),
 ) -> None:
     """Write the module's ``species_log`` (``(tis_id, region) -> (primate, mammalian)``).
 
     *site_status* (``tis_id -> summary.status``) and the run's HAL and depth map
     are what compare needs, with the species rows, to rebuild each ORF's dict;
     *newick*, the tree the depths came from, is kept for drawing it.
+    *failed_shared* are the ORFs whose shared region's hal2maf call failed.
     """
+    from swissisoform.conservation_frame.module import HAL2MAF_FAILED
+
     species, events, status = [], [], []
     status += [(t, "site", st) for t, st in sorted((site_status or {}).items())]
+    status += [(f"{t}|shared", "species", HAL2MAF_FAILED) for t in sorted(failed_shared)]
     for (tis_id, region), clades in sorted(species_log.items()):
         key = f"{tis_id}|{region}"
         for clade, results in zip(("primate", "mammalian"), clades):
@@ -135,6 +143,18 @@ class FrameLayer:
         """The ORF's outcome: ``ok``, or why it has no metrics."""
         return self._store.status(MODULE, "site", tis_id)
 
+    def region_status(self, tis_id: str, region: str) -> str:
+        """One region's outcome: the ORF's status, or why a scored ORF's region has no rows."""
+        from swissisoform.conservation_frame.module import HAL2MAF_FAILED
+
+        status = self.site_status(tis_id)
+        if status != OK or self.species(tis_id, region) is not None:
+            return status
+        key = f"{tis_id}|{region}"
+        if self._store.status(MODULE, "species", key) == HAL2MAF_FAILED:
+            return HAL2MAF_FAILED
+        return "no_alignment"
+
     @property
     def reference(self) -> str | None:
         """The species the depths are counted from (depth 0); None without a tree."""
@@ -148,7 +168,11 @@ class FrameLayer:
 
     def annotate_site(self, site: Any) -> dict[str, Any]:
         """The module's dict for *site*."""
-        from swissisoform.conservation_frame.module import empty_result, ok_result
+        from swissisoform.conservation_frame.module import (
+            HAL2MAF_FAILED,
+            empty_result,
+            ok_result,
+        )
 
         status = self._store.status(MODULE, "site", site.tis_id)
         unique = self._metrics(site.tis_id, "unique") if status == OK else None
@@ -160,6 +184,7 @@ class FrameLayer:
             self._metrics(site.tis_id, "shared"),
             self._hal_path,
             bool(self._depth_map),
+            shared_failed=self.region_status(site.tis_id, "shared") == HAL2MAF_FAILED,
         )
 
 
@@ -180,6 +205,7 @@ def frame_layers(module: Any, sites: list, store: LayerStore, part: str) -> dict
         hal_path=module.hal_path,
         depth_map=module.depth_map,
         newick=module.newick,
+        failed_shared=module.failed_shared,
     )
     return results
 

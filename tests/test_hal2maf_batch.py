@@ -19,7 +19,7 @@ from swissisoform import paths
 from swissisoform.config import ConservationConfig, PipelineConfig
 from swissisoform.conservation_frame import hal
 from swissisoform.conservation_frame import module as frame_module
-from swissisoform.conservation_frame.module import ConservationFrameModule
+from swissisoform.conservation_frame.module import ConservationFrameModule, _Hal2mafFailed
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -183,7 +183,7 @@ def test_prefetch_keeps_failed_calls_out_of_the_memo(tmp_path, monkeypatch):
     assert mod._maf_text == {("chr1", 0, 10): "text"}
 
 
-def test_scoring_retries_an_interval_whose_call_failed(tmp_path, monkeypatch):
+def test_scoring_retries_a_failed_interval_and_refuses_the_region(tmp_path, monkeypatch):
     mod = _frame_module(tmp_path, monkeypatch)
     mod._maf_text[("chr1", 0, 10)] = ""
     calls = []
@@ -193,7 +193,31 @@ def test_scoring_retries_an_interval_whose_call_failed(tmp_path, monkeypatch):
         return None
 
     monkeypatch.setattr(frame_module, "extract_maf", fake_extract)
-    mod._fetch_alignment("chr1", [(0, 10), (20, 30)], "+")
-    mod._fetch_alignment("chr1", [(0, 10), (20, 30)], "+")
+    for _ in range(2):
+        with pytest.raises(_Hal2mafFailed):
+            mod._fetch_alignment("chr1", [(0, 10), (20, 30)], "+")
     assert calls == [20, 20]
     assert ("chr1", 20, 30) not in mod._maf_text
+
+
+def test_a_region_missing_an_interval_is_not_scored(tmp_path, monkeypatch):
+    """One failed interval of a two-exon unique region: not evaluable, not a shorter region."""
+    mod = _frame_module(tmp_path, monkeypatch)
+    monkeypatch.setattr("swissisoform.models.region_split", lambda site: ([(0, 9), (20, 29)], []))
+    block = "a score=0\ns hg38.chr1 0 9 + 1000 ATGAAATAA\ns panTro6.chr1 0 9 + 1000 ATGAAATAA\n"
+    monkeypatch.setattr(
+        frame_module,
+        "extract_maf",
+        lambda hal_path, chrom, start, length, **kw: block if start == 0 else None,
+    )
+
+    class Site:
+        tis_id = "t"
+        chrom = "chr1"
+        strand = "+"
+        orf_exons = [(0, 29)]
+
+    out = mod.annotate_site(Site())
+    assert out["summary"]["status"] == "hal2maf_failed"
+    assert out["primate_frac_intact"] is None
+    assert ("t", "unique") not in mod.species_log
