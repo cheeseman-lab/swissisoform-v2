@@ -1,15 +1,14 @@
 """Thin CLI for the transcript-skeleton parquet builder.
 
 Logic lives in ``swissisoform.site.skeletons``. The transcript subset is driven
-by the ``transcript_id`` column of an ``all_paired.parquet``.
+by the ``transcript_id`` column of a paired table (``pairs.parquet``).
 """
 from __future__ import annotations
 
 import argparse
 from pathlib import Path
 
-import pyarrow.parquet as pq
-
+from swissisoform.io.pairs import load_paired, paired_column_names
 from swissisoform.site.skeletons import write_skeletons_parquet
 
 
@@ -18,7 +17,7 @@ def main() -> None:
     parser.add_argument("--gtf", required=True, type=Path, help="GTF used by the upstream pipeline.")
     parser.add_argument(
         "--parquet", required=True, type=Path,
-        help="all_paired.parquet (transcript_id column drives the subset).",
+        help="pairs.parquet (transcript_id column drives the subset).",
     )
     parser.add_argument("--out", required=True, type=Path, help="Output parquet path.")
     args = parser.parse_args()
@@ -28,16 +27,15 @@ def main() -> None:
     if not args.parquet.exists():
         raise SystemExit(f"Parquet not found: {args.parquet}")
 
-    schema_names = pq.read_schema(args.parquet).names
+    schema_names = paired_column_names(args.parquet)
     if "transcript_id" not in schema_names:
         raise SystemExit(
             f"Parquet at {args.parquet} has no 'transcript_id' column "
             f"(found: {schema_names[:5]}{'...' if len(schema_names) > 5 else ''})"
         )
 
-    import pandas as pd
 
-    df = pd.read_parquet(args.parquet, columns=["transcript_id"])
+    df = load_paired(args.parquet, ["transcript_id"])
     transcript_ids = set(df["transcript_id"].dropna().astype(str).tolist())
     n = write_skeletons_parquet(args.gtf, transcript_ids, args.out)
     print(f"Wrote {n} transcript skeletons → {args.out}")

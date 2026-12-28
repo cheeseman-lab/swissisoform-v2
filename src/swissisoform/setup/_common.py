@@ -85,21 +85,27 @@ def code_provenance(root: Path = ROOT) -> dict[str, str | bool | None]:
 def resolve_parquet(run: str | None, parquet: Path | None) -> tuple[list[Path], str]:
     """Return ``(files, label)`` for a run name or an explicit parquet path.
 
-    One merged ``all_paired.parquet`` if the campaign was merged, else its
-    ``{run}_shard_*`` parts in sorted order. Shared because the tag builder
-    needs the same lookup to read a run's *schema*, and its own copy of this
-    cascade had already drifted into a second spelling of the same error.
+    The campaign's merged paired table if it was merged, else its ``{run}_shard_*``
+    parts in sorted order: ``pairs.parquet``, or ``all_paired.parquet`` for a run
+    written before it (``io.pairs.paired_file``). Read the files through
+    ``io.pairs.load_paired``. Shared because the tag builder needs the same lookup
+    to read a run's *schema*, and its own copy of this cascade had already
+    drifted into a second spelling of the same error.
     """
+    from swissisoform.io.pairs import paired_file
+
     if parquet is not None:
         return [parquet], parquet.parent.name
     run_dir = OUTPUT / (run or "")
-    merged = run_dir / "all_paired.parquet"
-    if merged.exists():
+    merged = paired_file(run_dir) if run_dir.is_dir() else None
+    if merged is not None:
         return [merged], run or ""
-    shards = sorted((OUTPUT).glob(f"{run}_shard_*/all_paired.parquet"))
+    shards = [
+        f for d in sorted(OUTPUT.glob(f"{run}_shard_*")) if (f := paired_file(d)) is not None
+    ]
     if shards:
         return shards, run or ""
-    raise SystemExit(f"no all_paired.parquet under {run_dir} or {run}_shard_*/")
+    raise SystemExit(f"no pairs.parquet or all_paired.parquet under {run_dir} or {run}_shard_*/")
 
 
 __all__ = ["ROOT", "SIDECAR_FILE", "rel_to_root", "resolve_parquet", "sha256_file"]

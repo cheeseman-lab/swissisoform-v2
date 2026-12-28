@@ -220,7 +220,7 @@ def write_conservation_views(
         layers: A campaign's published layer store (``<run>/layers``).
         orfs: The catalog's ``orfs.parquet``.
         out: Output parquet path.
-        tis_ids: The ORFs the site shows (``all_paired.parquet``'s ``tis_id``).
+        tis_ids: The ORFs the site shows (``pairs.parquet``'s ``tis_id``).
 
     Returns:
         The number of ORFs written.

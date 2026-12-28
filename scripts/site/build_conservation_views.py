@@ -2,7 +2,7 @@
 
 Logic lives in ``swissisoform.site.conservation_views``. Reads a workflow
 campaign's published layer store (``<run>/layers``) and catalog ORF table
-(``<run>/orfs.parquet``), and writes one row per ORF of ``all_paired.parquet``:
+(``<run>/orfs.parquet``), and writes one row per ORF of the paired table:
 the per-residue PhyloP/PhastCons track and the species tree with each species'
 frame result, as JSON text.
 """
@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from swissisoform.io.pairs import load_paired
 from swissisoform.site.conservation_views import write_conservation_views
 
 
@@ -23,7 +24,7 @@ def main() -> None:
     parser.add_argument("--orfs", required=True, type=Path, help="The run's orfs.parquet.")
     parser.add_argument(
         "--parquet", required=True, type=Path,
-        help="all_paired.parquet (tis_id column drives the subset).",
+        help="pairs.parquet (tis_id column drives the subset).",
     )
     parser.add_argument("--out", required=True, type=Path, help="Output parquet path.")
     args = parser.parse_args()
@@ -32,7 +33,7 @@ def main() -> None:
         if not path.exists():
             raise SystemExit(f"Not found: {path}")
 
-    tis_ids = pd.read_parquet(args.parquet, columns=["tis_id"])["tis_id"].astype(str)
+    tis_ids = load_paired(args.parquet, ["tis_id"])["tis_id"].astype(str)
     orfs = pd.read_parquet(args.orfs)
     n = write_conservation_views(args.layers, orfs, args.out, tis_ids=tis_ids)
     missing = len(set(tis_ids) - set(orfs["tis_id"].astype(str)))

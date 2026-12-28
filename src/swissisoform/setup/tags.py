@@ -49,9 +49,9 @@ from pathlib import Path
 from typing import Any, Iterable
 
 import pandas as pd
-import pyarrow.parquet as pq
 
 from swissisoform import distributions as dist_mod
+from swissisoform.io.pairs import paired_schema
 from swissisoform.io.parquet import schema_paths
 from swissisoform.paths import REFERENCE
 from swissisoform.setup._common import ROOT, rel_to_root, resolve_parquet, sha256_file
@@ -103,7 +103,7 @@ def run_columns(run: str | None, parquet: Path | None) -> tuple[set[str], str]:
     metric is checked against a real leaf rather than just its first segment.
     """
     files, label = resolve_parquet(run, parquet)
-    return schema_paths(pq.read_schema(files[0])), label
+    return schema_paths(paired_schema(files[0])), label
 
 
 def accepted_ids(candidates_csv: Path) -> tuple[dict[str, str], dict[str, int]]:

@@ -583,7 +583,7 @@ def report_text(
 def main(argv: list[str] | None = None) -> None:
     """Build the coreset and write the outputs — only if verification passes."""
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--parquet", default=None, help="all_paired.parquet path or glob")
+    ap.add_argument("--parquet", default=None, help="pairs.parquet path or glob")
     args = ap.parse_args(argv)
 
     anchors = load_anchors()

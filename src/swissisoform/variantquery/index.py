@@ -31,7 +31,7 @@ from typing import Any
 
 Interval = tuple[int, int]
 
-#: Columns projected out of ``all_paired.parquet`` by ``build_orf_index.py``.
+#: Columns projected out of the paired table by ``build_orf_index.py``.
 INDEX_COLUMNS = (
     "gene_name",
     "tis_id",

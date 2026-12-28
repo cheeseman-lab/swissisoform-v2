@@ -31,7 +31,7 @@ from swissisoform.layers.protein import ADAPTERS, LAYER_NAME
 from swissisoform.layers.shapes import NOT_RUN, OK
 from swissisoform.layers.store import LayerStore
 
-#: Protein modules, by the name ``all_paired`` uses (``interproscan`` is layer ``domains``).
+#: Protein modules, by the name the paired table uses (``interproscan`` is layer ``domains``).
 MODULES = (
     "biophysics",
     "motifs",
@@ -133,6 +133,67 @@ def _gpu(store: LayerStore, h: str) -> dict[str, Any]:
     return out
 
 
+def _module_columns(m: str, status: str, result: dict | None) -> dict[str, Any]:
+    """One module's columns of a protein's row: status, its dict as JSON, readable copies."""
+    row: dict[str, Any] = {f"{m}_status": status, m: _dumps(result)}
+    for k, v in (result or {}).items():
+        if k == "hits":
+            row[f"{m}_n_hits"] = len(v)
+        elif k == "summary" and isinstance(v, dict):
+            for sk, sv in v.items():
+                if isinstance(sv, np.generic):
+                    sv = _plain(sv)
+                if not isinstance(sv, (dict, list)):
+                    row[f"{m}_summary_{sk}"] = sv
+        elif not isinstance(v, (dict, list)):
+            row[f"{m}_{k}"] = _plain(v) if isinstance(v, np.generic) else v
+    return row
+
+
+def prot_annot_from_genes(genes: Iterable[Any]) -> pd.DataFrame:
+    """``prot_annot`` for a single-process run, from the module dicts annotated in memory.
+
+    One row per isoform and per-transcript canonical (each TIS's own), in the
+    columns :func:`build_prot_annot` writes for the protein modules, so
+    ``io.pairs.load_paired`` reads a ``scripts/run.py`` output as it reads a
+    workflow campaign's. No mass-spec digest or GPU columns: those come from the
+    workflow's layers.
+    """
+    from swissisoform.hashing import protein_hash
+
+    orfs, seqs, results = [], {}, {}
+    for gene in genes:
+        gene_canonical = protein_hash(gene.canonical_protein) if gene.canonical_protein else None
+        for site in gene.tis_sites:
+            iso, can = protein_hash(site.isoform_protein), protein_hash(site.canonical_protein)
+            orfs.append(
+                {
+                    "tis_id": site.tis_id,
+                    "gene_name": gene.gene_name,
+                    "protein_hash": iso,
+                    "baseline_hash": can,
+                    "gene_canonical_hash": gene_canonical,
+                }
+            )
+            for h, seq, annots in (
+                (iso, site.isoform_protein, site.isoform_annotations),
+                (can, site.canonical_protein, site.canonical_annotations),
+            ):
+                seqs.setdefault(h, seq.rstrip("*").upper())
+                results.setdefault(h, annots or {})
+    ident = _identity(pd.DataFrame(orfs) if orfs else None)
+    rows = []
+    for h in sorted(results):
+        seq = seqs[h]
+        row: dict[str, Any] = {"protein_hash": h, "sequence": seq, "length": len(seq)}
+        row |= ident.get(h, {"gene_names": [], "tis_ids": [], "roles": []})
+        for m in MODULES:
+            result = results[h].get(m)
+            row |= _module_columns(m, OK if result is not None else NOT_RUN, result)
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
 def build_prot_annot(
     store: LayerStore,
     proteins: dict[str, str],
@@ -161,22 +222,10 @@ def build_prot_annot(
         for m in MODULES:
             lm = LAYER_NAME.get(m, m)
             status = store.status(lm, _STATUS_LAYER.get(lm, "scalars"), h)
-            row[f"{m}_status"] = status
             # Motifs has no reading for a protein it never saw (compare never asks).
             never_ran = status == NOT_RUN and lm == "motifs"
             result = None if never_ran else ADAPTERS[lm].from_layers(store, h, seq)
-            row[m] = _dumps(result)
-            for k, v in (result or {}).items():
-                if k == "hits":
-                    row[f"{m}_n_hits"] = len(v)
-                elif k == "summary" and isinstance(v, dict):
-                    for sk, sv in v.items():
-                        if isinstance(sv, np.generic):
-                            sv = _plain(sv)
-                        if not isinstance(sv, (dict, list)):
-                            row[f"{m}_summary_{sk}"] = sv
-                elif not isinstance(v, (dict, list)):
-                    row[f"{m}_{k}"] = _plain(v) if isinstance(v, np.generic) else v
+            row |= _module_columns(m, status, result)
         row |= _massspec(store, h, by_protein.get(h, peptides.iloc[:0]))
         row |= _gpu(store, h)
         rows.append(row)

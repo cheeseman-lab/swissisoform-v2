@@ -18,7 +18,7 @@ failure: nothing is staged and the deploy goes on.
 
 Usage:
     python scripts/export/export_site_tag_registry.py \
-        --parquet website/data/all_paired.parquet --out website/data/tag_registry.json
+        --parquet website/data/pairs.parquet --out website/data/tag_registry.json
 """
 
 from __future__ import annotations
@@ -29,8 +29,8 @@ import logging
 from pathlib import Path
 
 import pyarrow.compute as pc
-import pyarrow.parquet as pq
 
+from swissisoform.io.pairs import load_paired_table, paired_column_names
 from swissisoform.modules.tags import SHA256_COLUMN, VERSION_COLUMN
 from swissisoform.tags import registry as tag_registry
 
@@ -39,9 +39,9 @@ logger = logging.getLogger("export_site_tag_registry")
 
 def _single(parquet: Path, column: str) -> str | None:
     """The one non-null value of ``column`` across the run, or None if absent."""
-    if column not in pq.read_schema(parquet).names:
+    if column not in paired_column_names(parquet):
         return None
-    col = pq.read_table(parquet, columns=[column]).column(column)
+    col = load_paired_table(parquet, [column]).column(column)
     values = [v for v in pc.unique(col).to_pylist() if v]
     if len(values) > 1:
         raise SystemExit(f"{parquet} mixes {column} values {values}")
@@ -75,7 +75,7 @@ def site_payload(reg: tag_registry.TagRegistry) -> dict:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--parquet", type=Path, required=True, help="the staged all_paired.parquet")
+    ap.add_argument("--parquet", type=Path, required=True, help="the staged pairs.parquet")
     ap.add_argument("--out", type=Path, required=True, help="where to write tag_registry.json")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")

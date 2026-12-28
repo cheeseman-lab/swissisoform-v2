@@ -141,12 +141,17 @@ def records_digest(records_dir: Path) -> str | None:
 def source_fingerprint(corpus_dir: Path) -> dict[str, str | None]:
     """Content digests of what an arm run and the reference are built from.
 
-    ``llm_evidence/`` is what both read; the two parquets are where it came from
-    (``all_paired``) and what the M tool loop queries directly (``variants_long``).
+    ``llm_evidence/`` is what both read; the paired table and ``prot_annot`` are
+    where it came from, and ``variants_long`` is what the M tool loop queries
+    directly.
     """
+    from swissisoform.io.pairs import PROT_ANNOT_FILE, paired_file
+
+    paired = paired_file(corpus_dir) if Path(corpus_dir).is_dir() else None
     return {
         "records": records_digest(corpus_dir / "llm_evidence"),
-        "all_paired": file_sha(corpus_dir / "all_paired.parquet"),
+        "paired": file_sha(paired) if paired is not None else None,
+        "prot_annot": file_sha(corpus_dir / PROT_ANNOT_FILE),
         "variants_long": file_sha(corpus_dir / "variants_long.parquet"),
     }
 

@@ -95,7 +95,7 @@ def require_structure_hashes(raw: dict[str, Any]) -> None:
         raise StructureHashesMissing(
             f"evidence record lacks {missing}. These columns come from "
             "StructureModule (src/swissisoform/structure/module.py) and land in "
-            "all_paired.parquet; a run produced before they existed cannot "
+            "the paired table; a run produced before they existed cannot "
             "address the fold cache. Re-run the pipeline for this preset, then "
             "rebuild the evidence records — or pass --no-tools to run the P "
             "category through the single-shot path."

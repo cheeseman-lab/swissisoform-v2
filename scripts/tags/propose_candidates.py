@@ -20,6 +20,7 @@ from pathlib import Path
 import pandas as pd
 
 from swissisoform import distributions as dist_mod
+from swissisoform.io.pairs import paired_file
 from swissisoform.setup.distributions import DEFAULT_CATALOG, load_catalog, load_run
 from swissisoform.tags import candidates as C
 
@@ -54,9 +55,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--jaccard-max", type=float, default=C.JACCARD_MAX)
     args = p.parse_args(argv)
 
-    parquet = args.parquet or (ROOT / "data" / "output" / args.run / "all_paired.parquet")
-    if not parquet.exists():
-        p.error(f"parquet not found: {parquet}")
+    parquet = args.parquet or paired_file(ROOT / "data" / "output" / args.run)
+    if parquet is None or not parquet.exists():
+        p.error(f"no pairs.parquet or all_paired.parquet for run {args.run}")
     lo, hi = (float(x) for x in str(args.band).split(","))
 
     dist = dist_mod.load(args.version)

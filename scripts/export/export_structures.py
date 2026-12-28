@@ -27,6 +27,7 @@ from swissisoform.export.folding_colors import build_folding_colors  # noqa: E40
 from swissisoform.export.pae import export_pae  # noqa: E402
 from swissisoform.export.presets import assemble_for_preset  # noqa: E402
 from swissisoform.export.structures import export_structures  # noqa: E402
+from swissisoform.io.pairs import paired_file  # noqa: E402
 from swissisoform.references import (  # noqa: E402
     PRESETS,
 )
@@ -71,7 +72,8 @@ def main(argv: list[str] | None = None) -> int:
 
     # Precompute the per-residue folding colour maps the site's 3Dmol viewer
     # applies (whole protein by pLDDT, differential region on a diverging ramp).
-    parquet = ROOT / "data" / "output" / run_name / "all_paired.parquet"
+    run_dir = ROOT / "data" / "output" / run_name
+    parquet = (paired_file(run_dir) if run_dir.is_dir() else None) or run_dir / "pairs.parquet"
     if parquet.is_file():
         print(f"building folding colour maps from {parquet.name}…")
         build_folding_colors(parquet, outdir)

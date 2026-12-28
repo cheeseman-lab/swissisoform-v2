@@ -93,3 +93,29 @@ def test_a_protein_listed_twice_is_refused(tmp_path: Path) -> None:
     except ValueError:
         return
     raise AssertionError("duplicate protein accepted")
+
+
+def test_a_single_process_run_builds_prot_annot_from_its_module_dicts() -> None:
+    from types import SimpleNamespace
+
+    from swissisoform.hashing import protein_hash
+    from swissisoform.layers.prot_annot import prot_annot_from_genes
+
+    can = {"biophysics": {"pI": 5.0}, "motifs": {"hits": [], "summary": {"A": 0}}}
+    iso = {"biophysics": {"pI": 6.0}, "motifs": {"hits": [{"name": "A"}], "summary": {"A": 1}}}
+    site = SimpleNamespace(
+        tis_id="t1",
+        isoform_protein="MKKK*",
+        canonical_protein="MRRRR",
+        isoform_annotations=iso,
+        canonical_annotations=can,
+    )
+    gene = SimpleNamespace(gene_name="G", canonical_protein="MRRRR", tis_sites=[site])
+    table = prot_annot_from_genes([gene]).set_index("protein_hash")
+    h_iso, h_can = protein_hash("MKKK"), protein_hash("MRRRR")
+    assert sorted(table.index) == sorted([h_iso, h_can])
+    assert table.at[h_iso, "biophysics_pI"] == 6.0
+    assert table.at[h_iso, "motifs_n_hits"] == 1 and table.at[h_can, "motifs_summary_A"] == 0
+    assert json.loads(table.at[h_iso, "motifs"]) == iso["motifs"]
+    assert list(table.at[h_can, "roles"]) == ["canonical", "gene_canonical"]
+    assert table.at[h_can, "stability_status"] == "not_run"

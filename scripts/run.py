@@ -113,7 +113,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     mode.add_argument(
         "--fasta", type=Path,
         help="Proteins only, no start sites (needs --catalog-out): the workflow writes "
-             "prot_annot.parquet and no all_paired",
+             "prot_annot.parquet and no pairs",
     )
 
     p.add_argument(

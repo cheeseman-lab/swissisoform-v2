@@ -199,7 +199,7 @@ def load_anchors() -> set[str]:
 def main() -> None:
     """Fit the embedding and draw the map."""
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--parquet", default=None, help="all_paired.parquet path or glob")
+    ap.add_argument("--parquet", default=None, help="pairs.parquet path or glob")
     args = ap.parse_args()
 
     anchors = load_anchors()

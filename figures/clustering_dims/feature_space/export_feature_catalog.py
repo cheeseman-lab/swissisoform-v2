@@ -44,9 +44,15 @@ from typing import Any, Iterator
 import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
-import pyarrow.parquet as pq
 
 from swissisoform import metrics
+from swissisoform.io.pairs import (
+    load_paired_table,
+    num_rows,
+    paired_column_names,
+    paired_file,
+    paired_schema,
+)
 from swissisoform.io.parquet import flat_files
 from swissisoform.site.evidence import CRITERIA, CRITERIA_METRIC_LABELS
 
@@ -67,8 +73,8 @@ def _repo_root(start: Path) -> Path:
 
 ROOT = _repo_root(HERE)
 
-DEFAULT_PARQUET = ROOT / "data" / "output" / "full_catalog" / "all_paired.parquet"
-SHARD_GLOB = str(ROOT / "data" / "output" / "full_catalog_shard_*" / "all_paired.parquet")
+DEFAULT_RUN = ROOT / "data" / "output" / "full_catalog"
+SHARD_GLOB = str(ROOT / "data" / "output" / "full_catalog_shard_*")
 
 OUT_CSV = HERE / "feature_catalog.csv"
 
@@ -320,13 +326,14 @@ def resolve_parquet(explicit: str | None) -> list[Path]:
         if not files:
             raise SystemExit(f"no parquet matched {explicit!r}")
         return files
-    if DEFAULT_PARQUET.exists():
-        return [DEFAULT_PARQUET]
-    files = sorted(Path(p) for p in glob.glob(SHARD_GLOB))
+    merged = paired_file(DEFAULT_RUN) if DEFAULT_RUN.is_dir() else None
+    if merged is not None:
+        return [merged]
+    files = [f for d in sorted(glob.glob(SHARD_GLOB)) if (f := paired_file(d)) is not None]
     if not files:
         raise SystemExit(
-            f"no genome-wide run found at {DEFAULT_PARQUET} or {SHARD_GLOB}\n"
-            "Point --parquet at an all_paired.parquet."
+            f"no genome-wide run found at {DEFAULT_RUN} or {SHARD_GLOB}\n"
+            "Point --parquet at a pairs.parquet (or a legacy all_paired.parquet)."
         )
     return files
 
@@ -341,7 +348,7 @@ def read_flat(files: list[Path]) -> tuple[pd.DataFrame, dict[str, pa.DataType]]:
     # differ (a column one lacks, a pre-map struct-typed summary).
     types: dict[str, pa.DataType] = {}
     for path in files:
-        for fld in pq.read_schema(path):
+        for fld in paired_schema(path):
             for name, dtype in leaves(fld):
                 types.setdefault(name, dtype)
     df, map_types = flat_files(files)
@@ -369,20 +376,19 @@ def list_lengths(files: list[Path], schema: pa.Schema) -> dict[str, pd.Series]:
     which is what decides a tag's ``valid_for``.
     """
     out: dict[str, pd.Series] = {}
-    counts = [pq.ParquetFile(p).metadata.num_rows for p in files]
+    counts = [num_rows(p) for p in files]
     for fld in schema:
         if not (pa.types.is_list(fld.type) or pa.types.is_large_list(fld.type)):
             continue
         parts: list[pd.Series] = []
         seen = False
         for path, n_rows in zip(files, counts):
-            pf = pq.ParquetFile(path)
-            if fld.name not in {f.name for f in pf.schema_arrow}:
+            if fld.name not in paired_column_names(path):
                 parts.append(pd.Series([float("nan")] * n_rows, dtype="float64"))
                 continue
             seen = True
-            for batch in pf.iter_batches(batch_size=512, columns=[fld.name]):
-                parts.append(pc.list_value_length(batch.column(0)).to_pandas())
+            column = load_paired_table(path, [fld.name]).column(0)
+            parts.append(pc.list_value_length(column).to_pandas())
         if seen:
             out[fld.name] = pd.concat(parts, ignore_index=True)
     return out
@@ -520,7 +526,7 @@ def null_pattern(name: str, df: pd.DataFrame, orf_type: pd.Series | None) -> tup
 def build_catalog(files: list[Path]) -> pd.DataFrame:
     """Profile the run and classify every feature into the catalog frame."""
     df, types = read_flat(files)
-    schema = pq.ParquetFile(files[0]).schema_arrow
+    schema = paired_schema(files[0])
     lengths = list_lengths(files, schema)
     orf_type = df["orf_type"] if "orf_type" in df.columns else None
 
@@ -701,7 +707,7 @@ def main() -> None:
     ap.add_argument(
         "--parquet",
         default=None,
-        help="all_paired.parquet path or glob (default: merged full_catalog, else shards)",
+        help="pairs.parquet path or glob (default: merged full_catalog, else shards)",
     )
     args = ap.parse_args()
 

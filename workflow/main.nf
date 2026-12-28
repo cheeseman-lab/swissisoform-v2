@@ -471,7 +471,7 @@ process LAYERS {
 }
 
 
-// prot_annot.parquet from the chunks; all_paired.parquet and pairs.parquet from the shards.
+// prot_annot.parquet from the chunks, and pairs.parquet from the shards.
 process COLLECT {
     label 'merge'
     publishDir "${params.outdir}/${params.campaign}", mode: 'copy',
@@ -493,7 +493,7 @@ process COLLECT {
 
     stub:
     """
-    mkdir merged && touch merged/all_paired.parquet merged/pairs.parquet merged/prot_annot.parquet
+    mkdir merged && touch merged/pairs.parquet merged/prot_annot.parquet
     """
 }
 
@@ -564,7 +564,7 @@ workflow {
         protein_results.join(sse_units).join(gpu_chunks).combine(catalog).combine(massspec)
     ).collect()
 
-    // ── Compare per shard, then collect prot_annot.parquet and all_paired.parquet ──
+    // ── Compare per shard, then collect prot_annot.parquet and pairs.parquet ──
     compared = COMPARE(
         shard_results.combine(catalog).combine(sse_results.map { [it] })
             .combine(prot_annot.map { [it] }).combine(massspec)

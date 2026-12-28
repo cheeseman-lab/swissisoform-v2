@@ -20,7 +20,7 @@ import json
 import sys
 from pathlib import Path
 
-import pandas as pd
+from swissisoform.io.pairs import load_paired
 
 # pLDDT band (b-factor); clamp to the informative range so mid-confidence
 # variation is visible rather than washed out. Mirrors the values used in the
@@ -109,7 +109,7 @@ def build_folding_colors(
     colors_dir = (colors or structures_dir / "colors").resolve()
     colors_dir.mkdir(parents=True, exist_ok=True)
 
-    df = pd.read_parquet(parquet)
+    df = load_paired(parquet, ["gene_name", "tis_id", "diff_space", "diff_start", "diff_end"])
     index = _index_structures(structures_dir)
     written = 0
     seen: set[str] = set()

@@ -14,6 +14,7 @@ import json
 import sys
 from pathlib import Path
 
+from swissisoform.io.pairs import paired_file
 from swissisoform.variantquery.load import load_index, load_index_from_paired
 from swissisoform.variantquery.scan import scan
 from swissisoform.variantquery.vcf import VcfLimitExceeded
@@ -28,9 +29,9 @@ def _resolve_index(args: argparse.Namespace):
     index_path = run_dir / "orf_index.parquet"
     if index_path.is_file():
         return load_index(index_path), index_path
-    paired = run_dir / "all_paired.parquet"
-    if not paired.is_file():
-        sys.exit(f"neither {index_path} nor {paired} exists — check --run/--output-root")
+    paired = paired_file(run_dir) if run_dir.is_dir() else None
+    if paired is None:
+        sys.exit(f"no {index_path.name} or paired table in {run_dir}: check --run, --output-root")
     print(f"[variantquery] {index_path.name} not built; indexing {paired}", file=sys.stderr)
     return load_index_from_paired(paired), paired
 
