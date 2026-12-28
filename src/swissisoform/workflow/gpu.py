@@ -6,13 +6,16 @@ and writers find it unchanged once ``SWISSISO_GPU_CACHE`` names it
 (``paths.GPU_CACHE``). The shared cache stays the store of what was computed
 before (the Execution Contract's GPU exception):
 
-* ``link``: link a chunk's entries that the shared cache holds into a root, and
+* ``link``: place a chunk's entries that the shared cache holds into a root, and
   count what each GPU step would still compute (a step with nothing to do is skipped);
 * ``merge``: one root from several, each kind from its own roots, later roots winning;
-* ``persist``: put the entries a GPU step computed (the root's real files, not its
-  links) into the shared cache, so the next campaign links them instead.
+* ``persist``: put the entries a GPU step computed (not the ones ``link`` placed) into
+  the shared cache, so the next campaign links them instead.
 
-Entries are linked by absolute path, so a root stays readable wherever it is staged.
+Every root holds real files (hard links where it can, else copies), never links to
+another root or to the cache, so it stays readable wherever it is staged and after
+the directories it came from are gone. The shared cache is optional: a run without
+it computes every entry and passes the results as declared outputs alone.
 """
 
 from __future__ import annotations
@@ -40,6 +43,7 @@ KINDS: dict[str, str] = {
 }
 MANIFEST = "manifest.tsv"
 FOLD_DONE = "metrics.json"  # written last: without it a fold entry is a killed write
+LINKED = ".linked"  # <path in root>\t<inode> of each entry link placed, for persist to skip
 
 
 def _entry(kind: str, h: str) -> str:
@@ -50,18 +54,9 @@ def _complete(kind: str, path: Path) -> bool:
     return (path / FOLD_DONE).exists() if kind == "fold" else path.is_file()
 
 
-def _target(path: Path) -> str:
-    """Where a link to *path* points: its own target if it is a link, else itself."""
-    if path.is_symlink():
-        return os.path.join(path.parent, os.readlink(path))
-    return str(path)
-
-
-def _link(target: str, dest: Path) -> None:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.is_symlink():
-        dest.unlink()
-    os.symlink(target, dest)
+def _key_file(kind: str, path: Path) -> Path:
+    """The file whose identity stands for an entry: a fold's ``metrics.json``, else itself."""
+    return path / FOLD_DONE if kind == "fold" else path
 
 
 def link_cached(
@@ -71,10 +66,13 @@ def link_cached(
     cache: Path = CACHE,
     kinds: tuple[str, ...] = tuple(KINDS),
 ) -> int:
-    """Link every entry *cache* holds for *proteins* into *out*, for every size and backend."""
-    cache = Path(cache).resolve()
+    """Place every entry *cache* holds for *proteins* into *out*, for every size and backend.
+
+    Records each placed entry in ``out/.linked`` so :func:`persist` leaves it out.
+    """
+    cache, out = Path(cache).resolve(), Path(out)
     hashes = sorted({protein_hash(s) for s in proteins.values() if s})
-    n = 0
+    placed: list[str] = []
     for kind in kinds:
         base = cache / KINDS[kind]
         for version in sorted(base.iterdir()) if base.is_dir() else []:
@@ -83,9 +81,14 @@ def link_cached(
             for h in hashes:
                 src = version / _entry(kind, h)
                 if _complete(kind, src):
-                    _link(str(src), Path(out) / KINDS[kind] / version.name / src.name)
-                    n += 1
-    return n
+                    rel = Path(KINDS[kind]) / version.name / src.name
+                    _place_entry(kind, src, out / rel)
+                    placed.append(f"{rel.as_posix()}\t{_key_file(kind, out / rel).stat().st_ino}")
+    if placed:
+        out.mkdir(parents=True, exist_ok=True)
+        with open(out / LINKED, "a") as fh:
+            fh.write("".join(f"{line}\n" for line in placed))
+    return len(placed)
 
 
 def _plm_complete(path: Path) -> bool:
@@ -122,21 +125,21 @@ def count_missing(
 
 
 def merge(out: Path, roots: dict[str, list[Path]]) -> int:
-    """Link each kind's entries from its *roots* into *out*; a later root's entry wins."""
+    """Place each kind's complete entries from its *roots* into *out*; a later root's wins."""
     n = 0
     for kind, kind_roots in roots.items():
         for root in kind_roots:
-            base = Path(root).resolve() / KINDS[kind]
+            base = Path(root) / KINDS[kind]
             for version in sorted(base.iterdir()) if base.is_dir() else []:
                 if not version.is_dir():
                     continue
-                for entry in os.scandir(version):
+                for entry in sorted(os.scandir(version), key=lambda e: e.name):
                     path = Path(entry.path)
                     if entry.name.startswith(".") or entry.name == MANIFEST:
                         continue
-                    if not path.is_symlink() and not _complete(kind, path):
+                    if not _complete(kind, path):
                         continue
-                    _link(_target(path), Path(out) / KINDS[kind] / version.name / entry.name)
+                    _place_entry(kind, path, Path(out) / KINDS[kind] / version.name / entry.name)
                     n += 1
     return n
 
@@ -154,9 +157,43 @@ def _place(src: Path, dest: Path) -> None:
     atomic_write(dest, write)
 
 
+def _place_entry(kind: str, src: Path, dest: Path, *, fresh: bool = True) -> None:
+    """*src*'s entry as real files at *dest*.
+
+    A fold entry is a directory: its files go one by one, ``metrics.json`` last, so a
+    reader never takes a half-placed entry for a complete one. With *fresh* an earlier
+    entry at *dest* is removed first, so none of its files outlive it; only for a
+    root this task owns, never the shared cache, where another run may be reading.
+    """
+    if kind != "fold":
+        _place(src, dest)
+        return
+    if fresh and (dest.is_symlink() or dest.is_file()):
+        dest.unlink()
+    elif fresh and dest.is_dir():
+        shutil.rmtree(dest)
+    files = sorted(p for p in src.iterdir() if p.is_file() and p.name != FOLD_DONE)
+    for f in [*files, src / FOLD_DONE]:
+        _place(f, dest / f.name)
+
+
+def _linked(root: Path) -> dict[str, int]:
+    """``{path in root: inode}`` of the entries :func:`link_cached` placed in *root*."""
+    path = root / LINKED
+    if not path.exists():
+        return {}
+    pairs = (line.split("\t") for line in path.read_text().splitlines() if line.strip())
+    return {rel: int(ino) for rel, ino in pairs}
+
+
 def persist(root: Path, *, cache: Path = CACHE, kinds: tuple[str, ...] = tuple(KINDS)) -> int:
-    """Put every entry computed under *root* (a real file, not a link) into *cache*."""
+    """Put every entry computed under *root* into *cache*.
+
+    An entry :func:`link_cached` placed is left out unless the step rewrote it: the
+    writers replace a file, so a rewritten entry has a new inode.
+    """
     root, cache = Path(root), Path(cache)
+    linked = _linked(root)
     n = 0
     for kind in kinds:
         base = root / KINDS[kind]
@@ -167,14 +204,12 @@ def persist(root: Path, *, cache: Path = CACHE, kinds: tuple[str, ...] = tuple(K
             for entry in sorted(version.iterdir()):
                 if entry.is_symlink() or entry.name.startswith(".") or entry.name == MANIFEST:
                     continue
-                if kind == "fold":
-                    if not (entry / FOLD_DONE).exists():
-                        continue
-                    files = sorted(p for p in entry.iterdir() if p.name != FOLD_DONE)
-                    for f in [*files, entry / FOLD_DONE]:
-                        _place(f, dest / entry.name / f.name)
-                else:
-                    _place(entry, dest / entry.name)
+                if not _complete(kind, entry):
+                    continue
+                rel = (Path(KINDS[kind]) / version.name / entry.name).as_posix()
+                if linked.get(rel) == _key_file(kind, entry).stat().st_ino:
+                    continue
+                _place_entry(kind, entry, dest / entry.name, fresh=False)
                 n += 1
             manifest = version / MANIFEST
             if manifest.exists():

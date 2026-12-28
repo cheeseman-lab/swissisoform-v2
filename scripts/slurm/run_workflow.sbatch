@@ -17,6 +17,7 @@
 #   sbatch scripts/slurm/run_workflow.sbatch ating_cheeseman_test --select 'preset cheeseman_test'
 #   ... -resume                     continue this campaign (finished tasks are reused)
 #   ... -resume --rerun structure   redo the listed steps and what follows them
+#   ... --gpu_cache false           no shared GPU cache: compute every ESM-C, SAE and fold
 #
 # A campaign name is fresh per code/config/gene-set change (Execution Contract);
 # -resume is only ever used within one campaign. Work files live under

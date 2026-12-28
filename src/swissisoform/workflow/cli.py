@@ -11,7 +11,7 @@ selection as a normal run).
     swissiso compare --catalog <dir> --shard <k> --layers <dir>... [--massspec <dir>]
         [--prot-annot <file>...] --out <dir>
     swissiso gpu link --proteins <chunk.fa> --out <root> [--kinds ...] [--missing <file.json>]
-        [--cache <dir>]
+        [--cache <dir> | --no-cache]
     swissiso gpu merge --out <root> [--esmc <root>...] [--sae <root>...] [--fold <root>...]
     swissiso gpu persist --root <root> [--kinds ...] [--cache <dir>]
     swissiso steps [--unit protein|shard]
@@ -85,7 +85,7 @@ def _parser() -> argparse.ArgumentParser:
     gpu = sub.add_parser("gpu", help="the GPU results as directories (workflow/gpu.py)")
     gpu_sub = gpu.add_subparsers(dest="gpu_cmd", required=True)
     kinds = ["esmc", "sae", "fold"]
-    link = gpu_sub.add_parser("link", help="link a chunk's entries from the shared cache")
+    link = gpu_sub.add_parser("link", help="place a chunk's entries from the shared cache")
     link.add_argument("--proteins", type=Path, required=True, help="the chunk's FASTA")
     link.add_argument("--out", type=Path, required=True)
     link.add_argument("--kinds", nargs="+", choices=kinds, default=kinds)
@@ -93,8 +93,11 @@ def _parser() -> argparse.ArgumentParser:
                       help="write {kind: proteins its GPU step would compute} here")
     link.add_argument("--model-size", default=None, help="the ESMC / SAE step's (default 6b)")
     link.add_argument("--backend", default=None, help="the FOLD step's (default ef2-fast)")
-    link.add_argument("--cache", type=Path, default=None,
-                      help="the shared cache (default data/cache)")
+    link_cache = link.add_mutually_exclusive_group()
+    link_cache.add_argument("--cache", type=Path, default=None,
+                            help="the shared cache (default data/cache)")
+    link_cache.add_argument("--no-cache", action="store_true",
+                            help="read no shared cache: an empty root, every protein missing")
     mrg = gpu_sub.add_parser("merge", help="one root from several, later roots winning")
     mrg.add_argument("--out", type=Path, required=True)
     for kind in kinds:
@@ -140,8 +143,9 @@ def main(argv: list[str] | None = None) -> int:
 
             proteins = read_fasta(args.proteins)
             args.out.mkdir(parents=True, exist_ok=True)
-            n = gpu.link_cached(proteins, args.out, kinds=tuple(args.kinds), **cache)
-            log.info("gpu link %s: %d cached entries -> %s", args.proteins.name, n, args.out)
+            if not args.no_cache:
+                n = gpu.link_cached(proteins, args.out, kinds=tuple(args.kinds), **cache)
+                log.info("gpu link %s: %d cached entries -> %s", args.proteins.name, n, args.out)
             if args.missing:
                 opts = {"model_size": args.model_size, "backend": args.backend}
                 counts = gpu.count_missing(

@@ -1,8 +1,9 @@
-"""GPU results as per-chunk roots: link from the cache, merge, persist back."""
+"""GPU results as per-chunk roots of real files: place from the cache, merge, persist back."""
 
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -50,7 +51,9 @@ def test_link_takes_the_chunks_entries_and_counts_the_rest(tmp_path: Path) -> No
     assert embed.load_cache(H_CACHED, _plm_dir(out))["llr"].tolist() == [0.0, 1.0, 2.0]
     assert sae.load_sae_cache(H_CACHED, _sae_dir(out)) is not None
     assert fold.load_cache(H_CACHED, out / "structure")["metrics"]["ptm"] == 0.5
-    assert (_plm_dir(out) / f"{H_CACHED}.npz").is_symlink()
+    placed, src = _plm_dir(out) / f"{H_CACHED}.npz", _plm_dir(cache) / f"{H_CACHED}.npz"
+    assert not placed.is_symlink() and placed.stat().st_ino == src.stat().st_ino  # a hard link
+    assert len((out / gpu.LINKED).read_text().splitlines()) == 3
     assert gpu.count_missing({"a": CACHED, "b": NEW}, out) == {"esmc": 1, "sae": 1, "fold": 1}
     assert gpu.count_missing({"a": CACHED}, out) == {"esmc": 0, "sae": 0, "fold": 0}
 
@@ -79,23 +82,41 @@ def test_merge_overlays_later_roots_and_stays_valid_elsewhere(tmp_path: Path) ->
     cache = _cache(tmp_path / "cache")
     cached = tmp_path / "cached"
     gpu.link_cached({"a": CACHED, "b": NEW}, cached, cache=cache)
-    step = tmp_path / "esmc_0"  # a GPU step's root: the cache's links, plus what it computed
+    step = tmp_path / "esmc_0"  # a GPU step's root: the cache's entries, plus what it computed
     gpu.link_cached({"a": CACHED, "b": NEW}, step, cache=cache, kinds=("esmc",))
     _plm(step, H_NEW)
-    _plm(step, H_CACHED)  # recomputed over its link: the step's file wins
+    _plm(step, H_CACHED)  # recomputed over its placed entry: the step's file wins
 
     out = tmp_path / "w" / "gpu"
     gpu.merge(out, {"esmc": [cached, step], "sae": [cached], "fold": [cached]})
     assert {p.name for p in _plm_dir(out).iterdir()} == {f"{H_CACHED}.npz", f"{H_NEW}.npz"}
-    for p in _plm_dir(out).iterdir():
-        assert p.is_symlink() and Path(p.readlink()).is_absolute()
-    assert Path((_plm_dir(out) / f"{H_CACHED}.npz").readlink()).parent == _plm_dir(step).resolve()
-    # A merge of merged roots (GPU_ALL over GPU_CHUNK) points at the same files.
+    assert not any(p.is_symlink() for p in out.rglob("*"))
+    won = _plm_dir(out) / f"{H_CACHED}.npz"
+    assert won.stat().st_ino == (_plm_dir(step) / f"{H_CACHED}.npz").stat().st_ino
+    # A merge of merged roots (GPU_ALL over GPU_CHUNK) holds the same files.
     again = tmp_path / "gpu_all"
     gpu.merge(again, {"esmc": [out], "sae": [out], "fold": [out]})
-    for p in _plm_dir(again).iterdir():
-        assert p.readlink() == (_plm_dir(out) / p.name).readlink()
-    assert fold.load_cache(H_CACHED, again / "structure") is not None
+    # ... and stays readable once every root it came from, and the cache, are gone.
+    for gone in (cache, cached, step, out):
+        shutil.rmtree(gone)
+    assert not any(p.is_symlink() for p in again.rglob("*"))
+    assert embed.load_cache(H_NEW, _plm_dir(again)) is not None
+    assert sae.load_sae_cache(H_CACHED, _sae_dir(again)) is not None
+    assert fold.load_cache(H_CACHED, again / "structure")["metrics"]["ptm"] == 0.5
+
+
+def test_merge_replaces_an_earlier_fold_entry_whole(tmp_path: Path) -> None:
+    first, later = tmp_path / "first", tmp_path / "later"
+    fold.write_cache(H_CACHED, cache_dir=first / "structure", metrics={"ptm": 0.1}, cif_text="a")
+    (fold.cache_path(first / "structure", fold.DEFAULT_BACKEND, H_CACHED) / "pae.npy").write_text(
+        ""
+    )
+    fold.write_cache(H_CACHED, cache_dir=later / "structure", metrics={"ptm": 0.9}, cif_text="b")
+    out = tmp_path / "gpu"
+    gpu.merge(out, {"fold": [first, later]})
+    entry = fold.cache_path(out / "structure", fold.DEFAULT_BACKEND, H_CACHED)
+    assert sorted(p.name for p in entry.iterdir()) == ["metrics.json", "model.cif"]
+    assert fold.load_cache(H_CACHED, out / "structure")["metrics"]["ptm"] == 0.9
 
 
 def test_persist_puts_only_computed_entries_into_the_cache(tmp_path: Path) -> None:
@@ -108,6 +129,8 @@ def test_persist_puts_only_computed_entries_into_the_cache(tmp_path: Path) -> No
     _plm(root, H_NEW)
     embed.append_manifest(_plm_dir(root), H_NEW, NEW)
 
+    cached_fold = fold.cache_path(cache / "structure", fold.DEFAULT_BACKEND, H_CACHED)
+    before = (cached_fold / "metrics.json").stat().st_ino
     assert gpu.persist(root, cache=cache, kinds=("fold",)) == 1
     got = fold.load_cache(H_NEW, cache / "structure")
     assert got["metrics"]["ptm"] == 0.9 and got["cif_path"].read_text() == "cif"
@@ -116,8 +139,19 @@ def test_persist_puts_only_computed_entries_into_the_cache(tmp_path: Path) -> No
     assert gpu.persist(root, cache=cache, kinds=("esmc",)) == 1
     assert embed.load_cache(H_NEW, _plm_dir(cache)) is not None
     assert (_plm_dir(cache) / "manifest.tsv").read_text() == f"{H_NEW}\t{NEW}\n"
-    # The cache's own entries were links in the root, so the cache is unchanged for them.
-    assert not (fold.cache_path(cache / "structure", fold.DEFAULT_BACKEND, H_CACHED)).is_symlink()
+    # The cache's own entries were placed from it, so the cache is unchanged for them.
+    assert (cached_fold / "metrics.json").stat().st_ino == before
+
+
+def test_persist_takes_a_placed_entry_the_step_rewrote(tmp_path: Path) -> None:
+    cache = _cache(tmp_path / "cache")
+    root = tmp_path / "esmc_0"
+    gpu.link_cached({"a": CACHED}, root, cache=cache, kinds=("esmc",))
+    assert gpu.persist(root, cache=cache, kinds=("esmc",)) == 0
+    _plm(root, H_CACHED)  # recomputed: the writer renames a new file over the placed one
+    assert gpu.persist(root, cache=cache, kinds=("esmc",)) == 1
+    got = (_plm_dir(cache) / f"{H_CACHED}.npz").stat().st_ino
+    assert got == (_plm_dir(root) / f"{H_CACHED}.npz").stat().st_ino
 
 
 def test_cli_link_writes_the_counts_the_workflow_reads(tmp_path: Path) -> None:
@@ -144,3 +178,25 @@ def test_cli_link_writes_the_counts_the_workflow_reads(tmp_path: Path) -> None:
     cli(["gpu", "merge", "--out", str(merged), "--esmc", str(out), "--fold", str(out)])
     assert (_plm_dir(merged) / f"{H_CACHED}.npz").exists()
     assert not (merged / gpu.KINDS["sae"]).exists()
+
+
+def test_cli_link_without_a_cache_counts_every_protein(tmp_path: Path) -> None:
+    _cache(tmp_path / "cache")  # present, and not read
+    fasta = tmp_path / "chunk_0.fa"
+    fasta.write_text(f">{H_CACHED}\n{CACHED}\n>{H_NEW}\n{NEW}\n")
+    out, missing = tmp_path / "cached_0", tmp_path / "missing_0.json"
+    cli(
+        [
+            "gpu",
+            "link",
+            "--proteins",
+            str(fasta),
+            "--out",
+            str(out),
+            "--missing",
+            str(missing),
+            "--no-cache",
+        ]
+    )
+    assert json.loads(missing.read_text()) == {"esmc": 2, "fold": 2, "sae": 2}
+    assert out.is_dir() and not any(out.iterdir())
