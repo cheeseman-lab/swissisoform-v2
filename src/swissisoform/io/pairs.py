@@ -15,11 +15,19 @@ what another output already holds:
 Everything else stays, compare's per-pair hit lists included. Rows are sorted by
 gene and ``tis_id`` and written in small row groups with a page index, so a
 reader filtering on one ``tis_id`` decompresses that pair's rows, not every row's.
+
+Readers go through :func:`load_paired` / :func:`load_paired_table`: ``pairs`` with
+any protein columns they ask for put back from ``prot_annot`` (each module's dict
+there is what compare flattened into the old table, so the values are the same),
+under the old column names. A campaign written before ``pairs`` existed is read
+from its ``all_paired.parquet``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import json
+import re
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 import pandas as pd
@@ -44,6 +52,12 @@ GENE_VARIANT_COLUMNS = frozenset(
     {"canonical_clinical_hits", "canonical_clinical_summary", "isoform_clinical_summary"}
 )
 SIDES = ("canonical", "isoform")
+#: Each side's key into ``prot_annot``.
+HASH_COLUMN = {"canonical": "canonical_hash", "isoform": "protein_hash"}
+PAIRS_FILE = "pairs.parquet"
+PROT_ANNOT_FILE = "prot_annot.parquet"
+#: The one wide table campaigns wrote before ``pairs``; read when ``pairs`` is absent.
+LEGACY_FILE = "all_paired.parquet"
 SORT_KEYS = ["gene_name", "tis_id"]
 #: Rows per row group: one gene's pairs in one or two groups on a genome-wide run.
 ROW_GROUP = 256
@@ -109,8 +123,166 @@ def write_pairs(
     return table
 
 
+def paired_file(source: Path | str) -> Path | None:
+    """The paired table *source* names, or None when there is none.
+
+    A file is itself; a campaign directory gives its ``pairs.parquet``, else its
+    legacy ``all_paired.parquet``.
+    """
+    source = Path(source)
+    if source.is_file():
+        return source
+    for name in (PAIRS_FILE, LEGACY_FILE):
+        if (source / name).is_file():
+            return source / name
+    return None
+
+
+def is_legacy(path: Path) -> bool:
+    """Whether *path* is a wide ``all_paired``-style table (any name not ``pairs*``)."""
+    return not path.name.startswith("pairs")
+
+
+def prot_annot_for(pairs: Path) -> Path | None:
+    """The ``prot_annot.parquet`` that *pairs* joins: beside it, or its campaign's for a shard."""
+    beside = pairs.with_name(PROT_ANNOT_FILE)
+    if beside.is_file():
+        return beside
+    shard = re.fullmatch(r"(.+)_shard_\d+", pairs.parent.name)
+    if shard:
+        campaign = pairs.parent.parent / shard.group(1) / PROT_ANNOT_FILE
+        if campaign.is_file():
+            return campaign
+    return None
+
+
+def _copies(pairs_names: Iterable[str]) -> dict[str, str]:
+    """``{cmp copy column: side column}``, one per ``cmp_<m>_<field>_changed`` in pairs."""
+    out: dict[str, str] = {}
+    for name in pairs_names:
+        if not (name.startswith("cmp_") and name.endswith("_changed")):
+            continue
+        field = name[len("cmp_") : -len("_changed")]
+        for side in SIDES:
+            if protein_module_of(f"{side}_{field}") is not None:
+                out[f"cmp_{field}_{side}"] = f"{side}_{field}"
+    return out
+
+
+def _module_dicts(prot_annot: Path, modules: Sequence[str]) -> dict[str, dict[str, dict]]:
+    """``{protein_hash: {module: its dict}}`` from ``prot_annot``'s JSON columns."""
+    present = [m for m in modules if m in pq.read_schema(prot_annot).names]
+    df = pd.read_parquet(prot_annot, columns=["protein_hash", *present])
+    out: dict[str, dict[str, dict]] = {}
+    for row in df.itertuples(index=False):
+        h, *texts = row
+        out[h] = {m: json.loads(t) for m, t in zip(present, texts) if isinstance(t, str)}
+    return out
+
+
+def _side_columns(
+    dicts: dict[str, dict[str, dict]], hashes: dict[str, list], modules: Sequence[str]
+) -> dict[str, list]:
+    """Each side's ``<side>_<module>_<key>`` columns, in the row order of *hashes*."""
+    names: dict[str, None] = {}  # key order as the dicts give it, as compare flattened them
+    for module in modules:
+        for d in dicts.values():
+            for key in d.get(module) or {}:
+                names[f"{module}\t{key}"] = None
+    cols: dict[str, list] = {}
+    for side in SIDES:
+        rows = [dicts.get(h, {}) if isinstance(h, str) else {} for h in hashes[side]]
+        for mk in names:
+            module, key = mk.split("\t")
+            cols[f"{side}_{module}_{key}"] = [
+                (r.get(module) or {}).get(key) if module in r else None for r in rows
+            ]
+    return cols
+
+
+def paired_column_names(source: Path | str) -> list[str]:
+    """Every column :func:`load_paired` can give for *source* (for projections and checks)."""
+    path = paired_file(source)
+    if path is None:
+        raise FileNotFoundError(f"no {PAIRS_FILE} or {LEGACY_FILE} at {source}")
+    names = pq.read_schema(path).names
+    if is_legacy(path):
+        return names
+    annot = prot_annot_for(path)
+    protein: list[str] = []
+    if annot is not None:
+        dicts = _module_dicts(annot, PROTEIN_MODULES)
+        protein = list(_side_columns(dicts, {s: [] for s in SIDES}, PROTEIN_MODULES))
+    return [*names, *protein, *_copies(names)]
+
+
+def load_paired_table(source: Path | str, columns: Iterable[str] | None = None) -> pa.Table:
+    """The paired table for *source* as Arrow: ``pairs`` plus the protein columns asked for.
+
+    *columns* None gives every column :func:`paired_column_names` lists. A name no
+    output holds raises ``KeyError``. A legacy ``all_paired.parquet`` is read as is.
+    """
+    path = paired_file(source)
+    if path is None:
+        raise FileNotFoundError(f"no {PAIRS_FILE} or {LEGACY_FILE} at {source}")
+    if is_legacy(path):
+        return pq.read_table(path, columns=None if columns is None else list(columns))
+    names = pq.read_schema(path).names
+    copies = _copies(names)
+    want = None if columns is None else list(dict.fromkeys(columns))
+    if want is None:
+        modules = list(PROTEIN_MODULES)
+        read = names
+    else:
+        protein = [c for c in want if c not in names]
+        sources = [copies.get(c, c) for c in protein]
+        modules = [
+            m
+            for m in PROTEIN_MODULES
+            if any(protein_module_of(c)[1] == m for c in sources if protein_module_of(c))
+        ]
+        unknown = [c for c in protein if c not in copies and protein_module_of(c) is None]
+        if unknown:
+            raise KeyError(f"no such paired column(s): {unknown}")
+        read = [c for c in names if c in want or (modules and c in HASH_COLUMN.values())]
+    table = pq.read_table(path, columns=read)
+    if modules:
+        annot = prot_annot_for(path)
+        if annot is None:
+            raise FileNotFoundError(
+                f"protein columns asked for, but no {PROT_ANNOT_FILE} for {path}"
+            )
+        hashes = {s: table[HASH_COLUMN[s]].to_pylist() for s in SIDES}
+        side = _side_columns(_module_dicts(annot, modules), hashes, modules)
+        side.update({c: side[src] for c, src in copies.items() if src in side})
+        if want is not None:
+            missing = [c for c in want if c not in names and c not in side]
+            if missing:
+                raise KeyError(f"no such paired column(s): {missing}")
+            side = {c: side[c] for c in want if c in side}
+        extra = pa.Table.from_pandas(pd.DataFrame(side), preserve_index=False) if side else None
+        for name in extra.column_names if extra is not None else ():
+            table = table.append_column(extra.schema.field(name), extra[name])
+    if want is not None:
+        table = table.select(want)
+    return table
+
+
+def load_paired(source: Path | str, columns: Iterable[str] | None = None) -> pd.DataFrame:
+    """:func:`load_paired_table` as pandas, read as ``pd.read_parquet`` reads a file."""
+    return load_paired_table(source, columns).to_pandas()
+
+
 __all__ = [
     "GENE_VARIANT_COLUMNS",
+    "LEGACY_FILE",
+    "PAIRS_FILE",
+    "PROT_ANNOT_FILE",
+    "load_paired",
+    "load_paired_table",
+    "paired_column_names",
+    "paired_file",
+    "prot_annot_for",
     "PROTEIN_MODULES",
     "ROW_GROUP",
     "disposition",
