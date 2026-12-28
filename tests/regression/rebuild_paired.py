@@ -17,8 +17,10 @@ lives:
 Then compares cell by cell with ``all_paired``: exact, except that a struct field
 one side lacks equals null (layer records carry only their own keys, Parquet
 structs every field) and NaN equals None. Also checks that ``pairs`` holds exactly
-the kept columns, sorted, in small row groups with a page index, and that the two
-hashes match the catalog's ``orfs.parquet``. Exits 0 only when nothing differs.
+the kept columns, sorted, in small row groups with a page index, that the two
+hashes match the catalog's ``orfs.parquet``, and that ``io.pairs.load_paired`` (what
+every reader uses) gives ``all_paired``'s values for every column it serves.
+Exits 0 only when nothing differs.
 """
 
 from __future__ import annotations
@@ -167,6 +169,21 @@ def check_pairs_file(campaign: Path, ap_columns: list[str]) -> list[str]:
     return problems
 
 
+def check_loader(campaign: Path, paired: pd.DataFrame, where: dict[str, str]) -> list[str]:
+    """Columns where ``load_paired`` disagrees with ``all_paired`` (bar the clinical list)."""
+    from swissisoform.io.pairs import load_paired
+
+    served = [c for c in paired.columns if where[c] != "variants"]
+    got = load_paired(campaign / "pairs.parquet", served).set_index("tis_id", drop=False)
+    got = got.loc[paired.index]
+    out = []
+    for col in served:
+        n = sum(not same(x, y) for x, y in zip(paired[col], got[col]))
+        if n:
+            out.append(f"load_paired differs on {col}: {n} rows")
+    return out
+
+
 def main() -> int:
     """Rebuild, compare, report; 0 when every column matches."""
     ap_ = argparse.ArgumentParser(
@@ -191,6 +208,7 @@ def main() -> int:
         + ", ".join(f"{k} {v}" for k, v in sorted(per.items()))
     )
     problems = check_pairs_file(a.campaign, list(paired.columns))
+    problems += check_loader(a.campaign, paired, where)
     for p in problems:
         print(f"  PAIRS {p}")
     print("MATCH" if not bad and not problems else f"MISMATCH: {len(bad)} columns differ")

@@ -27,14 +27,14 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
-import pyarrow.parquet as pq
-
 from swissisoform.contract import (
     TAG_LABELS_COLUMN,
     TAG_SHA256_COLUMN,
     TAG_STATES_COLUMN,
     TAG_VERSION_COLUMN,
 )
+from swissisoform.io.pairs import PAIRS_FILE, load_paired, paired_column_names, paired_file
+
 from swissisoform_site.data import (
     CARD_GROUPS,
     ISOFORM_TAG_VOCAB,
@@ -194,17 +194,17 @@ def _struct(v: Any) -> dict[str, Any]:
 
 
 def build_landing_index(root: Path | None = None) -> LandingIndex:
-    """Build the landing payload from ``<root>/all_paired.parquet`` (projected read)."""
+    """Build the landing payload from ``<root>``'s paired table (projected read)."""
     root = root or data_dir()
-    parquet = root / "all_paired.parquet"
+    parquet = paired_file(root) or root / PAIRS_FILE
     llm_dir = root / "llm"
     llm_dir = llm_dir if llm_dir.is_dir() else None
     if not parquet.is_file():
         logger.warning("parquet not found at %s — landing table will be empty.", parquet)
         frame = pd.DataFrame(columns=["gene_name", "tis_id"])
     else:
-        present = set(pq.read_schema(parquet).names)
-        frame = pd.read_parquet(parquet, columns=[c for c in COLUMNS if c in present])
+        present = set(paired_column_names(parquet))
+        frame = load_paired(parquet, [c for c in COLUMNS if c in present])
 
     registry = _load_registry(root)
     # A row without a gene name has no gene to sit under; ``load_all``'s groupby

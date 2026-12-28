@@ -38,7 +38,6 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
-import pyarrow.parquet as pq
 
 from swissisoform import metrics
 from swissisoform.distributions import (
@@ -56,6 +55,7 @@ from swissisoform.distributions import (
     STRATUM_SEPARATE,
     SUMMARY_FILE,
 )
+from swissisoform.io.pairs import load_paired_table, num_rows, paired_column_names, paired_schema
 from swissisoform.io.parquet import flat_files
 from swissisoform.paths import REFERENCE
 from swissisoform.setup._common import ROOT, rel_to_root, resolve_parquet, sha256_file
@@ -132,13 +132,12 @@ def read_list_columns(files: list[Path], names: Iterable[str]) -> dict[str, pd.S
     out: dict[str, list[pd.Series]] = {n: [] for n in wanted}
     seen: set[str] = set()
     for path in files:
-        pf = pq.ParquetFile(path)
-        present = {f.name for f in pf.schema_arrow}
-        n_rows = pf.metadata.num_rows
+        present = set(paired_column_names(path))
+        n_rows = num_rows(path)
         for name in wanted:
             if name in present:
                 seen.add(name)
-                out[name].append(pq.read_table(path, columns=[name]).column(0).to_pandas())
+                out[name].append(load_paired_table(path, [name]).column(0).to_pandas())
             else:
                 out[name].append(_pad(n_rows, None, "object"))
     return {k: pd.concat(v, ignore_index=True) for k, v in out.items() if k in seen}
@@ -155,32 +154,27 @@ def list_lengths(files: list[Path]) -> dict[str, pd.Series]:
     flat frame, so concatenating over only the subset of files that *had* the
     column would shift every later shard's values onto the wrong rows — silently,
     and only for the length metrics. Multi-file input is the normal path:
-    ``resolve_parquet`` profiles ``{run}_shard_*/all_paired.parquet``.
+    ``resolve_parquet`` profiles ``{run}_shard_*/pairs.parquet``.
     """
-    schemas = [(p, pq.ParquetFile(p)) for p in files]
+    schemas = [(p, paired_schema(p)) for p in files]
     wanted = list(
         dict.fromkeys(
             fld.name
-            for _, pf in schemas
-            for fld in pf.schema_arrow
+            for _, schema in schemas
+            for fld in schema
             if pa.types.is_list(fld.type) or pa.types.is_large_list(fld.type)
         )
     )
     out: dict[str, list[pd.Series]] = {n: [] for n in wanted}
-    for _, pf in schemas:
-        present = {f.name for f in pf.schema_arrow}
-        n_rows = pf.metadata.num_rows
+    for path, schema in schemas:
+        present = set(schema.names)
+        n_rows = num_rows(path)
         for name in wanted:
             if name not in present:
                 out[name].append(_pad(n_rows, float("nan"), "float64"))
                 continue
-            parts = [
-                pc.list_value_length(batch.column(0)).to_pandas()
-                for batch in pf.iter_batches(batch_size=512, columns=[name])
-            ]
-            out[name].append(
-                pd.concat(parts, ignore_index=True) if parts else _pad(0, float("nan"), "float64")
-            )
+            column = load_paired_table(path, [name]).column(0)
+            out[name].append(pc.list_value_length(column).to_pandas())
     return {k: pd.concat(v, ignore_index=True) for k, v in out.items()}
 
 

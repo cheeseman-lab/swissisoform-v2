@@ -145,7 +145,7 @@ def _arm_paths(variant: variants_mod.Variant, args: argparse.Namespace) -> tuple
         raise SystemExit(
             f"no evidence records at {records}. Build them first:\n"
             f"  python scripts/site/build_evidence_records.py "
-            f"--parquet data/output/{args.corpus}/all_paired.parquet "
+            f"--parquet data/output/{args.corpus}/pairs.parquet "
             f"--out {records}/ --variants-long-out {variants_long}"
         )
     return out_dir, records, variants_long

@@ -1,14 +1,17 @@
 """Regression snapshot of the 13-gene paired output.
 
-Captures a stable, order-independent fingerprint of ``all_paired.parquet`` so any
-refactor can prove the 13-gene run is unchanged. Run ``capture`` once to write the
-baseline, then ``compare`` after each refactor task.
+Captures a run's paired table (``pairs.parquet`` and the ``prot_annot.parquet`` it
+joins) so any refactor can prove the 13-gene run is unchanged, and compares the
+two as ``io.pairs.load_paired`` reads them: every column, protein columns
+included, by its old name. Run ``capture`` once to write the baseline, then
+``compare`` after each refactor task. A legacy ``all_paired.parquet`` baseline or
+run is read as is.
 
 Usage:
     python tests/regression/snapshot_paired.py capture   # write baseline (pre-refactor)
     python tests/regression/snapshot_paired.py compare    # assert current == baseline
-    python tests/regression/snapshot_paired.py compare --paired <path>  # compare a scratch run
-    ... --baseline tests/regression/baseline/cheeseman_test.parquet       # another baseline
+    python tests/regression/snapshot_paired.py compare --paired <run dir>  # a scratch run
+    ... --baseline tests/regression/baseline/cheeseman_test               # another baseline
 """
 
 from __future__ import annotations
@@ -23,9 +26,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from swissisoform.io.pairs import PROT_ANNOT_FILE, load_paired, paired_file, prot_annot_for
+
 ROOT = Path(__file__).resolve().parents[2]
-PAIRED = ROOT / "data" / "output" / "cheeseman_13gene" / "all_paired.parquet"
-BASELINE = ROOT / "tests" / "regression" / "baseline" / "cheeseman_13gene.parquet"
+PAIRED = ROOT / "data" / "output" / "cheeseman_13gene"
+BASELINE = ROOT / "tests" / "regression" / "baseline" / "cheeseman_13gene"
 SORT_KEYS = ["gene_name", "tis_id"]
 
 
@@ -35,10 +40,16 @@ def _normalize(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def capture(paired: Path = PAIRED, baseline: Path = BASELINE) -> None:
-    # A byte copy: re-writing through pandas loses the paired table's pinned
-    # schema (map-typed clinical summaries). Rows are ordered at compare time.
-    baseline.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(paired, baseline)
+    # Byte copies: re-writing through pandas loses the paired table's pinned
+    # schema (the tag structs). Rows are ordered at compare time.
+    source = paired_file(paired)
+    if source is None:
+        raise SystemExit(f"no paired table at {paired}")
+    baseline.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, baseline / source.name)
+    annot = prot_annot_for(source)
+    if annot is not None:
+        shutil.copyfile(annot, baseline / PROT_ANNOT_FILE)
     print(f"baseline written: {baseline}")
 
 
@@ -105,8 +116,8 @@ def compare(paired: Path = PAIRED, baseline: Path = BASELINE) -> bool:
     if not baseline.exists():
         print(f"no baseline at {baseline} — run `capture` first")
         return False
-    cur = _normalize(pd.read_parquet(paired))
-    base = _normalize(pd.read_parquet(baseline))
+    cur = _normalize(load_paired(paired))
+    base = _normalize(load_paired(baseline))
     if list(cur.columns) != list(base.columns):
         only_cur = sorted(set(cur.columns) - set(base.columns))
         only_base = sorted(set(base.columns) - set(cur.columns))

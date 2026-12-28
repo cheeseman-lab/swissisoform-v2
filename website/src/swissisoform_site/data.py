@@ -5,7 +5,7 @@ layout under ``SWISSISOFORM_DATA_DIR`` (default ``./data``):
 
 ::
 
-    <DATA_DIR>/all_paired.parquet            # one row per (gene, TIS)
+    <DATA_DIR>/pairs.parquet + prot_annot.parquet   # one row per (gene, TIS), via io.pairs
     <DATA_DIR>/variants_long.parquet         # per-variant rows for the clinical panel
     <DATA_DIR>/transcript_skeletons.parquet  # exon skeletons for the transcript diagram
     <DATA_DIR>/structures/*.cif              # baked ESMFold2/Boltz isoform structures
@@ -47,6 +47,7 @@ from swissisoform.contract import (
     stratum_label,
 )
 from swissisoform.contract import ratio as _contract_ratio
+from swissisoform.io.pairs import PAIRS_FILE, load_paired, paired_file
 from swissisoform.site.evidence import CATEGORIES as _CATEGORIES
 from swissisoform.site.evidence import active_scoring as _active_scoring
 from swissisoform.site.evidence import expression_samples as _expression_samples
@@ -554,7 +555,7 @@ def load_all() -> dict[str, GeneRecord]:
     in tests if you need to repoint at a different ``SWISSISOFORM_DATA_DIR``.
     """
     root = data_dir()
-    parquet_path = root / "all_paired.parquet"
+    parquet_path = paired_file(root) or root / PAIRS_FILE
     llm_dir = root / "llm"
     structures_dir = root / "structures"
 
@@ -568,7 +569,7 @@ def load_all() -> dict[str, GeneRecord]:
     # retune. Falls back to defaults (with a warning) for pre-sidecar runs.
     _use_scoring_config(root)
 
-    df = pd.read_parquet(parquet_path)
+    df = load_paired(parquet_path)
     struct_index = _structure_index(str(structures_dir))
     colors = _colors_index(str(structures_dir / "colors"))
     pae = _pae_index(str(structures_dir / "pae"))
@@ -637,7 +638,7 @@ def orf_index_version() -> str:
 def load_orf_index():
     """Load ``orf_index.parquet`` for variant→ORF resolution.
 
-    A separate artifact from ``all_paired.parquet`` on purpose: it carries the
+    A separate artifact from the paired table on purpose: it carries the
     *whole* catalogue's ORF coordinates in ~1.4 MB, so a VCF can be scanned
     against every annotated gene even when the deployed run displays only a
     handful. Built by ``scripts/export/build_orf_index.py``.
@@ -992,7 +993,7 @@ def sae_card_for_isoform(iso: "Isoform") -> dict[str, Any] | None:
     """Everything the F8 "SAE features" card needs, or None when not computed.
 
     Reads the ``isoform_sae_*`` columns already carried on ``iso.raw`` (populated
-    by the SAE SiteModule and flattened into all_paired.parquet). Returns None
+    by the SAE SiteModule and flattened into the paired table). Returns None
     when the SAE step did not run for this protein pair (status != "ok").
 
     The SAE module already saved the top 30 features per category (prevalence >= 2,

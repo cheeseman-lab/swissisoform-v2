@@ -35,7 +35,6 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from swissisoform.io.atomic import atomic_write
-from swissisoform.io.parquet import paired_table
 
 #: Protein modules whose per-side results live in ``prot_annot`` (``all_paired``'s names).
 PROTEIN_MODULES = (
@@ -115,6 +114,9 @@ def write_pairs(
 
     *overrides* are ``paired_table``'s type pins (the tag structs), as for ``all_paired``.
     """
+    # Imported here: the readers below ship in the website image without io.parquet.
+    from swissisoform.io.parquet import paired_table
+
     table = paired_table(pairs_frame(paired), overrides)
     atomic_write(
         Path(path),
@@ -273,6 +275,29 @@ def load_paired(source: Path | str, columns: Iterable[str] | None = None) -> pd.
     return load_paired_table(source, columns).to_pandas()
 
 
+def paired_schema(source: Path | str) -> pa.Schema:
+    """The schema :func:`load_paired_table` gives for *source*, every column included."""
+    path = paired_file(source)
+    if path is None:
+        raise FileNotFoundError(f"no {PAIRS_FILE} or {LEGACY_FILE} at {source}")
+    schema = pq.read_schema(path)
+    if is_legacy(path):
+        return schema
+    protein = [c for c in paired_column_names(path) if c not in schema.names]
+    if not protein:
+        return schema
+    extra = load_paired_table(path, protein).schema
+    return pa.schema([*schema, *extra])
+
+
+def num_rows(source: Path | str) -> int:
+    """Rows of the paired table for *source*, from the file's footer."""
+    path = paired_file(source)
+    if path is None:
+        raise FileNotFoundError(f"no {PAIRS_FILE} or {LEGACY_FILE} at {source}")
+    return pq.ParquetFile(path).metadata.num_rows
+
+
 __all__ = [
     "GENE_VARIANT_COLUMNS",
     "LEGACY_FILE",
@@ -280,8 +305,10 @@ __all__ = [
     "PROT_ANNOT_FILE",
     "load_paired",
     "load_paired_table",
+    "num_rows",
     "paired_column_names",
     "paired_file",
+    "paired_schema",
     "prot_annot_for",
     "PROTEIN_MODULES",
     "ROW_GROUP",

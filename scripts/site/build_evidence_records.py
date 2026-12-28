@@ -1,7 +1,7 @@
 """Thin CLI for the per-gene LLM evidence-record builder.
 
 Logic lives in ``swissisoform.site.evidence``. Consumes a paired
-``all_paired.parquet`` and emits one ``{gene}.json`` per gene matching the
+paired table (``pairs.parquet``) and emits one ``{gene}.json`` per gene matching the
 "Per-gene evidence record" schema in ``docs/site_and_llm_plan.md``.
 
 This is pure DataFrame → dict conversion: no LLM calls, no network.
@@ -41,7 +41,7 @@ def main() -> None:
         "--parquet",
         type=Path,
         required=True,
-        help="Path to all_paired.parquet",
+        help="Path to pairs.parquet, or the run directory",
     )
     p.add_argument(
         "--out",

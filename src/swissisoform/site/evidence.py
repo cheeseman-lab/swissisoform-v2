@@ -25,6 +25,7 @@ import pandas as pd
 
 from swissisoform.clinical.significance import clinsig_family, is_pathogenic
 from swissisoform.config import CELL_LINES, SCORING_SIDECAR, ScoringConfig
+from swissisoform.io.pairs import load_paired
 
 logger = logging.getLogger(__name__)
 
@@ -495,8 +496,11 @@ def _safe_gene_filename(gene_name: str) -> str:
 
 
 def write_evidence_records(parquet_path: Path, out_dir: Path) -> dict[str, int]:
-    """Write one ``{gene}.json`` evidence record per gene. Returns counts."""
-    df = pd.read_parquet(parquet_path)
+    """Write one ``{gene}.json`` evidence record per gene. Returns counts.
+
+    *parquet_path* is a campaign directory or its paired table (``io.pairs.load_paired``).
+    """
+    df = load_paired(parquet_path)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     counts = {"genes": 0, "isoforms": 0}
@@ -581,9 +585,9 @@ def write_variants_long(parquet_path: Path, out_path: Path) -> int:
     Effect rows with no matching intersection hit are dropped — the table is keyed
     by intersection hits, not by effects.
     """
-    df = pd.read_parquet(
+    df = load_paired(
         parquet_path,
-        columns=[
+        [
             "tis_id",
             "gene_name",
             "isoform_variant_intersection_hits",

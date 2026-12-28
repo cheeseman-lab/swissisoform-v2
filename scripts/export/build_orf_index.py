@@ -1,13 +1,13 @@
 r"""Build ``orf_index.parquet`` — the ORF coordinates + CDS for variant queries.
 
-A variant→ORF lookup needs only a handful of ``all_paired.parquet``'s columns, which
+A variant→ORF lookup needs only a handful of the paired table's columns, which
 are 2.43 MB of the full catalogue's 2.09 GB (0.116%). So the website can carry a
 *whole-catalogue* index (3,371 genes / 6,462 isoforms) while still displaying
 whichever small run is deployed — indexing off the deployed run instead would mean
 every real VCF returns zero hits.
 
-The read must be column-projected: ``all_paired.parquet`` is a single row group, so
-an unprojected ``pd.read_parquet`` materialises all 2 GB.
+The read must be column-projected: a legacy ``all_paired.parquet`` is a single row
+group, so an unprojected ``pd.read_parquet`` materialises all 2 GB.
 
 The index also carries two things derived here from reference data the container
 does not have:
@@ -38,6 +38,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from swissisoform.coords import start_offset_nt
+from swissisoform.io.pairs import load_paired_table, paired_column_names, paired_file
 from swissisoform.variantquery.index import INDEX_COLUMNS, OPTIONAL_COLUMNS
 from swissisoform.variantquery.load import VERSION_METADATA_KEY
 
@@ -154,7 +155,7 @@ def derive_x_offsets(table: pa.Table, gtf_path: Path) -> tuple[pa.Table, int]:
     """Add ``canonical_x_offset_nt`` — the figure's isoform→canonical x shift, in mRNA nt.
 
     Derived here rather than projected because it is a *rendering* coordinate, not a
-    pipeline result: keeping it out of ``all_paired.parquet`` means no pipeline
+    pipeline result: keeping it out of the paired table means no pipeline
     re-run to deploy it. Same arrangement as ``orf_cds`` above, which is likewise
     derived from reference data the container does not carry.
 
@@ -252,8 +253,8 @@ def build(
     genome_fasta: Path | None = None,
     gtf_path: Path | None = None,
 ) -> tuple[int, str]:
-    """Project the coordinate columns out of ``all_paired.parquet`` and write them."""
-    available = set(pq.ParquetFile(paired_path).schema_arrow.names)
+    """Project the coordinate columns out of the paired table and write them."""
+    available = set(paired_column_names(paired_path))
     missing = [c for c in INDEX_COLUMNS if c not in available]
     if missing:
         raise SystemExit(
@@ -266,7 +267,7 @@ def build(
     # figure draws, and frame.canonical_x needs it at render time to do the same for
     # a canonical-frame residue, which is numbered against the per-transcript one.
     extra = [c for c in OPTIONAL_COLUMNS if c in available]
-    table = pq.read_table(paired_path, columns=list(INDEX_COLUMNS) + extra)
+    table = load_paired_table(paired_path, list(INDEX_COLUMNS) + extra)
     # Computed before the CDS is attached, so adding sequence does NOT change the
     # version: it fingerprints coordinates, and cached scan digests keyed on it stay
     # valid across this change.
@@ -299,7 +300,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--run", default="full_catalog", help="Pipeline run under data/output/.")
     ap.add_argument("--output-root", type=Path, default=DEFAULT_OUTPUT_ROOT)
-    ap.add_argument("--paired", type=Path, help="Explicit all_paired.parquet path.")
+    ap.add_argument("--paired", type=Path, help="Explicit paired table (pairs.parquet) path.")
     ap.add_argument("--out", type=Path, help="Explicit output path.")
     ap.add_argument(
         "--genome",
@@ -333,11 +334,11 @@ def main() -> int:
     args = ap.parse_args()
 
     run_dir = args.output_root / args.run
-    paired = args.paired or run_dir / "all_paired.parquet"
+    paired = args.paired or (paired_file(run_dir) if run_dir.is_dir() else None)
     out = args.out or run_dir / "orf_index.parquet"
 
-    if not paired.exists():
-        raise SystemExit(f"all_paired.parquet not found: {paired}")
+    if paired is None or not paired.exists():
+        raise SystemExit(f"no paired table (pairs.parquet) for {args.paired or run_dir}")
 
     genome: Path | None = None
     if not args.no_cds:

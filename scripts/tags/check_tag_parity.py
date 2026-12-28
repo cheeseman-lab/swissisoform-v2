@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from swissisoform.io.pairs import load_paired, paired_file
 from swissisoform.modules.tags import STATES_COLUMN, VERSION_COLUMN
 from swissisoform.tags.registry import KIND_DERIVED, load
 
@@ -36,9 +37,10 @@ CRITERIA_COLUMN = "isoform_scoring_criteria"
 def _resolve(run: str | None, parquet: Path | None) -> Path:
     if parquet is not None:
         return parquet
-    path = ROOT / "data" / "output" / (run or "") / "all_paired.parquet"
-    if not path.exists():
-        raise SystemExit(f"no parquet at {path}")
+    run_dir = ROOT / "data" / "output" / (run or "")
+    path = paired_file(run_dir) if run_dir.is_dir() else None
+    if path is None:
+        raise SystemExit(f"no pairs.parquet or all_paired.parquet in {run_dir}")
     return path
 
 
@@ -55,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     path = _resolve(args.run, args.parquet)
-    df = pd.read_parquet(path, columns=[STATES_COLUMN, CRITERIA_COLUMN, VERSION_COLUMN])
+    df = load_paired(path, [STATES_COLUMN, CRITERIA_COLUMN, VERSION_COLUMN])
     version = str(df[VERSION_COLUMN].iloc[0])
     reg = load(version)
     states = pd.DataFrame(list(df[STATES_COLUMN]))

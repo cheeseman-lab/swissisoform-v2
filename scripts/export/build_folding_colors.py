@@ -6,7 +6,7 @@ pLDDT, differential region on a diverging ramp).
 
 Usage:
     python scripts/export/build_folding_colors.py \
-        --parquet data/output/cheeseman_13gene/all_paired.parquet \
+        --parquet data/output/cheeseman_13gene/pairs.parquet \
         --structures data/output/cheeseman_13gene/structures
 """
 

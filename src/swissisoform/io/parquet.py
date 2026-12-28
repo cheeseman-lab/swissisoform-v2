@@ -181,8 +181,11 @@ def flat_files(
     """
     frames: list[pd.DataFrame] = []
     map_types: dict[str, pa.DataType] = {}
+    from swissisoform.io.pairs import load_paired_table, paired_schema
+
     for path in paths:
-        table = pq.read_table(path, columns=columns(pq.read_schema(path)))
+        # A pairs file reads with its protein columns put back (io/pairs.py).
+        table = load_paired_table(path, columns(paired_schema(path)))
         while any(pa.types.is_struct(f.type) for f in table.schema):
             table = table.flatten()
         for field in table.schema:

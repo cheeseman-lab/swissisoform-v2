@@ -48,10 +48,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pyarrow as pa
-import pyarrow.parquet as pq
 from export_feature_catalog import list_lengths, read_flat, resolve_parquet
 from scipy.spatial.distance import pdist
 from scipy.stats import norm, rankdata
+
+from swissisoform.io.pairs import paired_schema
 
 HERE = Path(__file__).resolve().parent
 CATALOG_CSV = HERE / "feature_catalog.csv"
@@ -198,7 +199,7 @@ def _raw_frame(files: list[Path], wanted: list[str]) -> pd.DataFrame:
     derived = [c for c in wanted if c.startswith("n_") and c not in frame.columns]
     if derived:
         parents = {c[2:] for c in derived}
-        schema = pq.ParquetFile(files[0]).schema_arrow
+        schema = paired_schema(files[0])
         needed = pa.schema([f for f in schema if f.name in parents])
         for name, series in list_lengths(files, needed).items():
             frame[f"n_{name}"] = series.to_numpy()

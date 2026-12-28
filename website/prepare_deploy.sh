@@ -26,7 +26,7 @@
 #
 # ORF_INDEX_RUN is deliberately independent of RUN: the site *displays* one
 # small run but should *scan* the whole catalogue. orf_index.parquet is ~1.4 MB
-# for all 3,371 genes, whereas that run's all_paired.parquet is 2.09 GB.
+# for all 3,371 genes, whereas that run's legacy all_paired.parquet is 2.09 GB.
 #
 # Both targets are gitignored build artifacts (see website/.gitignore); rerun
 # this before every `railway up` so the deploy reflects the latest pipeline run
@@ -39,7 +39,7 @@ INDEX_SRC="../data/output/${ORF_INDEX_RUN:-full_catalog}"
 # Check every required input BEFORE touching data/ — the first thing this script
 # does is delete the previous staging, so a late failure would leave the build
 # context worse than when it started.
-for required in "$SRC/all_paired.parquet" "$SRC/variants_long.parquet" \
+for required in "$SRC/pairs.parquet" "$SRC/prot_annot.parquet" "$SRC/variants_long.parquet" \
                 "$SRC/transcript_skeletons.parquet"; do
   if [[ ! -f "$required" ]]; then
     echo "[prepare_deploy] ERROR: $required is missing (RUN=${RUN:-cheeseman_test})." >&2
@@ -60,14 +60,16 @@ fi
 # registry not provisioned on this machine only warns (chips render uncoloured).
 REGISTRY_TMP="$PWD/data/.tag_registry.json.tmp"
 rm -f "$REGISTRY_TMP"
-echo "[prepare_deploy] exporting the tag registry for $SRC/all_paired.parquet"
+echo "[prepare_deploy] exporting the tag registry for $SRC/pairs.parquet"
 python ../scripts/export/export_site_tag_registry.py \
-    --parquet "$SRC/all_paired.parquet" --out "$REGISTRY_TMP"
+    --parquet "$SRC/pairs.parquet" --out "$REGISTRY_TMP"
 
 echo "[prepare_deploy] dereferencing website/data/ from $SRC"
-rm -rf data/all_paired.parquet data/variants_long.parquet \
+rm -rf data/all_paired.parquet data/pairs.parquet data/prot_annot.parquet data/variants_long.parquet \
        data/transcript_skeletons.parquet data/orf_index.parquet data/llm data/structures
-cp -L "$SRC/all_paired.parquet"          data/all_paired.parquet
+# The paired table and the protein table it joins (swissisoform.io.pairs.load_paired).
+cp -L "$SRC/pairs.parquet"               data/pairs.parquet
+cp -L "$SRC/prot_annot.parquet"          data/prot_annot.parquet
 cp -L "$SRC/variants_long.parquet"       data/variants_long.parquet
 cp -L "$SRC/transcript_skeletons.parquet" data/transcript_skeletons.parquet
 # Thresholds the parquet was scored with; without it the deployed site falls back
@@ -114,12 +116,17 @@ if [[ -d "$SRC/structures" ]]; then cp -rL "$SRC/structures" data/structures; fi
 
 echo "[prepare_deploy] staging swissisoform.site.evidence + variantclass + variantquery"
 rm -rf src/swissisoform scripts
-mkdir -p src/swissisoform/site src/swissisoform/variantquery src/swissisoform/clinical scripts
+mkdir -p src/swissisoform/site src/swissisoform/variantquery src/swissisoform/clinical src/swissisoform/io scripts
 touch scripts/__init__.py                # keep scripts/ a package so COPY scripts/ resolves
 cp ../src/swissisoform/__init__.py        src/swissisoform/__init__.py
 cp ../src/swissisoform/config.py          src/swissisoform/config.py
 cp ../src/swissisoform/site/__init__.py   src/swissisoform/site/__init__.py
 cp ../src/swissisoform/site/evidence.py   src/swissisoform/site/evidence.py
+# The paired-table reader. io/__init__ pulls in the GTF and model code, so the
+# image gets an empty one: only pairs.py (and the atomic writer it imports) ship.
+: > src/swissisoform/io/__init__.py
+cp ../src/swissisoform/io/pairs.py        src/swissisoform/io/pairs.py
+cp ../src/swissisoform/io/atomic.py       src/swissisoform/io/atomic.py
 # The scan classifies variants with the pipeline's own classifier rather than a
 # second implementation: variantclass.py (stdlib only) + the contract it reads.
 # ConsequenceValidator, its pandas/pysam-backed adapter, stays out of the image.

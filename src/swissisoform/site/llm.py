@@ -507,16 +507,17 @@ def _begin_run(dry_run: bool) -> str:
 def _source_provenance(records_dir: Path) -> dict[str, Any]:
     """The evidence records' source parquet and its sha256, when it sits beside them.
 
-    The standard layout is ``data/output/{run}/llm_evidence/`` next to
-    ``data/output/{run}/all_paired.parquet``; anything else records the records
-    path alone rather than guessing.
+    The standard layout is ``data/output/{run}/llm_evidence/`` next to the run's
+    paired table (``pairs.parquet``, or a legacy ``all_paired.parquet``); anything
+    else records the records path alone rather than guessing.
     """
+    from swissisoform.io.pairs import paired_file
     from swissisoform.setup._common import rel_to_root, sha256_file
 
     records_dir = Path(records_dir).resolve()
     out: dict[str, Any] = {"records": rel_to_root(records_dir)}
-    parquet = records_dir.parent / "all_paired.parquet"
-    if parquet.is_file():
+    parquet = paired_file(records_dir.parent)
+    if parquet is not None:
         out["source_parquet"] = rel_to_root(parquet)
         out["source_parquet_sha256"] = sha256_file(parquet)
     return out

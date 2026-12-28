@@ -172,15 +172,16 @@ def columns_from_table(table: Any) -> OrfColumns | None:
 
 
 def load_index_from_paired(path: str | Path, *, version: str = "") -> OrfIndex:
-    """Build an index directly from a run's ``all_paired.parquet``.
+    """Build an index directly from a run's paired table (``pairs.parquet`` or a directory).
 
     Only for local checks and tests, and it carries **no CDS** — that is derived
-    from the genome by the builder, not present in ``all_paired.parquet``. Column
-    projection is mandatory: the full-catalogue file is 2.09 GB in a single row
-    group, so an unprojected read materialises all of it.
+    from the genome by the builder, not present in the paired table. Column
+    projection is mandatory: a legacy full-catalogue ``all_paired.parquet`` is
+    2.09 GB in a single row group, so an unprojected read materialises all of it.
     """
-    import pyarrow.parquet as pq
+    from swissisoform.io.pairs import load_paired_table, paired_column_names
 
-    path = Path(path)
-    table = pq.read_table(path, columns=_present(path, INDEX_COLUMNS + OPTIONAL_COLUMNS))
+    available = set(paired_column_names(path))
+    wanted = [c for c in INDEX_COLUMNS + OPTIONAL_COLUMNS if c in available]
+    table = load_paired_table(path, wanted)
     return OrfIndex.from_records(table.to_pylist(), version=version)

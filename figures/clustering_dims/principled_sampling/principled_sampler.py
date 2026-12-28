@@ -330,7 +330,7 @@ def load_anchors() -> set[str]:
 def main() -> None:
     """Run the sampler and write the exploratory read-out."""
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--parquet", default=None, help="all_paired.parquet path or glob")
+    ap.add_argument("--parquet", default=None, help="pairs.parquet path or glob")
     ap.add_argument(
         "--n",
         type=int,
