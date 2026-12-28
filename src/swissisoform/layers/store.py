@@ -24,6 +24,7 @@ Every write goes through ``io.atomic.atomic_write``.
 
 from __future__ import annotations
 
+import bisect
 import json
 import shutil
 from collections.abc import Callable, Iterable
@@ -101,6 +102,7 @@ class LayerStore:
         self._parts: dict[tuple[str, str], list[Path]] = {}
         self._tables: dict[Path, pa.Table] = {}
         self._keys: dict[Path, frozenset] = {}
+        self._groups: dict[Path, tuple[pq.ParquetFile, list[tuple[str, str] | None]]] = {}
 
     # ── writing ─────────────────────────────────────────────────────────────
 
@@ -115,6 +117,7 @@ class LayerStore:
         self._parts.pop((path.parent.parent.name, path.parent.name), None)
         self._tables.pop(path, None)
         self._keys.pop(path, None)
+        self._groups.pop(path, None)
 
     def write_rows(self, module: str, layer: str, part: str, rows: pd.DataFrame) -> None:
         """Feature / Variant / Scalar rows for one unit; ``rows`` has a ``key`` column."""
@@ -224,6 +227,45 @@ class LayerStore:
             got = self._tables[path] = pq.read_table(path)
         return got
 
+    def _key_ranges(self, path: Path) -> tuple[pq.ParquetFile, list[tuple[str, str] | None]]:
+        """A part's file and each row group's ``(min, max)`` key; None where not recorded."""
+        got = self._groups.get(path)
+        if got is None:
+            pf = pq.ParquetFile(path)
+            meta = pf.metadata
+            ranges: list[tuple[str, str] | None] = []
+            for i in range(meta.num_row_groups):
+                rg = meta.row_group(i)
+                col = next(
+                    (
+                        rg.column(j)
+                        for j in range(rg.num_columns)
+                        if rg.column(j).path_in_schema == "key"
+                    ),
+                    None,
+                )
+                st = col.statistics if col is not None else None
+                ranges.append((st.min, st.max) if st is not None and st.has_min_max else None)
+            got = self._groups[path] = (pf, ranges)
+        return got
+
+    def _keyed_groups(self, path: Path, wanted: set[str]) -> pa.Table | None:
+        """*wanted*'s rows of a consolidated part, reading only the row groups that hold them.
+
+        A consolidated part is sorted by key in small row groups, so each group's
+        key statistics say whether it can hold a key. None when the part is not
+        worth it (one row group, or already read whole) and should be read whole.
+        """
+        if path.stem != CONSOLIDATED_PART or path in self._tables:
+            return None
+        pf, ranges = self._key_ranges(path)
+        if len(ranges) < 2:
+            return None
+        keys = sorted(wanted)
+        groups = [i for i, r in enumerate(ranges) if r is None or _any_in(keys, *r)]
+        table = pf.read_row_groups(groups) if groups else pf.schema_arrow.empty_table()
+        return table.filter(pc.is_in(table["key"], value_set=pa.array(keys)))
+
     def _part_keys(self, path: Path) -> frozenset:
         got = self._keys.get(path)
         if got is None:
@@ -254,6 +296,8 @@ class LayerStore:
         for f in files:
             if wanted is None:
                 tables.append(self._table(f))
+            elif (keyed := self._keyed_groups(f, wanted)) is not None:
+                tables.append(keyed)
             elif wanted & self._part_keys(f):
                 t = self._table(f)
                 tables.append(t.filter(pc.is_in(t["key"], value_set=pa.array(sorted(wanted)))))
@@ -498,6 +542,12 @@ class LayerStore:
         text = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
         atomic_write(Path(out) / MANIFEST, lambda tmp: tmp.write_text(text))
         return manifest
+
+
+def _any_in(keys: list[str], low: str, high: str) -> bool:
+    """Whether sorted *keys* holds one within ``[low, high]``."""
+    i = bisect.bisect_left(keys, low)
+    return i < len(keys) and keys[i] <= high
 
 
 def _shape(table: pa.Table) -> str:
