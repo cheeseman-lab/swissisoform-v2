@@ -4,9 +4,10 @@ A rigid block is a set of residues whose relative placement the model is
 confident about: each residue clears a pLDDT floor, and the block is a community
 of the graph whose edges join residue pairs with low PAE (Croll's
 ``pae_to_domains``, networkx variant). Modularity splits even a fully rigid
-protein, so communities whose mean PAE to each other is below the edge cutoff
-are merged back: blocks stay apart only where the model is unsure how they are
-arranged. A community can also be a chain of residues each confident only
+protein, so communities are merged back by average linkage while their mean
+PAE to each other stays below the edge cutoff: blocks stay apart only where the
+model is unsure how they are arranged, and a linker confident about two domains
+cannot join them. A community can also be a chain of residues each confident only
 about its sequence neighbours (a band along the PAE diagonal, typical of long
 helices and linkers with middling pLDDT); a block whose mean internal PAE is not
 below ``block_pae_max`` is dropped as not rigid. A superposition spanning two
@@ -102,23 +103,37 @@ def rigid_blocks(
 def _merge_confident(
     communities: list[list[int]], sym: np.ndarray, edge_max: float
 ) -> list[list[int]]:
-    """Union communities whose mean symmetrised PAE to each other is below *edge_max*."""
-    parent = list(range(len(communities)))
+    """Average-linkage merge of communities while their mean PAE stays below *edge_max*.
 
-    def root(a: int) -> int:
-        while parent[a] != a:
-            parent[a] = parent[parent[a]]
-            a = parent[a]
-        return a
-
-    for a in range(len(communities)):
-        for b in range(a + 1, len(communities)):
-            if sym[np.ix_(communities[a], communities[b])].mean() < edge_max:
-                parent[root(a)] = root(b)
-    groups: dict[int, list[int]] = {}
-    for k, c in enumerate(communities):
-        groups.setdefault(root(k), []).extend(c)
-    return list(groups.values())
+    Each step joins the two current groups with the lowest mean symmetrised PAE
+    between them and recomputes against the merged group, so A and B are never
+    joined through a linker confident about each: (A + linker) vs B averages in
+    the high A-B PAE.
+    """
+    groups = [list(c) for c in communities]
+    n = len(groups)
+    if n < 2:
+        return groups
+    # Sum of PAE between every pair of groups; a merge adds rows, so means stay exact.
+    total = np.array(
+        [[sym[np.ix_(groups[a], groups[b])].sum() for b in range(n)] for a in range(n)]
+    )
+    size = np.array([len(c) for c in groups], dtype=float)
+    alive = np.ones(n, dtype=bool)
+    while alive.sum() > 1:
+        mean = total / np.outer(size, size)
+        mean[~alive, :] = np.inf
+        mean[:, ~alive] = np.inf
+        np.fill_diagonal(mean, np.inf)
+        a, b = np.unravel_index(np.argmin(mean), mean.shape)
+        if mean[a, b] >= edge_max:
+            break
+        groups[a].extend(groups[b])
+        total[a, :] += total[b, :]
+        total[:, a] += total[:, b]
+        size[a] += size[b]
+        alive[b] = False
+    return [groups[k] for k in range(n) if alive[k]]
 
 
 def rigid_params(structure_cfg: Any | None) -> dict[str, Any]:

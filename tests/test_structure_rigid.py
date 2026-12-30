@@ -10,7 +10,7 @@ import pytest
 from swissisoform.layers import NO_DATA, NOT_RUN, OK, LayerStore
 from swissisoform.layers.rigid import block_runs, read_rigid, write_rigid
 from swissisoform.structure import compare as C
-from swissisoform.structure.rigid import rigid_blocks
+from swissisoform.structure.rigid import _merge_confident, rigid_blocks
 
 # ---------------------------------------------------------------------------
 # rigid_blocks: one structure's pLDDT + PAE -> blocks
@@ -37,6 +37,43 @@ def test_domains_with_a_confident_interface_are_one_block() -> None:
     plddt, pae = _domains([(0, 30), (35, 65)], 65)
     pae[0:30, 35:65] = pae[35:65, 0:30] = 3.0  # placement of A against B is confident
     assert rigid_blocks(plddt, pae) == [list(range(0, 30)) + list(range(35, 65))]
+
+
+def _linked(a: int = 40, linker: int = 20, b: int = 40, *, near: float = 4.0):
+    """Domains A and B with a confident linker between them: A-L and L-B low, A-B high."""
+    n = a + linker + b
+    pae = np.full((n, n), 25.0)
+    spans = [(0, a), (a, a + linker), (a + linker, n)]
+    for lo, hi in spans:
+        pae[lo:hi, lo:hi] = 1.0
+    (a0, a1), (l0, l1), (b0, b1) = spans
+    pae[a0:a1, l0:l1] = pae[l0:l1, a0:a1] = near
+    pae[l0:l1, b0:b1] = pae[b0:b1, l0:l1] = near
+    return np.full(n, 0.9), pae, spans
+
+
+def test_a_linker_confident_about_two_domains_does_not_join_them() -> None:
+    """Reviewer's case: A+linker and linker+B pass, but A-B is high, so A and B stay apart."""
+    _, pae, spans = _linked()
+    communities = [list(range(lo, hi)) for lo, hi in spans]
+    groups = _merge_confident(communities, np.maximum(pae, pae.T), 5.0)
+    assert len(groups) == 2
+    a, b = set(communities[0]), set(communities[2])
+    assert not any(a <= set(g) and b <= set(g) for g in groups)
+
+
+def test_rigid_blocks_never_put_both_domains_in_one_block() -> None:
+    plddt, pae, spans = _linked()
+    a, b = set(range(*spans[0])), set(range(*spans[2]))
+    for blk in rigid_blocks(plddt, pae):
+        assert not (a & set(blk) and b & set(blk))
+
+
+def test_merging_is_checked_against_the_merged_group() -> None:
+    """Three mutually confident pieces still merge into one, whatever the order."""
+    pae = np.full((90, 90), 3.0)
+    communities = [list(range(0, 30)), list(range(30, 60)), list(range(60, 90))]
+    assert sorted(map(sorted, _merge_confident(communities, pae, 5.0))) == [list(range(90))]
 
 
 def test_a_rigid_protein_is_not_split_by_modularity() -> None:
