@@ -82,14 +82,24 @@ def score(site: TranslationInitiationSite, cfg: ScoringConfig) -> CriterionResul
     tm = ann.get("tm_score_shared")
     tm_str = f"{tm:.2f}" if isinstance(tm, (int, float)) else "n/a"
     hits = ann.get("shared_block_hits") or []
-    top = max(hits, key=lambda h: h.get("rmsd") or 0.0, default=None)
-    where = f" at isoform {top['pos']}-{top['end']} ({top['n']} aa)" if top else ""
+    refolded = [h for h in hits if (h.get("rmsd") or 0.0) >= cfg.p2_rmsd_shared_min]
     passed = rmsd >= cfg.p2_rmsd_shared_min
-    rel = "≥" if passed else "<"
+    coverage = (
+        f"{len(hits)} shared block(s) covering {covered} aa ({frac:.0%} of {n}); TM-score {tm_str}"
+    )
+    if refolded:
+        where = ", ".join(
+            f"isoform {h['pos']}-{h['end']} ({h['rmsd']:.2f} Å, {h['n']} aa)" for h in refolded
+        )
+        return CriterionResult(
+            _NAME,
+            passed,
+            f"{len(refolded)} of {len(hits)} shared rigid block(s) refold "
+            f"(Cα RMSD ≥ {cfg.p2_rmsd_shared_min} Å): {where}; {coverage}",
+        )
     return CriterionResult(
         _NAME,
         passed,
-        f"largest rigid-block Cα RMSD {rmsd:.2f} Å{where} ({rel} {cfg.p2_rmsd_shared_min} Å "
-        f"threshold); {ann.get('shared_n_blocks')} shared block(s) covering {covered} aa "
-        f"({frac:.0%} of {n}); TM-score {tm_str}",
+        f"no shared rigid block refolds: largest Cα RMSD {rmsd:.2f} Å "
+        f"(< {cfg.p2_rmsd_shared_min} Å threshold); {coverage}",
     )

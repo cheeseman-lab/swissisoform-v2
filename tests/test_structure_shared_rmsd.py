@@ -338,14 +338,35 @@ class TestF7Score:
     def test_high_confidence_over_threshold_is_true(self):
         r = p2_shared_rmsd.score(_FakeSite(_struct_ann(rmsd_shared_block=3.0)), self.cfg)
         assert r.value is True
-        assert "RMSD 3.00" in r.reason and "isoform 10-60" in r.reason
+        assert "1 of 2 shared rigid block(s) refold" in r.reason
+        assert "isoform 10-60 (3.00 Å, 50 aa)" in r.reason
+        assert "70-115" not in r.reason  # the block under the cutoff is not named
+
+    def test_every_refolded_block_is_named(self):
+        hits = [
+            {"pos": 10, "end": 60, "n": 50, "rmsd": 2.6},
+            {"pos": 70, "end": 115, "n": 46, "rmsd": 2.1},
+            {"pos": 120, "end": 160, "n": 41, "rmsd": 0.4},
+        ]
+        ann = _struct_ann(rmsd_shared_block=2.6, shared_block_hits=hits, shared_n_blocks=3)
+        r = p2_shared_rmsd.score(_FakeSite(ann), self.cfg)
+        assert r.value is True and "2 of 3 shared rigid block(s) refold" in r.reason
+        assert "isoform 10-60 (2.60 Å" in r.reason and "isoform 70-115 (2.10 Å" in r.reason
+        assert "120-160" not in r.reason
 
     def test_high_confidence_under_threshold_is_false(self):
-        r = p2_shared_rmsd.score(_FakeSite(_struct_ann(rmsd_shared_block=0.8)), self.cfg)
+        hits = [{"pos": 10, "end": 60, "n": 50, "rmsd": 0.8}]
+        ann = _struct_ann(rmsd_shared_block=0.8, shared_block_hits=hits)
+        r = p2_shared_rmsd.score(_FakeSite(ann), self.cfg)
         assert r.value is False
+        assert r.reason.startswith("no shared rigid block refolds: largest Cα RMSD 0.80 Å")
 
     def test_scores_the_block_rmsd_not_the_single_fit(self):
-        ann = _struct_ann(rmsd_shared=12.0, rmsd_shared_block=0.5)
+        ann = _struct_ann(
+            rmsd_shared=12.0,
+            rmsd_shared_block=0.5,
+            shared_block_hits=[{"pos": 10, "end": 60, "n": 50, "rmsd": 0.5}],
+        )
         assert p2_shared_rmsd.score(_FakeSite(ann), self.cfg).value is False
 
     def test_no_pae_or_no_rigid_block_is_none(self):

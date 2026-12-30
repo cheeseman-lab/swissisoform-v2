@@ -134,6 +134,22 @@ def p3_min_sse_plddt() -> float:
     return _ACTIVE_SCORING.p3_min_sse_plddt
 
 
+def label_p2_blocks(hits: Any) -> list[dict[str, Any]]:
+    """P2's shared rigid blocks, each with ``refolds``: its RMSD clears the active cutoff.
+
+    The stored hits carry no flag, so a recalibrated ``p2_rmsd_shared_min`` needs
+    no rerun; the scorer, the site and the LLM record all apply it here or in the
+    scorer, from the same config.
+    """
+    cutoff = _ACTIVE_SCORING.p2_rmsd_shared_min
+    out = []
+    for h in [] if hits is None else hits:
+        if isinstance(h, dict):
+            rmsd = h.get("rmsd")
+            out.append({**h, "refolds": rmsd is not None and rmsd >= cutoff})
+    return out
+
+
 # Sentinel headline_col for criteria whose headline is computed, not a column.
 _START_SITE_USAGE = "__start_site_usage__"
 _N_CELL_LINES_DETECTED = "__n_cell_lines_detected__"
@@ -1116,6 +1132,9 @@ CRITERIA: dict[str, dict[str, Any]] = {
             "isoform_structure_pae_diff_vs_body",
             "isoform_structure_pae_status",
         ],
+        # One row per compared block (isoform and canonical ranges, size, RMSD),
+        # labelled ``refolds`` against the active cutoff by label_p2_blocks.
+        "evidence_hits_col": "isoform_structure_shared_block_hits",
         "headline_col": "isoform_structure_rmsd_shared_block",
         "interpretation_hint": (
             "Does the retained (shared) region fold differently in the isoform vs "
@@ -1124,7 +1143,9 @@ CRITERIA: dict[str, dict[str, Any]] = {
             "pLDDT ≥ 0.70 grouped by low PAE, so a block is a set of residues whose "
             "relative placement the model is confident about. Each block both folds "
             "share is Kabsch-superposed on its own, and rmsd_shared_block is the "
-            "largest of those per-block RMSDs. A high value therefore means a "
+            "largest of those per-block RMSDs; the hits list each block, and "
+            "refolds=true marks those at or above the cutoff, so name the blocks "
+            "that refold rather than the protein as a whole. A high value therefore means a "
             "confidently predicted domain changed shape, not that two domains sit at "
             "a different angle: an arrangement the model is unsure of in either fold "
             "is never compared. shared_n_blocks and shared_block_frac say how much of "
@@ -2255,6 +2276,9 @@ def slice_criterion(isoform_record: dict[str, Any], criterion_id: str) -> dict[s
         # Replaces `hits` wholesale, so nothing above this line reaches the model
         # for P3 — see _shape_p3_hits.
         return _shape_p3_hits(sliced, raw)
+    if criterion_id == "P2_shared_structural_change":
+        sliced["hits"] = label_p2_blocks(sliced["hits"])
+        sliced["refold_cutoff_angstrom"] = _ACTIVE_SCORING.p2_rmsd_shared_min
     return sliced
 
 

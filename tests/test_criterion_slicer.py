@@ -196,3 +196,29 @@ def test_d1_slice_unchanged_for_catalog_panel() -> None:
     sl = ber.slice_criterion({"tis_id": "x", "_raw": raw}, "D1_multi_cell_line")
     assert sl["headline"] == f"detected in 1/{len(ber.CELL_LINES)} cell lines"
     assert list(sl["evidence"]) == ber.CRITERIA["D1_multi_cell_line"]["evidence_cols"]
+
+
+def test_p2_blocks_are_labelled_against_the_active_cutoff() -> None:
+    from swissisoform.config import ScoringConfig
+
+    record = {
+        "tis_id": "x",
+        "_raw": {
+            "isoform_structure_rmsd_shared_block": 2.6,
+            "isoform_structure_shared_block_hits": [
+                {"pos": 10, "end": 60, "n": 50, "rmsd": 2.6},
+                {"pos": 70, "end": 115, "n": 46, "rmsd": 0.4},
+            ],
+        },
+    }
+    try:
+        sl = ber.slice_criterion(record, "P2_shared_structural_change")
+        assert [h["refolds"] for h in sl["hits"]] == [True, False]
+        assert sl["refold_cutoff_angstrom"] == 2.0
+        # A recalibrated cutoff relabels without touching the stored hits.
+        ber.use_scoring_config(ScoringConfig(p2_rmsd_shared_min=3.0))
+        sl = ber.slice_criterion(record, "P2_shared_structural_change")
+        assert [h["refolds"] for h in sl["hits"]] == [False, False]
+        assert "refolds" not in record["_raw"]["isoform_structure_shared_block_hits"][0]
+    finally:
+        ber.use_scoring_config(None)
