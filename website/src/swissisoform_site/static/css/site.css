@@ -1202,6 +1202,9 @@
 .diff-hit-gained { background: #16a34a; }
 .diff-hit-lost { background: #b45309; }
 .diff-hit-validated { background: #0e7490; }
+/* P2 rigid blocks: a refolded block reads like a loss; a kept one stays neutral. */
+.diff-hit-refolds { background: #b45309; }
+.diff-hit-kept { background: #64748b; }
 .diff-hit-span { color: #94a3b8; font-family: ui-monospace, monospace; font-size: .75rem; margin-left: .3rem; }
 
 .diff-conf { font-size: .72rem; color: #64748b; background: #f1f5f9; border-radius: 4px;

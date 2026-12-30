@@ -1752,8 +1752,36 @@ CRITERIA_METRIC_LABELS: dict[str, dict[str, str]] = {
         "format": "float3",
     },
     # P2 — shared-region structural change (structure)
+    "isoform_structure_rmsd_shared_block": {
+        "label": "Largest rigid-block Cα RMSD",
+        "format": "angstrom",
+    },
+    "isoform_structure_shared_n_blocks": {
+        "label": "Shared rigid blocks compared",
+        "format": "int",
+    },
+    "isoform_structure_shared_block_len": {
+        "label": "Shared residues in compared blocks",
+        "format": "int",
+    },
+    "isoform_structure_shared_block_frac": {
+        "label": "Shared region in compared blocks",
+        "format": "percent",
+    },
+    "isoform_structure_shared_block_frac_isoform": {
+        "label": "Shared region in a rigid block (isoform fold)",
+        "format": "percent",
+    },
+    "isoform_structure_shared_block_frac_canonical": {
+        "label": "Shared region in a rigid block (canonical fold)",
+        "format": "percent",
+    },
+    "isoform_structure_rmsd_shared_block_status": {
+        "label": "Rigid-block RMSD status",
+        "format": "str",
+    },
     "isoform_structure_rmsd_shared": {
-        "label": "Shared-region Cα RMSD",
+        "label": "Single-fit shared-region Cα RMSD (context)",
         "format": "angstrom",
     },
     "isoform_structure_tm_score_shared": {

@@ -390,3 +390,61 @@ def test_separate_orf_with_a_shared_region_is_not_called_orf() -> None:
     partial = SimpleNamespace(orf_type="uoorf", diff_space="isoform", diff_end=20, isoform_len=60)
     assert not has_shared_region(whole) and _region_noun(whole) == "ORF"
     assert has_shared_region(partial) and _region_noun(partial) == "differential region"
+
+
+# ── P2: rigid blocks, each labelled against the active cutoff ─────────────
+
+
+def _p2_raw(**over):
+    raw = {
+        "isoform_structure_rmsd_shared_block_status": "ok",
+        "isoform_structure_rmsd_shared_block": 2.6,
+        "isoform_structure_shared_n_blocks": 2,
+        "isoform_structure_shared_block_frac": 0.8,
+        "isoform_structure_shared_block_frac_isoform": 0.85,
+        "isoform_structure_shared_block_frac_canonical": 0.9,
+        "isoform_structure_rmsd_shared": 9.0,
+        "isoform_structure_shared_block_hits": [
+            {"pos": 10, "end": 60, "canonical_pos": 30, "canonical_end": 80, "n": 50,
+             "rmsd": 2.6},
+            {"pos": 70, "end": 115, "canonical_pos": 90, "canonical_end": 135, "n": 46,
+             "rmsd": 0.4},
+        ],
+    }
+    raw.update(over)
+    return raw
+
+
+def test_p2_drives_on_the_block_rmsd_and_labels_each_block() -> None:
+    rows = _rows_for(_p2_raw(), "P2_shared_structural_change")
+    assert rows["Largest rigid-block Cα RMSD"]["hot"]
+    assert not rows["Single-fit shared RMSD (context)"]["hot"]
+
+    from swissisoform_site.data import criterion_evidence_for
+
+    sec = criterion_evidence_for(_Iso(_p2_raw()))["P2_shared_structural_change"]["sections"][0]
+    assert [h["kind"] for h in sec["hits"]] == ["refolds", "kept"]
+    assert sec["hits"][0]["name"] == "isoform 10–60 · canonical 30–80"
+    assert "1 of 2 here" in sec["subtitle"] and "≥ 2 Å" in sec["subtitle"]
+
+
+def test_p2_labels_follow_a_recalibrated_cutoff() -> None:
+    from swissisoform_site.data import criterion_evidence_for
+
+    from swissisoform.config import ScoringConfig
+    from swissisoform.site import evidence as ev
+
+    try:
+        ev.use_scoring_config(ScoringConfig(p2_rmsd_shared_min=3.0))
+        sec = criterion_evidence_for(_Iso(_p2_raw()))["P2_shared_structural_change"]
+        assert [h["kind"] for h in sec["sections"][0]["hits"]] == ["kept", "kept"]
+    finally:
+        ev.use_scoring_config(None)
+
+
+def test_p2_without_pae_says_why() -> None:
+    from swissisoform_site.data import criterion_evidence_for
+
+    raw = {"isoform_structure_rmsd_shared_block_status": "no_pae"}
+    sec = criterion_evidence_for(_Iso(raw))["P2_shared_structural_change"]["sections"][0]
+    assert sec["subtitle"] == "not evaluable — a fold has no PAE, so no rigid blocks"
