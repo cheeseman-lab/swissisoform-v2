@@ -269,10 +269,8 @@ def criterion_rows(
                     f"Distribution cut {seed.config_field}={cand.cutoff:.6g} "
                     f"({cand.cutoff_source}{pct}); not applied."
                 )
-        # A citation needs one number. An either-or criterion has no single one,
-        # so it gets none rather than an arbitrary branch's.
-        metrics_ = [s.metric for s in branches if s.metric]
-        single = metrics_[0] if len(metrics_) == 1 else ""
+        headline = seeds.headline_seed(criterion_id)
+        single = headline.metric if headline else ""
         rows.append(
             {
                 "tag_id": cand_mod._slug(criterion_id),

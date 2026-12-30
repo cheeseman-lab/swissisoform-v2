@@ -478,8 +478,9 @@ def _tags_body(
             # reads as a non-sequitur beside a cutoff. Where the tag has a single
             # metric — true of every threshold tag and of the derived criteria that
             # are not either-or roll-ups — state the comparison it actually makes.
-            if tag.metric and tag.direction and tag.cutoff is not None:
-                entry["test"] = f"{tag.metric} {tag.direction} {tag.cutoff:.6g}"
+            metric, direction = tag.cited
+            if metric and direction and tag.cutoff is not None:
+                entry["test"] = f"{metric} {direction} {tag.cutoff:.6g}"
             if tag.note:
                 entry["note"] = tag.note
             if tag.criterion_id:

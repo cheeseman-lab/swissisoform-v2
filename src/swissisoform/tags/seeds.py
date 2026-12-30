@@ -214,6 +214,17 @@ def seeds_for_criterion(criterion_id: str) -> tuple[CriterionSeed, ...]:
     return tuple(s for s in CRITERION_SEEDS if s.criterion_id == criterion_id)
 
 
+def headline_seed(criterion_id: str) -> CriterionSeed | None:
+    """The criterion's one headline metric, or None for an either-or criterion.
+
+    A citation needs one number; an either-or criterion (M1, S2) has no single
+    one, so it gets none rather than an arbitrary branch's. The registry builder
+    records it and the evaluator cites it, so both read this one rule.
+    """
+    with_metric = [s for s in seeds_for_criterion(criterion_id) if s.metric]
+    return with_metric[0] if len(with_metric) == 1 else None
+
+
 # ---------------------------------------------------------------------------
 # Cutoff anchors — real zero-points, preferred over any percentile
 # ---------------------------------------------------------------------------
