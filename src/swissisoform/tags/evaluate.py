@@ -125,14 +125,17 @@ def _derived_state(
 ) -> tuple[pd.Series, pd.Series]:
     """``(state, citation)`` for a derived tag, by calling its criterion's scorer.
 
-    The citation is the tag's headline metric where it has exactly one. Either-or
-    criteria (M1 over two inputs, S2 over three) have no single number, so they
-    get none rather than an arbitrary branch's — their ``reason`` string, which
-    names whichever branch decided, already travels in ``isoform_scoring_reasons``.
+    The citation is the criterion's headline metric as the code defines it
+    (``Tag.cited``), not the registry row's frozen copy, so it is always the number
+    the scorer judged. Either-or criteria (M1 over two inputs, S2 over three) have
+    no single number, so they get none rather than an arbitrary branch's — their
+    ``reason`` string, which names whichever branch decided, already travels in
+    ``isoform_scoring_reasons``.
     """
     values = [derived_tags.score_criterion(tag.criterion_id, site, cfg).value for site in sites]
     state = pd.array([pd.NA if v is None else bool(v) for v in values], dtype=STATE_DTYPE)
-    citation = None if not tag.metric else metrics.resolve(tag.metric, df)
+    metric, _ = tag.cited
+    citation = None if not metric else metrics.resolve(metric, df)
     return (
         pd.Series(state, index=df.index),
         pd.Series(np.full(len(df), np.nan), index=df.index)
@@ -153,7 +156,8 @@ def effective_scoring(reg: TagRegistry, base: ScoringConfig) -> ScoringConfig:
 
     **Overrides are partial, deliberately.** A criterion may consult several
     thresholds while the sweep only ever cuts its headline metric — P2 also reads
-    ``p2_min_shared_len`` and ``p2_plddt_min``, P3 also reads ``p3_min_sse_plddt``.
+    ``p2_min_shared_len`` and ``p2_block_frac_min``, P3 also reads
+    ``p3_min_sse_plddt``.
     Those are *gates*, not the criterion's cutoff, and calibrating a gate against
     the distribution of the quantity it does not gate would be meaningless. They
     stay at their ``base`` values under every registry version.

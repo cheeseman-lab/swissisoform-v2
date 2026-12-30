@@ -437,6 +437,55 @@ class TestDerived:
         states, _ = tag_eval.fire(df, [_site()], reg)
         assert states["l1"].isna().all()
 
+    def test_derived_tag_cites_the_criterions_headline_not_the_frozen_metric(self):
+        """v4 froze P2's metric as the single-fit RMSD; the scorer now judges blocks."""
+        site = _site()
+        site.isoform_annotations["structure"] = {
+            "status": "ok",
+            "rmsd_shared_status": "ok",
+            "rmsd_shared": 9.0,
+            "rmsd_shared_block_status": "ok",
+            "rmsd_shared_block": 2.5,
+            "shared_region_len": 120,
+            "shared_block_len": 100,
+            "shared_block_frac": 0.83,
+            "shared_n_blocks": 1,
+            "shared_block_hits": [{"pos": 1, "end": 100, "n": 100, "rmsd": 2.5}],
+        }
+        df = _frame(
+            ["truncated"],
+            isoform_structure_rmsd_shared=[9.0],
+            isoform_structure_rmsd_shared_block=[2.5],
+        )
+        reg = _registry(
+            _row(
+                tag_id="p2",
+                category="P",
+                axis="F",
+                kind=reg_mod.KIND_DERIVED,
+                criterion_id="P2_shared_structural_change",
+                metric="isoform_structure_rmsd_shared",
+                cutoff=2.0,
+            )
+        )
+        states, citations = tag_eval.fire(df, [site], reg)
+        assert bool(states["p2"].iloc[0]) is True
+        assert citations["p2"].iloc[0] == 2.5
+        assert reg.tags[0].cited == ("isoform_structure_rmsd_shared_block", ">=")
+
+    def test_against_v4_only_p2s_citation_moves(self):
+        """The other fifteen derived tags cite what v4 recorded (or nothing)."""
+        try:
+            v4 = reg_mod.load("v4")
+        except reg_mod.TagRegistryError:
+            pytest.skip("v4 tag registry not provisioned")
+        moved = {
+            t.criterion_id
+            for t in v4.tags
+            if t.kind == reg_mod.KIND_DERIVED and t.cited[0] != (t.metric or "")
+        }
+        assert moved == {"P2_shared_structural_change"}
+
     def test_derived_tag_scores_at_the_scoring_config_not_the_registry(self, caplog):
         """A derived tag equals its criterion: a registry override is reported, not applied.
 

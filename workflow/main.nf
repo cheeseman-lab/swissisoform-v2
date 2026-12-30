@@ -8,7 +8,7 @@
  *   CATALOG ─► protein chunks, peptide chunks, gene shards
  *     ├─► per protein chunk: BIOPHYSICS, MOTIFS, STABILITY, LOCALIZATION, SIGNALP, TARGETP, DOMAINS ─┐
  *     ├─► per protein chunk: GPU_CACHED ─► ESMC (GPU) ─► SAE (GPU) ─► GPU_CHUNK ──────────────────────┼─► PROT_ANNOT (per chunk)
- *     │                                  └► FOLD (GPU) ─┴► SSE ───────────────────────────────────────┤
+ *     │                                  └► FOLD (GPU) ─┴► SSE, RIGID ────────────────────────────────┤
  *     ├─► MASSSPEC_SEARCH (peptide chunk × dataset) ─► MASSSPEC_COLLECT ─────────────────────────────┘
  *     └─► per shard: VARIANTS, INITIATION, CONSERVATION, CONSERVATIONFRAME ─► COMPARE (per shard) ─► COLLECT
  *                                                    every chunk's GPU_CHUNK ─► GPU_ALL ─┘
@@ -353,6 +353,31 @@ process SSE {
 }
 
 
+// Rigid blocks (pLDDT floor + PAE communities) of the folded proteins of one protein chunk.
+process RIGID {
+    tag "${chunk.baseName}"
+    label 'step'
+
+    input:
+    tuple val(i), path(chunk), path(catalog), val(rerun), path(cached), path(fold, stageAs: 'fold/*')
+
+    output:
+    tuple val(i), path("rigid_${chunk.baseName}")
+
+    script:
+    def folds = fold ? 'fold/*' : ''
+    """
+    swissiso gpu merge --out gpu --fold ${cached} ${folds}
+    SWISSISO_GPU_CACHE=\$PWD/gpu swissiso rigid --catalog ${catalog} --proteins ${chunk} --out rigid_${chunk.baseName}
+    """
+
+    stub:
+    """
+    mkdir rigid_${chunk.baseName}
+    """
+}
+
+
 process MASSSPEC_SEARCH {
     tag "${dataset} chunk ${chunk}"
     label 'massspec'
@@ -399,13 +424,13 @@ process MASSSPEC_COLLECT {
 }
 
 
-// One row per protein of a chunk, from its module, SSE, mass-spec and GPU layers.
+// One row per protein of a chunk, from its module, SSE, rigid-block, mass-spec and GPU layers.
 process PROT_ANNOT {
     tag "chunk ${chunk}"
     label 'step'
 
     input:
-    tuple val(chunk), path(steps, stageAs: 'steps/*'), path(sse, stageAs: 'sse/*'), path(gpu), path(catalog), path(massspec)
+    tuple val(chunk), path(steps, stageAs: 'steps/*'), path(sse, stageAs: 'sse/*'), path(rigid, stageAs: 'rigid/*'), path(gpu), path(catalog), path(massspec)
 
     output:
     path "prot_annot_${chunk}.parquet"
@@ -413,7 +438,7 @@ process PROT_ANNOT {
     script:
     """
     SWISSISO_GPU_CACHE=\$PWD/${gpu} swissiso prot-annot --catalog ${catalog} --chunk ${chunk} \\
-        --layers steps/* sse/* --massspec ${massspec} --out prot_annot_${chunk}.parquet
+        --layers steps/* sse/* rigid/* --massspec ${massspec} --out prot_annot_${chunk}.parquet
     """
 
     stub:
@@ -429,7 +454,7 @@ process COMPARE {
     publishDir "${params.outdir}", mode: 'copy'
 
     input:
-    tuple val(shard), path(shard_results, stageAs: 'shard_results/*'), path(catalog), path(sse, stageAs: 'sse/*'), path(prot_annot, stageAs: 'prot_annot/*'), path(massspec), path(gpu)
+    tuple val(shard), path(shard_results, stageAs: 'shard_results/*'), path(catalog), path(sse, stageAs: 'sse/*'), path(rigid, stageAs: 'rigid/*'), path(prot_annot, stageAs: 'prot_annot/*'), path(massspec), path(gpu)
 
     output:
     path "${params.campaign}_shard_${shard}"
@@ -437,7 +462,7 @@ process COMPARE {
     script:
     """
     SWISSISO_GPU_CACHE=\$PWD/gpu swissiso compare --catalog ${catalog} --shard ${shard} \\
-        --layers shard_results/* sse/* --prot-annot prot_annot/* \\
+        --layers shard_results/* sse/* rigid/* --prot-annot prot_annot/* \\
         --massspec ${massspec} --out ${params.campaign}_shard_${shard}
     """
 
@@ -539,6 +564,9 @@ workflow {
     sse_units = SSE(chunks.map { c, i -> tuple(i, c) }.join(cached).join(fold)
             .map { i, c, r, n, f -> tuple(i, chunkFasta(c, i), c, token('sse'), r, f) })
     sse_results = sse_units.map { it[1] }.collect().ifEmpty([])
+    rigid_units = RIGID(chunks.map { c, i -> tuple(i, c) }.join(cached).join(fold)
+            .map { i, c, r, n, f -> tuple(i, chunkFasta(c, i), c, token('rigid'), r, f) })
+    rigid_results = rigid_units.map { it[1] }.collect().ifEmpty([])
 
     // ── Shard modules: none reads a GPU cache, so all start with the catalog ──
     shards = catalog.flatMap { c -> (0..<catalogMeta(c).n_shards).collect { k -> tuple(c, k) } }
@@ -559,17 +587,17 @@ workflow {
     }
     massspec = MASSSPEC_COLLECT(MASSSPEC_SEARCH(search_units).collect().ifEmpty([]), catalog)
 
-    // ── prot_annot per protein chunk, once that chunk's module, SSE and GPU layers exist ──
+    // ── prot_annot per protein chunk, once that chunk's module, SSE, rigid and GPU layers exist ──
     prot_annot = PROT_ANNOT(
-        protein_results.join(sse_units).join(gpu_chunks).combine(catalog).combine(massspec)
+        protein_results.join(sse_units).join(rigid_units).join(gpu_chunks).combine(catalog).combine(massspec)
     ).collect()
 
     // ── Compare per shard, then collect prot_annot.parquet and all_paired.parquet ──
     compared = COMPARE(
-        shard_results.combine(catalog).combine(sse_results.map { [it] })
+        shard_results.combine(catalog).combine(sse_results.map { [it] }).combine(rigid_results.map { [it] })
             .combine(prot_annot.map { [it] }).combine(massspec)
             .combine(GPU_ALL(gpu_chunks.map { it[1] }.collect()))   // compare reads the esmc, sae and fold layers
     )
     COLLECT(catalog, compared.collect().ifEmpty([]), prot_annot)
-    LAYERS(protein_units.map { it[1] }.mix(shard_units.map { it[1] }, sse_units.map { it[1] }, massspec).collect())
+    LAYERS(protein_units.map { it[1] }.mix(shard_units.map { it[1] }, sse_units.map { it[1] }, rigid_units.map { it[1] }, massspec).collect())
 }

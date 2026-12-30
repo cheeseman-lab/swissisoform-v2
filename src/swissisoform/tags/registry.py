@@ -206,6 +206,21 @@ class Tag:
         return stratum_label(self.label, orf_type)
 
     @property
+    def cited(self) -> tuple[str, str]:
+        """``(metric, direction)`` behind this tag's citation; ``("", "")`` for none.
+
+        A derived tag cites its criterion's headline metric as the code defines it
+        today (``seeds.headline_seed``), not the copy frozen into the registry row:
+        its state comes from the live scorer, so its number must too.
+        """
+        if self.kind == KIND_DERIVED:
+            from swissisoform.tags.seeds import headline_seed
+
+            seed = headline_seed(self.criterion_id)
+            return (seed.metric or "", seed.direction) if seed else ("", "")
+        return self.metric, self.direction
+
+    @property
     def test(self) -> str:
         """One-line plain-English statement of what fires this tag."""
         if self.kind == KIND_LLM:

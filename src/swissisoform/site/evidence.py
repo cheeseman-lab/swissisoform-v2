@@ -134,6 +134,22 @@ def p3_min_sse_plddt() -> float:
     return _ACTIVE_SCORING.p3_min_sse_plddt
 
 
+def label_p2_blocks(hits: Any) -> list[dict[str, Any]]:
+    """P2's shared rigid blocks, each with ``refolds``: its RMSD clears the active cutoff.
+
+    The stored hits carry no flag, so a recalibrated ``p2_rmsd_shared_min`` needs
+    no rerun; the scorer, the site and the LLM record all apply it here or in the
+    scorer, from the same config.
+    """
+    cutoff = _ACTIVE_SCORING.p2_rmsd_shared_min
+    out = []
+    for h in [] if hits is None else hits:
+        if isinstance(h, dict):
+            rmsd = h.get("rmsd")
+            out.append({**h, "refolds": rmsd is not None and rmsd >= cutoff})
+    return out
+
+
 # Sentinel headline_col for criteria whose headline is computed, not a column.
 _START_SITE_USAGE = "__start_site_usage__"
 _N_CELL_LINES_DETECTED = "__n_cell_lines_detected__"
@@ -1095,6 +1111,13 @@ CRITERIA: dict[str, dict[str, Any]] = {
         "label": "Core Fold Perturbation",
         "short_label": "Shared RMSD",
         "evidence_cols": [
+            "isoform_structure_rmsd_shared_block",
+            "isoform_structure_shared_n_blocks",
+            "isoform_structure_shared_block_len",
+            "isoform_structure_shared_block_frac",
+            "isoform_structure_shared_block_frac_isoform",
+            "isoform_structure_shared_block_frac_canonical",
+            "isoform_structure_rmsd_shared_block_status",
             "isoform_structure_rmsd_shared",
             "isoform_structure_tm_score_shared",
             "isoform_structure_shared_region_len",
@@ -1109,30 +1132,34 @@ CRITERIA: dict[str, dict[str, Any]] = {
             "isoform_structure_pae_diff_vs_body",
             "isoform_structure_pae_status",
         ],
-        "headline_col": "isoform_structure_rmsd_shared",
+        # One row per compared block (isoform and canonical ranges, size, RMSD),
+        # labelled ``refolds`` against the active cutoff by label_p2_blocks.
+        "evidence_hits_col": "isoform_structure_shared_block_hits",
+        "headline_col": "isoform_structure_rmsd_shared_block",
         "interpretation_hint": (
             "Does the retained (shared) region fold differently in the isoform vs "
-            "the canonical protein? The shared region is identical in sequence, so a "
-            "high Cα RMSD (Kabsch-superposed on the shared residues only) is "
-            "CONSISTENT WITH the extension/truncation reorganizing how that region "
-            "folds. TM-score is a length-normalized companion. "
-            "CONFIDENCE GATE — a high RMSD is NOT on its own evidence of refolding. "
-            "The common cause is ESMFold placing a poorly-determined region "
-            "differently between two low-confidence models, which is placement/"
-            "orientation uncertainty, not a conformational change. Before calling it "
-            "a real refold, check the fold-confidence metrics carried here and in the "
-            "Fold Confidence member of this same category: global pTM (ptm_isoform / "
-            "ptm_canonical), shared-region pLDDT (plddt_shared_mean_isoform / "
-            "plddt_shared_mean_canonical), and the PAE (pae_status, plus the block "
-            "means where this record carries them). If pTM ≲ 0.50, OR either shared pLDDT < "
-            "0.70, OR PAE is high, treat the RMSD as an artifact of low confidence: "
-            "state it as an unresolved hypothesis at most, and never make it the "
-            "headline or say the isoform 'remodels'/'reorganizes'/'destabilizes' the "
-            "core. Always cite the pTM alongside any RMSD claim, and read rmsd_shared "
-            "against rmsd_global rather than in isolation. "
-            "Only scored when both structures are confidently folded (min "
-            "shared-region pLDDT ≥ 0.70); uORF/altORF isoforms have no shared region "
-            "and are not evaluable."
+            "the canonical protein? The shared region is identical in sequence. Each "
+            "fold is first split, on its own, into rigid blocks: residues with "
+            "pLDDT ≥ 0.70 grouped by low PAE, so a block is a set of residues whose "
+            "relative placement the model is confident about. Each block both folds "
+            "share is Kabsch-superposed on its own, and rmsd_shared_block is the "
+            "largest of those per-block RMSDs; the hits list each block, and "
+            "refolds=true marks those at or above the cutoff, so name the blocks "
+            "that refold rather than the protein as a whole. A high value therefore means a "
+            "confidently predicted domain changed shape, not that two domains sit at "
+            "a different angle: an arrangement the model is unsure of in either fold "
+            "is never compared. shared_n_blocks and shared_block_frac say how much of "
+            "the shared region was compared. shared_block_frac_isoform and "
+            "shared_block_frac_canonical give each fold's own fraction in a block; a "
+            "large gap between them means part of the region is confident in one fold "
+            "only, which can itself reflect a change but is not scored by P2. "
+            "rmsd_shared is the older single fit over the whole shared region and "
+            "mostly reflects domain placement; read it only as context. Always cite "
+            "pTM (ptm_isoform / ptm_canonical) alongside any RMSD claim, and never "
+            "say the isoform 'remodels' the core on a value that was not scored. "
+            "Only scored when both folds have PAE and the compared blocks cover at "
+            "least half the shared region (otherwise not evaluable); uORF/altORF isoforms have "
+            "no shared region and are not evaluable."
         ),
     },
     # S2/S3 are first-class scored criteria whose evidence is nested (a biophysics
@@ -1725,8 +1752,36 @@ CRITERIA_METRIC_LABELS: dict[str, dict[str, str]] = {
         "format": "float3",
     },
     # P2 — shared-region structural change (structure)
+    "isoform_structure_rmsd_shared_block": {
+        "label": "Largest rigid-block Cα RMSD",
+        "format": "angstrom",
+    },
+    "isoform_structure_shared_n_blocks": {
+        "label": "Shared rigid blocks compared",
+        "format": "int",
+    },
+    "isoform_structure_shared_block_len": {
+        "label": "Shared residues in compared blocks",
+        "format": "int",
+    },
+    "isoform_structure_shared_block_frac": {
+        "label": "Shared region in compared blocks",
+        "format": "percent",
+    },
+    "isoform_structure_shared_block_frac_isoform": {
+        "label": "Shared region in a rigid block (isoform fold)",
+        "format": "percent",
+    },
+    "isoform_structure_shared_block_frac_canonical": {
+        "label": "Shared region in a rigid block (canonical fold)",
+        "format": "percent",
+    },
+    "isoform_structure_rmsd_shared_block_status": {
+        "label": "Rigid-block RMSD status",
+        "format": "str",
+    },
     "isoform_structure_rmsd_shared": {
-        "label": "Shared-region Cα RMSD",
+        "label": "Single-fit shared-region Cα RMSD (context)",
         "format": "angstrom",
     },
     "isoform_structure_tm_score_shared": {
@@ -2249,6 +2304,9 @@ def slice_criterion(isoform_record: dict[str, Any], criterion_id: str) -> dict[s
         # Replaces `hits` wholesale, so nothing above this line reaches the model
         # for P3 — see _shape_p3_hits.
         return _shape_p3_hits(sliced, raw)
+    if criterion_id == "P2_shared_structural_change":
+        sliced["hits"] = label_p2_blocks(sliced["hits"])
+        sliced["refold_cutoff_angstrom"] = _ACTIVE_SCORING.p2_rmsd_shared_min
     return sliced
 
 

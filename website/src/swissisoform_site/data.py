@@ -50,6 +50,7 @@ from swissisoform.contract import ratio as _contract_ratio
 from swissisoform.site.evidence import CATEGORIES as _CATEGORIES
 from swissisoform.site.evidence import active_scoring as _active_scoring
 from swissisoform.site.evidence import expression_samples as _expression_samples
+from swissisoform.site.evidence import label_p2_blocks
 from swissisoform.site.evidence import p3_min_sse_length as _p3_min_sse_length
 from swissisoform.site.evidence import p3_min_sse_plddt as _p3_min_sse_plddt
 from swissisoform.site.evidence import use_scoring_config as _use_scoring_config
@@ -1474,7 +1475,11 @@ METRIC_GLOSSARY: dict[str, tuple[str, str]] = {
     "TM-score (iso vs canonical)": ("m-structure", "Global fold similarity (0–1) between isoform and canonical."),
     "RMSD global (Å)": ("m-structure", "Backbone RMSD between isoform and canonical folds."),
     "Extension contacts": ("m-structure", "Inter-residue contacts the unique region makes with the core."),
-    "Shared-region Cα RMSD": ("m-structure", "Backbone RMSD over the shared (identical) residues only, after superposing on them — 0 ≈ identical fold, high = the retained region refolds."),
+    "Largest rigid-block Cα RMSD": ("m-structure", "Each rigid block (residues with pLDDT ≥ 0.70 the model places confidently relative to each other, by PAE) shared by both folds is superposed on its own; this is the largest block RMSD. 0 ≈ same fold; high = a confidently folded domain changed shape. The P2 score basis."),
+    "Shared blocks compared": ("m-structure", "Number of rigid blocks both folds share, each superposed on its own."),
+    "Shared region in compared blocks": ("m-structure", "Fraction of the shared region inside a compared block. P2 is not scored below the coverage gate: a domain that loses confidence in one fold drops out, so a small remainder cannot speak for the region."),
+    "Shared region in a rigid block, each fold": ("m-structure", "Fraction of the shared region inside a rigid block of that fold alone. A large gap between the two means part of the region is confident in one fold only."),
+    "Single-fit shared RMSD (context)": ("m-structure", "Backbone RMSD after one superposition over the whole shared region. Mostly measures how domains are arranged, which the model is often unsure of; not scored."),
     "Shared-region TM-score": ("m-structure", "Length-normalized fold similarity (0–1) of the shared region between isoform and canonical."),
     "Shared region length": ("m-structure", "Number of residues shared (identical) between the isoform and canonical proteins."),
     "Shared-region pLDDT": ("m-structure", "Mean ESMFold2 confidence over the shared residues, in each protein's own fold."),
@@ -2019,24 +2024,55 @@ def criterion_evidence_for(iso) -> dict:
         }
 
     def sec_shared_rmsd():
-        # P2 — strict shared-region Cα RMSD (Kabsch-superposed on the shared
-        # residues only), the score basis, gated by shared length and pLDDT. RMSD
-        # is single-valued (it IS the comparison), so it sits in the Isoform
-        # column with no canonical side; shared pLDDT is genuinely two-sided.
-        status = g("isoform_structure_rmsd_shared_status")
+        # P2: each shared rigid block (pLDDT floor + PAE, per fold) is superposed
+        # on its own; the score basis is the largest per-block Cα RMSD. A block
+        # "refolds" at the scorer's cutoff, applied here from the active config
+        # (label_p2_blocks), never stored. The single fit over the whole shared
+        # region is context only.
+        status = g("isoform_structure_rmsd_shared_block_status")
+        cutoff = cfg.p2_rmsd_shared_min
+        blocks = label_p2_blocks(_to_record_list(g("isoform_structure_shared_block_hits")))
+        n_blocks = _maybe_int(g("isoform_structure_shared_n_blocks"))
         rows = [
             keyed(
-                "Shared-region Cα RMSD",
+                "Largest rigid-block Cα RMSD",
                 None,
-                "isoform_structure_rmsd_shared",
+                "isoform_structure_rmsd_shared_block",
                 None,
                 drives=True,
             ),
+            row("Shared blocks compared", None, n_blocks, None) if n_blocks is not None else None,
+            keyed(
+                "Shared region in compared blocks",
+                None,
+                "isoform_structure_shared_block_frac",
+                None,
+                fmt=pct,
+            ),
+            keyed(
+                "Shared region in a rigid block, each fold",
+                "isoform_structure_shared_block_frac_canonical",
+                "isoform_structure_shared_block_frac_isoform",
+                None,
+                fmt=pct,
+            ),
+            keyed("Single-fit shared RMSD (context)", None, "isoform_structure_rmsd_shared", None),
             keyed(
                 "Shared-region pLDDT",
                 "isoform_structure_plddt_shared_mean_canonical",
                 "isoform_structure_plddt_shared_mean_isoform",
             ),
+        ]
+        hits = [
+            {
+                "kind": "refolds" if b["refolds"] else "kept",
+                "name": (
+                    f"isoform {b.get('pos')}–{b.get('end')} · "
+                    f"canonical {b.get('canonical_pos')}–{b.get('canonical_end')}"
+                ),
+                "span": f"{_fmt_num(b.get('rmsd'))} Å · {b.get('n')} aa",
+            }
+            for b in blocks
         ]
         bits = []
         tm = _fmt_num(g("isoform_structure_tm_score_shared"))
@@ -2046,31 +2082,40 @@ def criterion_evidence_for(iso) -> dict:
         if n is not None:
             bits.append(f"shared region {int(n)} aa")
         gtm = _fmt_num(g("isoform_structure_tm_score"))
-        grmsd = _fmt_num(g("isoform_structure_rmsd_global"))
         if gtm is not None:
             bits.append(f"global TM-score {gtm}")
-        if grmsd is not None:
-            bits.append(f"global RMSD {grmsd} Å")
 
-        if not bits and not any(rows):
+        if not any(rows) and not hits:
             if status and status != "ok":
                 _why = {
                     "no_shared_region": "no shared region (uORF/altORF, or region too short)",
                     "unverified_alignment": "isoform/canonical alignment unverified",
                     "no_cache": "predicted structures not available",
+                    "no_pae": "a fold has no PAE, so no rigid blocks",
+                    "no_rigid_block": "no rigid block is shared by both folds",
                 }.get(status, status)
                 return {
                     "title": "Shared-region structural change",
                     "subtitle": f"not evaluable — {_why}",
                 }
             return None
-        sub = "Cα RMSD (Å) superposed on the shared residues only; TM-score is length-normalized"
+        n_refold = sum(b["refolds"] for b in blocks)
+        sub = (
+            f"each rigid block both folds share is superposed on its own; a block refolds "
+            f"at Cα RMSD ≥ {cutoff:g} Å ({n_refold} of {len(blocks)} here). Scored only when "
+            f"the compared blocks cover ≥ {cfg.p2_block_frac_min:.0%} of the shared region"
+        )
         if bits:
             sub += " · " + " · ".join(bits)
         sec = section(
-            "Shared-region structural change", "Property", _PROTEIN_SIDES, rows, subtitle=sub
+            "Shared-region structural change",
+            "Property",
+            _PROTEIN_SIDES,
+            rows,
+            subtitle=sub,
+            hits=hits,
         )
-        return sec or {"title": "Shared-region structural change", "subtitle": sub}
+        return sec or {"title": "Shared-region structural change", "subtitle": sub, "hits": hits}
 
     def sec_deeploc():
         feats = (

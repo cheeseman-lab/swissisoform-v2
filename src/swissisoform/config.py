@@ -88,11 +88,22 @@ class StructureConfig:
         backend: Folding backend (one of structure.fold.BACKENDS; 'ef2-fast' default).
         device: Compute device ('cuda' or 'cpu').
         batch_size: Number of sequences per prediction batch.
+        rigid_plddt_min: pLDDT (0-1) a residue needs to join a rigid block.
+        rigid_pae_edge_max: PAE (Å) below which two residues are joined.
+        rigid_min_block: Fewest residues in a rigid block, per structure and shared.
+        rigid_resolution: Greedy-modularity resolution of the block split.
+        rigid_block_pae_max: Mean internal PAE (Å) below which a block counts as rigid.
     """
 
     backend: str = "ef2-fast"
     device: str = "cuda"
     batch_size: int = 4
+    # Rigid blocks (structure/rigid.py): per-structure, so a change means `--rerun rigid`.
+    rigid_plddt_min: float = 0.70
+    rigid_pae_edge_max: float = 5.0
+    rigid_min_block: int = 20
+    rigid_resolution: float = 1.0
+    rigid_block_pae_max: float = 10.0
 
 
 # Filename of the per-run sidecar recording the ScoringConfig a run was scored
@@ -163,9 +174,10 @@ class ScoringConfig:
             call a significant structural change in the retained region.
         p2_min_shared_len: P2 guard — minimum shared-region length (aa) below
             which the RMSD is too noisy to score (criterion → None).
-        p2_plddt_min: P2 confidence gate — minimum of the two per-side mean
-            shared-region pLDDTs required before the RMSD is trusted (a floppy
-            low-confidence region must not read as a structural change).
+        p2_block_frac_min: P2 coverage gate — fraction of the shared region the
+            compared rigid blocks must cover (``shared_block_frac``); below it P2
+            is None. A domain that loses confidence in one fold drops out of the
+            blocks, so a False on a small remainder could hide a real change.
     """
 
     min_cell_lines: int = 3
@@ -226,7 +238,7 @@ class ScoringConfig:
     # to be picked from the genome-wide distribution (near-zero spike + tail).
     p2_rmsd_shared_min: float = 2.0  # CALIBRATE ON GENOME-WIDE RUN — provisional
     p2_min_shared_len: int = 20  # CALIBRATE ON GENOME-WIDE RUN — provisional
-    p2_plddt_min: float = 0.70  # CALIBRATE ON GENOME-WIDE RUN — provisional
+    p2_block_frac_min: float = 0.5  # CALIBRATE ON GENOME-WIDE RUN — provisional
     # P3 secondary structure in the differential region. BOTH must hold for an
     # element to count: length (a helix turn is ~3.6 residues, so 6+ is a real
     # element rather than a geometric blip) AND its own mean pLDDT — secondary
