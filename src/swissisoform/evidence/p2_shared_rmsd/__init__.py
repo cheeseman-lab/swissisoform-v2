@@ -29,10 +29,10 @@ def score(site: TranslationInitiationSite, cfg: ScoringConfig) -> CriterionResul
 
     ``True`` requires a shared rigid block whose Cα RMSD >= ``cfg.p2_rmsd_shared_min``
     (Å), with the blocks covering enough of the shared region to speak for it
-    (``shared_block_len >= cfg.p2_block_len_min`` or ``shared_block_frac >=
-    cfg.p2_block_frac_min``). Block residues already pass a per-residue pLDDT
-    floor and confident PAE in both folds, so no mean-pLDDT gate is applied. ``False`` when
-    every shared block is below threshold. Returns ``None`` (not evaluable) when:
+    (``shared_block_frac >= cfg.p2_block_frac_min``). Block residues already pass
+    a per-residue pLDDT floor and confident PAE in both folds, so no mean-pLDDT
+    gate is applied. ``False`` when every shared block is below threshold.
+    Returns ``None`` (not evaluable) when:
 
     - the structure module didn't run / cache is cold (``status`` unusable),
     - the backend produced only a uniform pLDDT fill (``uniform_plddt``),
@@ -71,13 +71,12 @@ def score(site: TranslationInitiationSite, cfg: ScoringConfig) -> CriterionResul
 
     covered = ann.get("shared_block_len") or 0
     frac = ann.get("shared_block_frac") or 0.0
-    if covered < cfg.p2_block_len_min and frac < cfg.p2_block_frac_min:
+    if frac < cfg.p2_block_frac_min:
         return CriterionResult(
             _NAME,
             None,
-            f"rigid blocks cover too little of the shared region ({covered} aa, "
-            f"{frac:.0%} of {n}; need {cfg.p2_block_len_min} aa or "
-            f"{cfg.p2_block_frac_min:.0%})",
+            f"rigid blocks cover {covered} aa ({frac:.0%}) of the {n} aa shared region; "
+            f"need {cfg.p2_block_frac_min:.0%}",
         )
 
     tm = ann.get("tm_score_shared")

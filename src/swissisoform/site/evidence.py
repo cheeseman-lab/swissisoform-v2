@@ -1099,6 +1099,8 @@ CRITERIA: dict[str, dict[str, Any]] = {
             "isoform_structure_shared_n_blocks",
             "isoform_structure_shared_block_len",
             "isoform_structure_shared_block_frac",
+            "isoform_structure_shared_block_frac_isoform",
+            "isoform_structure_shared_block_frac_canonical",
             "isoform_structure_rmsd_shared_block_status",
             "isoform_structure_rmsd_shared",
             "isoform_structure_tm_score_shared",
@@ -1126,14 +1128,16 @@ CRITERIA: dict[str, dict[str, Any]] = {
             "confidently predicted domain changed shape, not that two domains sit at "
             "a different angle: an arrangement the model is unsure of in either fold "
             "is never compared. shared_n_blocks and shared_block_frac say how much of "
-            "the shared region was compared; a low fraction means most of it was "
-            "disordered or uncertain and the call rests on a small part. "
+            "the shared region was compared. shared_block_frac_isoform and "
+            "shared_block_frac_canonical give each fold's own fraction in a block; a "
+            "large gap between them means part of the region is confident in one fold "
+            "only, which can itself reflect a change but is not scored by P2. "
             "rmsd_shared is the older single fit over the whole shared region and "
             "mostly reflects domain placement; read it only as context. Always cite "
             "pTM (ptm_isoform / ptm_canonical) alongside any RMSD claim, and never "
-            "say the isoform 'remodels' the core when shared_block_frac is low. "
-            "Only scored when both folds have PAE and the shared blocks cover at "
-            "least 40 residues or half the shared region; uORF/altORF isoforms have "
+            "say the isoform 'remodels' the core on a value that was not scored. "
+            "Only scored when both folds have PAE and the compared blocks cover at "
+            "least half the shared region (otherwise not evaluable); uORF/altORF isoforms have "
             "no shared region and are not evaluable."
         ),
     },

@@ -340,6 +340,9 @@ def shared_block_rmsd(
     Returns:
         ``rmsd_shared_block`` (max over blocks), ``shared_block_len`` (pairs
         compared), ``shared_block_frac`` (of the shared region),
+        ``shared_block_frac_isoform`` / ``shared_block_frac_canonical`` (the
+        shared region's fraction in any block of that side's fold alone: context
+        for a domain confident in one fold only, not used by P2),
         ``shared_n_blocks``, ``shared_block_hits`` (one per block: isoform
         ``pos``/``end`` and canonical ``canonical_pos``/``canonical_end``,
         1-based inclusive, ``n``, ``rmsd``), and ``rmsd_shared_block_status``
@@ -355,6 +358,10 @@ def shared_block_rmsd(
     for t, (i, c) in enumerate(zip(iso_idx.tolist(), can_idx.tolist())):
         if i in label_iso and c in label_can:
             groups.setdefault((label_iso[i], label_can[c]), []).append(t)
+    sides = {
+        "shared_block_frac_isoform": sum(i in label_iso for i in iso_idx.tolist()) / len(iso_idx),
+        "shared_block_frac_canonical": sum(c in label_can for c in can_idx.tolist()) / len(can_idx),
+    }
 
     hits = []
     for ts in groups.values():
@@ -379,6 +386,7 @@ def shared_block_rmsd(
             "rmsd_shared_block": None,
             "shared_block_len": None,
             "shared_block_frac": None,
+            **sides,
             "shared_n_blocks": 0,
             "shared_block_hits": [],
             "rmsd_shared_block_status": "no_rigid_block",
@@ -388,6 +396,7 @@ def shared_block_rmsd(
         "rmsd_shared_block": max(h["rmsd"] for h in hits),
         "shared_block_len": n,
         "shared_block_frac": n / len(iso_idx),
+        **sides,
         "shared_n_blocks": len(hits),
         "shared_block_hits": hits,
         "rmsd_shared_block_status": "ok",
@@ -454,6 +463,8 @@ def compare_structures(
         "rmsd_shared_block": None,
         "shared_block_len": None,
         "shared_block_frac": None,
+        "shared_block_frac_isoform": None,
+        "shared_block_frac_canonical": None,
         "shared_n_blocks": None,
         "shared_block_hits": [],
         "rmsd_shared_block_status": "no_cache",

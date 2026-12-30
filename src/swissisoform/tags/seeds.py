@@ -263,6 +263,8 @@ VALIDITY_OVERRIDES: dict[str, tuple[str, ...]] = {
     "isoform_structure_rmsd_shared_block": PAIRED_ORF_TYPES,
     "isoform_structure_shared_block_len": PAIRED_ORF_TYPES,
     "isoform_structure_shared_block_frac": PAIRED_ORF_TYPES,
+    "isoform_structure_shared_block_frac_isoform": PAIRED_ORF_TYPES,
+    "isoform_structure_shared_block_frac_canonical": PAIRED_ORF_TYPES,
     "isoform_structure_shared_n_blocks": PAIRED_ORF_TYPES,
     "isoform_structure_shared_region_len": PAIRED_ORF_TYPES,
     "isoform_structure_tm_score_shared": PAIRED_ORF_TYPES,

@@ -181,6 +181,9 @@ def test_domain_confident_in_one_fold_only_drops_out(monkeypatch, tmp_path, two_
         monkeypatch, tmp_path, can, iso, [list(range(30)), list(range(30, 60))], [list(range(30))]
     )
     assert out["shared_n_blocks"] == 1 and out["shared_block_frac"] == pytest.approx(0.5)
+    # Each side's own coverage shows where confidence was lost.
+    assert out["shared_block_frac_canonical"] == pytest.approx(1.0)
+    assert out["shared_block_frac_isoform"] == pytest.approx(0.5)
 
 
 def test_no_pae_and_no_rigid_block(monkeypatch, tmp_path, two_domains) -> None:
